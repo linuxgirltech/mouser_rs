@@ -27,6 +27,8 @@
 //! feature ID in the params to get its index. Index 0 back means the device
 //! does not implement it.
 
+use std::time::{Duration, Instant};
+
 use crate::Error;
 use crate::driver::{Driver, ProbeContext, ProbeResult};
 use crate::error::Result;
@@ -52,6 +54,30 @@ pub const FEATURE_ADJUSTABLE_DPI: u16 = 0x2201;
 pub const FEATURE_REPORT_RATE: u16 = 0x8060;
 pub const FEATURE_COLOR_LED_EFFECTS: u16 = 0x8070;
 pub const FEATURE_ONBOARD_PROFILES: u16 = 0x8100;
+
+/// Interface 2's usage page. Vendor-defined pages are 0xFF00..=0xFFFF; this
+/// device uses the first. Its keyboard interface uses 0xFF01, so compare
+/// exactly rather than testing the range.
+const CONFIG_USAGE_PAGE: u16 = 0xff00;
+
+/// How long to wait for a reply before giving up.
+///
+/// A wired G502 answers in about a millisecond. A device behind a Unifying
+/// receiver may be asleep, and its first report after an idle period can take
+/// hundreds of milliseconds — so this is sized for the slowest legitimate
+/// case, not the common one. A generous value costs nothing on the happy
+/// path: it only bounds the case where no reply is coming at all.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Runaway guard on the notification-skipping loop.
+///
+/// [`REQUEST_TIMEOUT`] is the real bound — this exists so a device emitting
+/// reports faster than we can discard them cannot spin indefinitely inside
+/// the deadline. Deliberately far above anything normal traffic produces: a
+/// mouse polling at 1000 Hz can deliver several hundred reports inside the
+/// timeout, and exhausting the budget during ordinary use would be a
+/// spurious failure.
+const MAX_SKIPPED_REPORTS: usize = 1024;
 
 /// One HID++ message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -174,13 +200,55 @@ impl<'a> Hidpp20<'a> {
     /// are notifications. Bound the number skipped so a chatty device cannot
     /// hang the caller.
     pub fn request(&mut self, message: &Message) -> Result<Message> {
-        todo!()
+        // Send the Request
+        self.hidraw.write_output_report(&message.to_bytes())?;
+        // One deadline for the whole exchange
+        let deadline = Instant::now() + REQUEST_TIMEOUT;
+        // Big enough for the largest HID++ report
+        let mut buf = [0u8; LONG_LEN];
+        // Read reports until we find the reply
+        for _ in 0..MAX_SKIPPED_REPORTS {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let n = self.hidraw.read_input_report_timeout(&mut buf, remaining)?;
+            // Not a HID++ report at all (e.g. a mouse-movement report): skip it
+            let Ok(reply) = Message::from_bytes(&buf[..n]) else {
+                continue;
+            };
+            // HID++, yet not the and to *our* request (a notification): skip it
+            if !Self::is_reply_to(&reply, message) {
+                continue;
+            }
+            // Our answer. The device either said "error" or gave us a result
+            if reply.is_error() {
+                return Err(Error::Hidpp {
+                    feature_index: message.feature_index,
+                    function: message.function >> 4,
+                    code: reply.params.get(1).copied().unwrap_or(0),
+                });
+            }
+            return Ok(reply)
+        }
+        // Throw away 1024 reports and none of the was a reply
+        Err(Error::Other(format!("no HID++ reply after skipping {MAX_SKIPPED_REPORTS} reports")))
     }
 
     /// Ask the root feature for the index a feature ID lives at.
     /// `None` when the device does not implement it.
     pub fn feature_index(&mut self, feature: u16) -> Result<Option<u8>> {
-        todo!()
+        // The root fetaure is always index 0, and asking for it woudl come back
+        // as 0, which below means "not supported". Answer it directly here
+        if feature == FEATURE_ROOT {
+            return Ok(Some(0x00))
+        }
+        // Root feature (index 0x00), function 0x00 "getFeature", with the
+        // feature ID as two big-endian bytes
+        let request = Message::short(self.device_index, 0x00, 0x00, &feature.to_be_bytes())?;
+        let reply = self.request(&request)?;
+        // params[0] is the index; 0 means the device doesn't have the feature
+        match reply.params[0] {
+            0 => Ok(None),
+            index => Ok(Some(index)),
+        }
     }
 
     fn is_reply_to(reply: &Message, request: &Message) -> bool {

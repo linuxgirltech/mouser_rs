@@ -53,6 +53,7 @@
 
 use std::time::Duration;
 
+use crate::descriptor::ReportDescriptor;
 use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult};
 use crate::error::{Result, Error};
 use crate::hid::HidrawDevice;
@@ -145,6 +146,11 @@ pub const DPI_CALIBRATION: [(u32, u8); 16] = [
 /// therefore leave `separate_xy` unset.
 pub const DPI_STAGE_OFFSETS: [(usize, usize); NUM_RESOLUTIONS] =
     [(20, 28), (21, 29), (22, 30), (23, 31), (24, 32)];
+
+/// Interface 2's usage page. Vendor-defined pages are 0xFF00..=0xFFFF; this
+/// device uses the first. Its keyboard interface uses 0xFF01, so compare
+/// exactly rather than testing the range.
+const CONFIG_USAGE_PAGE: u16 = 0xff00;
 
 // ----------------------------------------------------------------- helpers ---
 
@@ -263,14 +269,9 @@ impl<'a> C18<'a> {
     /// cannot tell them apart and this is the only discriminator. Upstream
     /// tests `usage_page(0) == 0xff00 && !has_report(1)`; writing to the wrong
     /// interface earns an `EPIPE`/stall.
-    ///
-    /// **Blocked:** this needs the report descriptor, and [`HidrawDevice`]
-    /// cannot fetch one — `HIDIOCGRDESCSIZE` and `HIDIOCGRDESC` are not
-    /// wrapped in `hid`. Either add them, or keep the sysfs path alongside the
-    /// node and read `device/report_descriptor` the way `tests/hardware.rs`
-    /// does.
     pub fn speaks_c18(hidraw: &HidrawDevice) -> Result<bool> {
-        todo!()
+        let descriptor = ReportDescriptor::parse(&hidraw.report_descriptor()?)?;
+        Ok(descriptor.has_usage_page(CONFIG_USAGE_PAGE) && descriptor.is_unnumbered())
     }
 
     /// Send an 8-byte control command as a Feature report, then wait
@@ -304,7 +305,15 @@ impl<'a> C18<'a> {
     /// there to be eaten instead. Payloads starting with a non-zero byte work
     /// either way, which is what made this so slow to find upstream.
     pub fn write_payload(&mut self, payload: &[u8; PAYLOAD_LEN]) -> Result<()> {
-        todo!()
+        // 65 bytes: a dummy 0x00 for the kernel to strip, then the real payload
+        let mut report = [0u8; PAYLOAD_LEN + 1];
+        report[1..].copy_from_slice(payload);
+        let written = self.hidraw.write_output_report(&report)?;
+        if written != report.len() {
+            return Err(Error::Commit(format!("payload: wrote {written} of {} bytes ", report.len())));
+        }
+        std::thread::sleep(PACKET_DELAY);
+        Ok(())
     }
 
     /// `OP_BEGIN`, opening a transaction.
@@ -330,7 +339,15 @@ impl<'a> C18<'a> {
         index: u32,
         payload: &[u8; PAYLOAD_LEN],
     ) -> Result<()> {
-        todo!()
+        // Tell the device which table is coming, and for which profile
+        let profile = wire_profile(index)?;
+        self.send_command(Command::new(prepare, profile, PREPARE_ARG))?;
+        // The primer: ff ff, the zeroes
+        let mut primer = [0u8; PAYLOAD_LEN];
+        primer[..2].copy_from_slice(&[0xff, 0xff]);
+        self.write_payload(&primer)?;
+        // The real table
+        self.write_payload(payload)
     }
 }
 

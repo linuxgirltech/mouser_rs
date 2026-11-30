@@ -97,10 +97,12 @@ fn every_shipped_device_is_a_mouse_on_a_driver_we_name_somewhere() {
     // job is unchanged: catch a `Driver=` typo here, at build time, rather
     // than as an `Error::UnknownDriver` when someone plugs the device in.
     //
-    // A name in this list need not be implemented yet — `c18` is not. It
-    // only has to be a name we have decided on. `c18` matches the driver
-    // name in libratbag PR #1877, which this one will be ported from.
-    const NAMED_DRIVERS: &[&str] = &["hidpp20", "c18"];
+    // A name in this list need not be implemented yet — neither `c18` nor
+    // `keychron` is. It only has to be a name we have decided on. `c18`
+    // matches the driver name in libratbag PR #1877, which this one will be
+    // ported from; `keychron` has no upstream to match, since no libratbag
+    // driver for these exists.
+    const NAMED_DRIVERS: &[&str] = &["hidpp20", "c18", "keychron"];
 
     for entry in shipped_db().entries() {
         assert_eq!(entry.device_type, DeviceType::Mouse, "{}", entry.name);
@@ -128,9 +130,18 @@ fn known_hardware_resolves_to_the_right_entry() {
         (BusType::Usb, 0x046d, 0x4041, "Logitech MX Master"),
         (BusType::Usb, 0x046d, 0xc08a, "Logitech MX Vertical"),
         (BusType::Bluetooth, 0x046d, 0xb020, "Logitech MX Vertical"),
+        // Behind a Unifying receiver. `hid-logitech-dj` gives the child HID
+        // device this PID, so it is what `HIDIOCGRAWINFO` reports and what
+        // `DeviceMatch` has to match — the receiver's own USB ids never reach
+        // the database.
+        (BusType::Usb, 0x046d, 0x407b, "Logitech MX Vertical"),
         // The first non-Logitech entry, and the first on a driver that does
         // not exist yet.
         (BusType::Usb, 0x12c9, 0x2003, "Zelotes C-18"),
+        // Wired only. The 2.4G-dongle and Bluetooth ids for this mouse have
+        // not been observed yet, so there is deliberately nothing to assert
+        // for them — see devices/keychron-m5-8k.device.
+        (BusType::Usb, 0x3434, 0xd048, "Keychron M5 8K"),
     ];
 
     for (bus, vendor, product, want) in cases {
