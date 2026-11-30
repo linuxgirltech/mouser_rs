@@ -54,9 +54,9 @@
 use std::time::Duration;
 
 
-use crate::LedMode;
+use crate::{ActionType, LedMode};
 use crate::device::{Device, Profile, Resolution, Button, Led};
-use crate::types::{ButtonAction, ColorDepth, ModelId, Dpi};
+use crate::types::{ButtonAction, ColorDepth, ModelId, Dpi, SpecialAction};
 use crate::descriptor::ReportDescriptor;
 use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult};
 use crate::error::{Result, Error};
@@ -199,10 +199,27 @@ const LED_MODE_AT: usize = 7;
 /// Start of the 8 RGB triplets.
 const LED_TAIL_AT: usize = 40;
 
+/// Byte offset of each button's 4-byte slot, by 0-based button index.
+/// Button 11 (index 10) sits out of order, between 6 and 7.
+const BUTTON_SLOT_OFFSETS: [usize; NUM_BUTTONS] = [0, 4, 8, 12, 16, 20, 32, 36, 40, 44, 24];
+
 /// Interface 2's usage page. Vendor-defined pages are 0xFF00..=0xFFFF; this
 /// device uses the first. Its keyboard interface uses 0xFF01, so compare
 /// exactly rather than testing the range.
 const CONFIG_USAGE_PAGE: u16 = 0xff00;
+
+/// Special actions with a native encoding. Ported from `c18_special_actions`
+/// (`driver-c18.c`, MIT, © 2026 Padre Adamo).
+const SPECIAL_ACTIONS: [(RawAction, SpecialAction); 7] = [
+    (RawAction { kind: 0x0007, value: 0x0001 }, SpecialAction::ResolutionUp),
+    (RawAction { kind: 0x0007, value: 0x0002 }, SpecialAction::ResolutionDown),
+    (RawAction { kind: 0x0007, value: 0x0003 }, SpecialAction::ResolutionCycleUp),
+    (RawAction { kind: 0x0008, value: 0x0001 }, SpecialAction::ProfileUp),
+    (RawAction { kind: 0x0008, value: 0x0002 }, SpecialAction::ProfileDown),
+    (RawAction { kind: 0x0008, value: 0x0003 }, SpecialAction::ProfileCycleUp),
+    // Delay 50 ms, twice: the factory double-click.
+    (RawAction { kind: 0xf00a, value: 0x0232 }, SpecialAction::DoubleClick),
+];
 
 // ----------------------------------------------------------------- helpers ---
 
@@ -323,6 +340,60 @@ fn patched_led(config: &mut [u8; PAYLOAD_LEN], led: &Led) {
         }
     };
     config[LED_MODE_AT..LED_MODE_AT + 3].copy_from_slice(&mode_bytes);
+}
+
+//--------------------------------------------------------------- raw action --
+/// One button slot as stored: `[type LE][value LE]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RawAction {
+    kind: u16,
+    value: u16,
+}
+
+fn read_slot(table: &[u8; PAYLOAD_LEN], button: usize) -> RawAction {
+    let o = BUTTON_SLOT_OFFSETS[button];
+    RawAction { 
+        kind: u16::from_le_bytes([table[o], table[o + 1]]), 
+        value: u16::from_le_bytes([table[o + 2], table[o + 3]]), 
+    }
+}
+
+fn write_slot(table: &mut [u8; PAYLOAD_LEN], button: usize, raw: RawAction) {
+    let o = BUTTON_SLOT_OFFSETS[button];
+    table[o..o + 2].copy_from_slice(&raw.kind.to_le_bytes());
+    table[o + 2..o + 4].copy_from_slice(&raw.value.to_le_bytes());
+}
+
+
+fn decode_action(raw: RawAction) -> ButtonAction {
+    match (raw.kind, raw.value) {
+        (0x0000, 0x0000) => ButtonAction::None,
+        (0x0001, v @ 0x00f0..=0x00f4) => ButtonAction::Button(u32::from(v - 0x00ef)),
+        _ => SPECIAL_ACTIONS
+            .iter()
+            .find(|(r, _)| *r == raw)
+            .map_or(ButtonAction::Unknown, |&(_, special)| ButtonAction::Special(special)),
+    }
+}
+
+fn encode_action(action: &ButtonAction) -> Result<RawAction> {
+    match action {
+        ButtonAction::None => Ok(RawAction { kind: 0, value: 0 }),
+        ButtonAction::Button(n @ 1..=5) => Ok(RawAction { kind: 0x0001, value: 0x00ef + *n as u16 }),
+        ButtonAction::Button(n) => Err(Error::invalid(
+            "Mapping",
+            format!("the C18 has native clicks for buttons 1-5, not {n}"),
+        )),
+        ButtonAction::Special(special) => SPECIAL_ACTIONS
+            .iter()
+            .find(|(_, s)| s == special)
+            .map(|&(raw, _)| raw)
+            .ok_or(Error::Unsupported("that special action on the C18")),
+        ButtonAction::Key(_) | ButtonAction::Macro(_) => {
+            Err(Error::Unsupported("C18 key and macro bindings (not ported yet)"))
+        }
+        ButtonAction::Unknown => Err(Error::invalid("Mapping", "cannot write an unknown action")),
+    }
 }
 
 // ----------------------------------------------------------------- command ---
@@ -509,11 +580,12 @@ impl Driver for C18Driver {
                 profile.resolutions.push(res);
             }
 
-            // Not ported yet: no supported action types means `set_action`
-            // rejects anything, which matches the `Unsupported` guard in commit
+            let action_types = [ActionType::None, ActionType::Button, ActionType::Special]
+                .map(|t| t as u32)
+                .to_vec();
             for i in 0..NUM_BUTTONS {
-                let mut button = Button::new(i as u32, Vec::new());
-                button.action = ButtonAction::Unknown;
+                let mut button = Button::new(i as u32, action_types.clone());
+                button.action = decode_action(read_slot(&backend.button_table[p], i));
                 profile.buttons.push(button);
             }
             for i in 0..NUM_LEDS {
@@ -563,16 +635,21 @@ impl DeviceBackend for C18Backend {
         device: &mut crate::device::Device,
         hidraw: &mut HidrawDevice,
     ) -> Result<()> {
-        if device.profiles.iter().any(|profile| profile.buttons.iter().any(|button| button.is_dirty)) {
-            return Err(Error::Unsupported("C18 button remapping (not ported yet)"));
-        }
         let active = device.active_profile().map_or(0, |profile| profile.index);
         let mut c18 = C18::new(hidraw);
         for profile in device.profiles.iter().filter(|p| p.has_changes()) {
             let wire = wire_profile(profile.index)?;
             let interval = polling_interval(profile.report_rate)?;
             let config = &mut self.config_table[profile.index as usize];
+            let mut button_tables = self.button_table;
             let mut config_dirty = false;
+
+            for profile in &device.profiles {
+                let table = &mut button_tables[profile.index as usize];
+                for button in profile.buttons.iter().filter(|b| b.is_dirty) {
+                    write_slot(table, button.index as usize, encode_action(&button.action)?);
+                }
+            }
             
             for (res, &(x, y)) in profile.resolutions.iter().zip(&DPI_STAGE_OFFSETS) {
                 if res.is_dirty {
@@ -592,6 +669,12 @@ impl DeviceBackend for C18Backend {
             if config_dirty {
                 c18.write_table(OP_PREPARE_TABLE, profile.index, config)?;
             }
+
+            if profile.buttons.iter().any(|b| b.is_dirty) {
+                c18.send_command(Command::new(OP_PREPARE_BUTTON_TABLE, wire, PREPARE_ARG))?;
+                c18.write_payload(&button_tables[profile.index as usize])?;
+            }
+
             c18.send_command(Command::new(OP_SET_POLLING, wire, interval))?;
 
             if let Some(stage) = profile.resolutions.iter().position(|r| r.is_active) {
@@ -599,6 +682,7 @@ impl DeviceBackend for C18Backend {
             }
 
             c18.select_and_commit(active)?;
+            self.button_table = button_tables;
         }
         Ok(())
     }
