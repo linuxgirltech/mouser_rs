@@ -38,3 +38,17 @@ KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="12c9", ATTRS{idProduct
 # access to every one of them. If you ever pair a keyboard to this receiver,
 # revisit this line.
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046d", ATTRS{idProduct}=="c52b", TAG+="uaccess"
+
+# Keychron M5 8K (3434:d048), a vertical mouse. Five hidraw nodes; the one on
+# usage page 0xFFC1 is the configuration channel.
+#
+# On a machine with a Keychron keyboard this grant is often already in place
+# — QMK/VIA rules commonly tag the whole 3434 vendor — but relying on another
+# project's rule file would make the tests pass or fail depending on what
+# else is installed. This states it explicitly.
+#
+# As with the C-18, the grant covers all five nodes: ATTRS matching walks up
+# to the USB device and cannot select an interface. One of those nodes
+# declares a keyboard collection, so this does hand the session the ability
+# to synthesise keystrokes. Development only.
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3434", ATTRS{idProduct}=="d048", TAG+="uaccess"

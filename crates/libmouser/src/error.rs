@@ -64,6 +64,10 @@ pub enum Error {
     /// it as "not this one" rather than a hard failure.
     #[error("{path}: no response in {waited:?}")]
     Timeout { path: PathBuf, waited: Duration },
+
+    /// The device answered a HID++ request with an error code.
+    #[error("HID++ error {code} (feature index {feature_index:#04x}, function {function:#x})")]
+    Hidpp { feature_index: u8, function: u8, code: u8 },
 }
 
 impl Error {

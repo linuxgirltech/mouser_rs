@@ -305,7 +305,15 @@ impl<'a> C18<'a> {
     /// there to be eaten instead. Payloads starting with a non-zero byte work
     /// either way, which is what made this so slow to find upstream.
     pub fn write_payload(&mut self, payload: &[u8; PAYLOAD_LEN]) -> Result<()> {
-        todo!()
+        // 65 bytes: a dummy 0x00 for the kernel to strip, then the real payload
+        let mut report = [0u8; PAYLOAD_LEN + 1];
+        report[1..].copy_from_slice(payload);
+        let written = self.hidraw.write_output_report(&report)?;
+        if written != report.len() {
+            return Err(Error::Commit(format!("payload: wrote {written} of {} bytes ", report.len())));
+        }
+        std::thread::sleep(PACKET_DELAY);
+        Ok(())
     }
 
     /// `OP_BEGIN`, opening a transaction.
@@ -331,7 +339,15 @@ impl<'a> C18<'a> {
         index: u32,
         payload: &[u8; PAYLOAD_LEN],
     ) -> Result<()> {
-        todo!()
+        // Tell the device which table is coming, and for which profile
+        let profile = wire_profile(index)?;
+        self.send_command(Command::new(prepare, profile, PREPARE_ARG))?;
+        // The primer: ff ff, the zeroes
+        let mut primer = [0u8; PAYLOAD_LEN];
+        primer[..2].copy_from_slice(&[0xff, 0xff]);
+        self.write_payload(&primer)?;
+        // The real table
+        self.write_payload(payload)
     }
 }
 

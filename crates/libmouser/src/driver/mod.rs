@@ -24,6 +24,7 @@ use crate::hid::HidrawDevice;
 
 pub mod c18;
 pub mod hidpp20;
+pub mod keychron;
 
 /// Everything a driver may look at while probing. A driver may talk to the
 /// node here — feature discovery usually happens at probe time.

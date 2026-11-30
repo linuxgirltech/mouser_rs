@@ -340,12 +340,16 @@ impl HidrawDevice {
                 return Err(Error::Timeout { path: self.path.clone(), waited: timeout })
             } else {
                 let revents = pfd.revents;
-                if revents & libc::POLLIN != 0{
-                    
+                let n = if revents & libc::POLLIN != 0{
+                    self.read_input_report(buf)?
+                } else {
+                    0
+                };
+                if n == 0 {
+                    return Err(Error::io(&self.path, std::io::Error::from(std::io::ErrorKind::BrokenPipe)))
                 }
-                return self.read_input_report(buf);
+                return Ok(n);
             }
-
         }
     }
 
@@ -378,7 +382,7 @@ impl HidrawDevice {
 /// value. `c_int::MAX` milliseconds is 24.8 days, which is indistinguishable
 /// from forever for a mouse but is still a number `poll` will count down.
 fn poll_timeout_ms(remaining: Duration) -> libc::c_int {
-    libc::c_int::try_from(remaining.as_millis()).unwrap_or(libc::c_int::MAX)
+    libc::c_int::try_from(remaining.as_nanos().div_ceil(1_000_000)).unwrap_or(libc::c_int::MAX)
 }
 
 /// Unit tests live outside `src/`, but compile as a child module of `hid` so
