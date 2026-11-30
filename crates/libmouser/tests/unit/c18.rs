@@ -34,7 +34,7 @@ use std::os::fd::FromRawFd;
 use super::*;
 use crate::device::{Button, Device, Led, Profile, Resolution};
 use crate::hid::HidInfo;
-use crate::types::{BusType, ColorDepth, Dpi, ModelId};
+use crate::types::{BusType, Color, ColorDepth, Dpi, ModelId};
 
 // -------------------------------------------------------------- constants ---
 
@@ -331,12 +331,12 @@ fn the_driver_answers_to_the_name_in_the_device_file() {
 #[test]
 fn the_backend_starts_with_a_table_per_profile() {
     let backend = C18Backend {
-        dpi_table: [[0; PAYLOAD_LEN]; NUM_PROFILES],
+        config_table: [[0; PAYLOAD_LEN]; NUM_PROFILES],
         button_table: [[0; PAYLOAD_LEN]; NUM_PROFILES],
         next_macro_id: [MACRO_ID_BASE; NUM_PROFILES],
     };
 
-    assert_eq!(backend.dpi_table.len(), NUM_PROFILES);
+    assert_eq!(backend.config_table.len(), NUM_PROFILES);
     assert_eq!(backend.button_table.len(), NUM_PROFILES);
     assert_eq!(backend.next_macro_id, [MACRO_ID_BASE; NUM_PROFILES]);
 }
@@ -543,7 +543,7 @@ fn clean_device() -> Device {
 
 fn fresh_backend() -> C18Backend {
     C18Backend {
-        dpi_table: [[0; PAYLOAD_LEN]; NUM_PROFILES],
+        config_table: [[0; PAYLOAD_LEN]; NUM_PROFILES],
         button_table: [[0; PAYLOAD_LEN]; NUM_PROFILES],
         next_macro_id: [MACRO_ID_BASE; NUM_PROFILES],
     }
@@ -618,7 +618,7 @@ fn a_commit_with_nothing_staged_sends_nothing_at_all() {
         .expect("nothing staged, so nothing to fail");
 
     assert!(node.sent().is_empty());
-    assert_eq!(backend.dpi_table, fresh_backend().dpi_table, "dpi tables were rewritten");
+    assert_eq!(backend.config_table, fresh_backend().config_table, "dpi tables were rewritten");
 }
 
 #[test]
@@ -639,26 +639,14 @@ fn a_staged_button_change_is_refused_before_anything_is_sent() {
 }
 
 #[test]
-fn a_staged_led_change_is_refused_before_anything_is_sent() {
-    // Same reasoning as the button test.
-    let mut node = FakeNode::new();
-    let mut device = clean_device();
-    device.profiles[1].leds[0].is_dirty = true;
-    device.profiles[0].resolutions[0].is_dirty = true;
-
-    let result = fresh_backend().commit(&mut device, &mut node.hidraw);
-
-    assert!(matches!(&result, Err(Error::Unsupported(_))), "want Unsupported, got {result:?}");
-}
-
-#[test]
 fn a_dirty_profile_goes_to_the_hardware() {
     // Both kinds of change a C18 commit supports: a profile-level change
     // (report rate, active stage) and a resolution change. Either one has to
     // send something.
-    let staged_changes: [fn(&mut Profile); 2] = [
+    let staged_changes: [fn(&mut Profile); 3] = [
         |profile| profile.is_dirty = true,
         |profile| profile.resolutions[2].is_dirty = true,
+        |profile| profile.leds[0].is_dirty = true,
     ];
     for stage_the_change in staged_changes {
         let mut node = FakeNode::new();
@@ -694,4 +682,24 @@ fn an_unsupported_report_rate_is_refused_before_the_transaction_opens() {
             other => panic!("{report_rate} Hz: want InvalidValue for ReportRate, got {other:?}"),
         }
     }
+}
+
+#[test]
+fn an_led_change_leaves_the_dpi_stages_alone() {
+    let mut config = DPI_DEFAULT[0];
+    let before = config;
+    let mut led = Led::new(0, vec![1], ColorDepth::Rgb888);
+    led.mode = LedMode::On;
+    led.color = Color::new(255, 0, 0);
+    led.brightness = 255;
+
+    patched_led(&mut config, &led);
+
+    for (i, (a, b)) in before.iter().zip(&config).enumerate() {
+        if !(LED_MODE_AT..LED_MODE_AT + 3).contains(&i) && i < LED_TAIL_AT {
+            assert_eq!(a, b, "byte {i} changed but is not an LED byte");
+        }
+    }
+    assert_eq!(&config[LED_MODE_AT..LED_MODE_AT + 3], &[0x01, 0x01, 0x03]);
+    assert_eq!(&config[LED_TAIL_AT..LED_TAIL_AT + 3], &[0x31, 0x00, 0x00]);
 }

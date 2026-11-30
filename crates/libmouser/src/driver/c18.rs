@@ -54,6 +54,7 @@
 use std::time::Duration;
 
 
+use crate::LedMode;
 use crate::device::{Device, Profile, Resolution, Button, Led};
 use crate::types::{ButtonAction, ColorDepth, ModelId, Dpi};
 use crate::descriptor::ReportDescriptor;
@@ -182,6 +183,22 @@ pub const BUTTON_DEFAULT: [u8; PAYLOAD_LEN] = [
 pub const DPI_STAGE_OFFSETS: [(usize, usize); NUM_RESOLUTIONS] =
     [(20, 28), (21, 29), (22, 30), (23, 31), (24, 32)];
 
+/// The fixed 8-colour palette every multi-colour effect capture used.
+///
+/// Ported from `c18_effect_tail_default` in libratbag PR #1877
+/// (`driver-c18.c`, MIT, © 2026 Padre Adamo).
+pub const LED_EFFECT_TAIL: [u8; 24] = [
+    0x31, 0x00, 0x00, 0x00, 0x31, 0x00, 0x00, 0x00, 0x31, 0x31, 0x31, 0x00,
+    0x31, 0x00, 0x31, 0x00, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31,
+];
+
+/// LED mode, tier/speed and flag bytes in the config packet. Upstream finds
+/// these by searching for the `19 19 05` marker before them, but that marker
+/// is always at byte 4 of every config packet we send, so a constant suffices.
+const LED_MODE_AT: usize = 7;
+/// Start of the 8 RGB triplets.
+const LED_TAIL_AT: usize = 40;
+
 /// Interface 2's usage page. Vendor-defined pages are 0xFF00..=0xFFFF; this
 /// device uses the first. Its keyboard interface uses 0xFF01, so compare
 /// exactly rather than testing the range.
@@ -254,6 +271,58 @@ fn wire_profile(index: u32) -> Result<u8> {
         return Err(Error::NoSuchIndex { kind: "profile", index });
     }
     Ok((index + 1) as u8)
+}
+
+/// Three brightness tiers: (tier byte, channel-on value)
+fn brightness_tier(brightness: u32) -> (u8, u8) {
+    match brightness {
+        171.. => (0x01, 0x31),
+        86..=170 => (0x02, 0x20),
+        _ => (0x03, 0x10),
+    }
+}
+
+/// Effects speed from a duration. 0 means "unset"
+fn effect_speed(ms: u32, fast: u8, mid: u8, slow: u8) -> u8 {
+    match ms {
+        1..400 => fast,
+        0 | 400..800 => mid,
+        _ => slow,
+    }
+}
+
+/// Fill all eight color triplets with one color
+fn fill_tail(config: &mut [u8; PAYLOAD_LEN], rgb: [u8; 3]) {
+    for triplet in config[LED_TAIL_AT..].chunks_exact_mut(3) {
+        triplet.copy_from_slice(&rgb);
+    }
+}
+
+/// Write `led` into the LED bytes of `config`, leaving everything else
+/// DPI stages included, untouched
+fn patched_led(config: &mut [u8; PAYLOAD_LEN], led: &Led) {
+    let (tier, on) = brightness_tier(led.brightness);
+    // Each channel is on or off; the device has one level per tier
+    let rgb = [led.color.red, led.color.green, led.color.blue].map(|color| if color > 0 { on } else { 0 });
+    let mode_bytes = match led.mode {
+        LedMode::Off => {
+            fill_tail(config, [0, 0, 0]);
+            [0x00, 0x00, 0x00]
+        }
+        LedMode::On => {
+            fill_tail(config, rgb);
+            [0x01, tier, 0x03]
+        }
+        LedMode::Breathing => {
+            fill_tail(config, rgb);
+            [0x02, effect_speed(led.effect_duration, 0x04, 0x08, 0x0c), 0x0a]
+        }
+        LedMode::Cycle => {
+            config[LED_TAIL_AT..].copy_from_slice(&LED_EFFECT_TAIL);
+            [0x06, effect_speed(led.effect_duration, 0x3c, 0x5f, 0x78), 0x0a]
+        }
+    };
+    config[LED_MODE_AT..LED_MODE_AT + 3].copy_from_slice(&mode_bytes);
 }
 
 // ----------------------------------------------------------------- command ---
@@ -433,7 +502,7 @@ impl Driver for C18Driver {
             profile.report_rates = REPORT_RATES.to_vec();
 
             for (i, &(x, _)) in DPI_STAGE_OFFSETS.iter().enumerate() {
-                let dpi = dpi_from_byte(backend.dpi_table[p][x]);
+                let dpi = dpi_from_byte(backend.config_table[p][x]);
                 let mut res = Resolution::new(i as u32, Dpi::Single(dpi), dpis.clone());
                 res.is_active = i == 0;
                 res.is_default = i == 0;
@@ -448,7 +517,10 @@ impl Driver for C18Driver {
                 profile.buttons.push(button);
             }
             for i in 0..NUM_LEDS {
-                profile.leds.push(Led::new(i as u32, Vec::new(), ColorDepth::Rgb888));
+                let modes = [LedMode::Off, LedMode::On, LedMode::Breathing, LedMode::Cycle]
+                    .map(|m| m as u32)
+                    .to_vec();
+                profile.leds.push(Led::new(i as u32, modes, ColorDepth::Rgb888));
             }
 
             device.profiles.push(profile);
@@ -465,7 +537,7 @@ impl Driver for C18Driver {
 ///
 /// [`Device`]: crate::device::Device
 pub struct C18Backend {
-    pub dpi_table: [[u8; PAYLOAD_LEN]; NUM_PROFILES],
+    pub config_table: [[u8; PAYLOAD_LEN]; NUM_PROFILES],
     pub button_table: [[u8; PAYLOAD_LEN]; NUM_PROFILES],
     pub next_macro_id: [u8; NUM_PROFILES],
 }
@@ -473,7 +545,7 @@ pub struct C18Backend {
 impl C18Backend {
     pub fn factory() -> Self {
         Self {
-            dpi_table: DPI_DEFAULT,
+            config_table: DPI_DEFAULT,
             button_table: [BUTTON_DEFAULT; NUM_PROFILES],
             next_macro_id: [MACRO_ID_BASE; NUM_PROFILES],
         }
@@ -494,36 +566,39 @@ impl DeviceBackend for C18Backend {
         if device.profiles.iter().any(|profile| profile.buttons.iter().any(|button| button.is_dirty)) {
             return Err(Error::Unsupported("C18 button remapping (not ported yet)"));
         }
-        if device.profiles.iter().any(|profile| profile.leds.iter().any(|led| led.is_dirty)) {
-            return Err(Error::Unsupported("C18 LED Changes (not ported yet)"));
-        }
         let active = device.active_profile().map_or(0, |profile| profile.index);
         let mut c18 = C18::new(hidraw);
         for profile in device.profiles.iter().filter(|p| p.has_changes()) {
             let wire = wire_profile(profile.index)?;
-            // Report rate and active stage: one command each, cheap enouch to
-            // resend whenever anything in the profile changes
+            let interval = polling_interval(profile.report_rate)?;
+            let config = &mut self.config_table[profile.index as usize];
+            let mut config_dirty = false;
+            
+            for (res, &(x, y)) in profile.resolutions.iter().zip(&DPI_STAGE_OFFSETS) {
+                if res.is_dirty {
+                    let byte = dpi_to_byte(res.dpi.x());
+                    config[x] = byte;
+                    config[y] = byte;
+                    config_dirty = true;
+                }
+            }
+
+            for led in profile.leds.iter().filter(|led| led.is_dirty) {
+                patched_led(config, led);
+                config_dirty = true;
+            }
+
             c18.begin()?;
-            c18.send_command(Command::new(OP_SET_POLLING, wire, polling_interval(profile.report_rate)?))?;
-            if let Some(stage) = profile.resolutions.iter().position(|resolution| resolution.is_active) {
+            if config_dirty {
+                c18.write_table(OP_PREPARE_TABLE, profile.index, config)?;
+            }
+            c18.send_command(Command::new(OP_SET_POLLING, wire, interval))?;
+
+            if let Some(stage) = profile.resolutions.iter().position(|r| r.is_active) {
                 c18.send_command(Command::new(OP_SET_DPI_STAGE, wire, stage as u8 + 1))?;
             }
+
             c18.select_and_commit(active)?;
-            // The DPI table; only when a stage's value changes
-            if profile.resolutions.iter().any(|r| r.is_dirty) {
-                let table = &mut self.dpi_table[profile.index as usize];
-                for (res, &(x, y)) in profile.resolutions.iter().zip(&DPI_STAGE_OFFSETS) {
-                    if !res.is_dirty {
-                        continue;
-                    }
-                    let byte = dpi_to_byte(res.dpi.x());
-                    table[x] = byte;
-                    table[y] = byte;
-                }
-                c18.begin()?;
-                c18.write_table(OP_PREPARE_TABLE, profile.index, table)?;
-                c18.select_and_commit(active)?;
-            }
         }
         Ok(())
     }
