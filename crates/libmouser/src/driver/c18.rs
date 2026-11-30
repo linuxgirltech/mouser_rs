@@ -53,6 +53,9 @@
 
 use std::time::Duration;
 
+
+use crate::device::{Device, Profile, Resolution, Button, Led};
+use crate::types::{ButtonAction, ColorDepth, ModelId, Dpi};
 use crate::descriptor::ReportDescriptor;
 use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult};
 use crate::error::{Result, Error};
@@ -136,6 +139,38 @@ pub const DPI_CALIBRATION: [(u32, u8); 16] = [
     (6400, 0xc9),
     (6600, 0xcc),
     (10000, 0xf3),
+];
+
+/// Factory-default DPI table per profile, from a "Restore Defaults" capture.
+///
+/// Ported from `c18_dpi_default` in libratbag PR #1877 (`driver-c18.c`,
+/// MIT, © 2026 Padre Adamo). Only the stage bytes ([`DPI_STAGE_OFFSETS`])
+/// are understood; bytes 7–9 and 40–63 are undecoded per-profile constants.
+/// Copy them, never reconstruct them.
+pub const DPI_DEFAULT: [[u8; PAYLOAD_LEN]; NUM_PROFILES] = [
+    [
+        0x0f, 0x00, 0x1e, 0x0a, 0x19, 0x19, 0x05, 0x04, 0x06, 0x10, 0x64, 0x64, 0x01, 0xc0, 0xf0, 0x03,
+        0x01, 0x01, 0x19, 0x19, 0x22, 0x39, 0x5c, 0xd0, 0xf3, 0x5c, 0x73, 0x00, 0x22, 0x39, 0x5c, 0xd0,
+        0xf3, 0x5c, 0x73, 0x00, 0x1f, 0xff, 0x00, 0x00, 0x31, 0x00, 0x00, 0x00, 0x31, 0x00, 0x00, 0x00,
+        0x31, 0x31, 0x31, 0x00, 0x31, 0x00, 0x31, 0x00, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31,
+    ],
+    [
+        0x0f, 0x00, 0x1e, 0x0a, 0x19, 0x19, 0x05, 0x01, 0x01, 0x03, 0x64, 0x64, 0x01, 0xc0, 0xf0, 0x03,
+        0x01, 0x01, 0x19, 0x19, 0x22, 0x39, 0x5c, 0xd0, 0xf3, 0x5c, 0x73, 0x00, 0x22, 0x39, 0x5c, 0xd0,
+        0xf3, 0x5c, 0x73, 0x00, 0x1f, 0xff, 0x00, 0x00, 0x00, 0x00, 0x31, 0x00, 0x00, 0x31, 0x00, 0x00,
+        0x31, 0x00, 0x00, 0x31, 0x00, 0x00, 0x31, 0x00, 0x00, 0x31, 0x00, 0x00, 0x31, 0x00, 0x00, 0x31,
+    ],
+];
+
+/// Factory-default button table, shared by both profiles.
+///
+/// Ported from `c18_button_default_table`, same source. Button 11 sits
+/// between slots 6 and 7; bytes 28–31 and 48–63 are a fixed trailer.
+pub const BUTTON_DEFAULT: [u8; PAYLOAD_LEN] = [
+    0x01, 0x00, 0xf0, 0x00, 0x01, 0x00, 0xf1, 0x00, 0x01, 0x00, 0xf2, 0x00, 0x01, 0x00, 0xf4, 0x00,
+    0x01, 0x00, 0xf3, 0x00, 0x07, 0x00, 0x03, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x1a, 0x00, 0x00, 0x00, 0x16, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x07, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x01, 0x00, 0x04, 0x00, 0x02, 0x00,
 ];
 
 /// Where each DPI stage's x and y bytes sit in the 64-byte DPI table.
@@ -375,7 +410,51 @@ impl Driver for C18Driver {
     /// Upstream retries the first exchange ten times at 300 ms. Worth keeping:
     /// the device is not ready the instant its node appears.
     fn probe(&self, ctx: ProbeContext<'_>) -> Result<ProbeResult> {
-        todo!()
+        if !C18::speaks_c18(ctx.hidraw)? {
+            return Err(Error::ProbeFailed { driver: self.id().to_owned(), message: "not the configuration interface".to_owned() });
+        }
+
+        let backend = C18Backend::factory();
+        let info = ctx.hidraw.info();
+        let mut device = Device::new(
+            ModelId::new(info.bus, info.vendor, info.product),
+            ctx.entry.name.clone(),
+            self.id(),
+        );
+        device.device_type = ctx.entry.device_type;
+        device.devnode = Some(ctx.hidraw.path().to_path_buf());
+
+        let dpis: Vec<u32> = (DPI_MIN..=DPI_MAX).step_by(DPI_STEP as usize).collect();
+
+        for p in 0..NUM_PROFILES {
+            let mut profile = Profile::new(p as u32);
+            profile.is_active = p == 0;
+            profile.report_rate = 1000;
+            profile.report_rates = REPORT_RATES.to_vec();
+
+            for (i, &(x, _)) in DPI_STAGE_OFFSETS.iter().enumerate() {
+                let dpi = dpi_from_byte(backend.dpi_table[p][x]);
+                let mut res = Resolution::new(i as u32, Dpi::Single(dpi), dpis.clone());
+                res.is_active = i == 0;
+                res.is_default = i == 0;
+                profile.resolutions.push(res);
+            }
+
+            // Not ported yet: no supported action types means `set_action`
+            // rejects anything, which matches the `Unsupported` guard in commit
+            for i in 0..NUM_BUTTONS {
+                let mut button = Button::new(i as u32, Vec::new());
+                button.action = ButtonAction::Unknown;
+                profile.buttons.push(button);
+            }
+            for i in 0..NUM_LEDS {
+                profile.leds.push(Led::new(i as u32, Vec::new(), ColorDepth::Rgb888));
+            }
+
+            device.profiles.push(profile);
+        }
+
+        Ok(ProbeResult { device, backend: Box::new(backend) })
     }
 }
 
@@ -391,6 +470,16 @@ pub struct C18Backend {
     pub next_macro_id: [u8; NUM_PROFILES],
 }
 
+impl C18Backend {
+    pub fn factory() -> Self {
+        Self {
+            dpi_table: DPI_DEFAULT,
+            button_table: [BUTTON_DEFAULT; NUM_PROFILES],
+            next_macro_id: [MACRO_ID_BASE; NUM_PROFILES],
+        }
+    }
+}
+
 impl DeviceBackend for C18Backend {
     /// Rewrite whichever tables changed, each in its own transaction.
     ///
@@ -402,7 +491,41 @@ impl DeviceBackend for C18Backend {
         device: &mut crate::device::Device,
         hidraw: &mut HidrawDevice,
     ) -> Result<()> {
-        todo!()
+        if device.profiles.iter().any(|profile| profile.buttons.iter().any(|button| button.is_dirty)) {
+            return Err(Error::Unsupported("C18 button remapping (not ported yet)"));
+        }
+        if device.profiles.iter().any(|profile| profile.leds.iter().any(|led| led.is_dirty)) {
+            return Err(Error::Unsupported("C18 LED Changes (not ported yet)"));
+        }
+        let active = device.active_profile().map_or(0, |profile| profile.index);
+        let mut c18 = C18::new(hidraw);
+        for profile in device.profiles.iter().filter(|p| p.has_changes()) {
+            let wire = wire_profile(profile.index)?;
+            // Report rate and active stage: one command each, cheap enouch to
+            // resend whenever anything in the profile changes
+            c18.begin()?;
+            c18.send_command(Command::new(OP_SET_POLLING, wire, polling_interval(profile.report_rate)?))?;
+            if let Some(stage) = profile.resolutions.iter().position(|resolution| resolution.is_active) {
+                c18.send_command(Command::new(OP_SET_DPI_STAGE, wire, stage as u8 + 1))?;
+            }
+            c18.select_and_commit(active)?;
+            // The DPI table; only when a stage's value changes
+            if profile.resolutions.iter().any(|r| r.is_dirty) {
+                let table = &mut self.dpi_table[profile.index as usize];
+                for (res, &(x, y)) in profile.resolutions.iter().zip(&DPI_STAGE_OFFSETS) {
+                    if !res.is_dirty {
+                        continue;
+                    }
+                    let byte = dpi_to_byte(res.dpi.x());
+                    table[x] = byte;
+                    table[y] = byte;
+                }
+                c18.begin()?;
+                c18.write_table(OP_PREPARE_TABLE, profile.index, table)?;
+                c18.select_and_commit(active)?;
+            }
+        }
+        Ok(())
     }
 
     /// Switch profile immediately rather than at commit.
@@ -415,7 +538,13 @@ impl DeviceBackend for C18Backend {
         hidraw: &mut HidrawDevice,
         index: u32,
     ) -> Result<()> {
-        todo!()
+        // bounds check before touching the hardware
+        device.profile(index)?;
+        let mut c18 = C18::new(hidraw);
+        c18.begin()?;
+        c18.select_and_commit(index)?;
+        device.set_active_profile(index)
+
     }
 
     // `reload` keeps the trait's no-op default: there is nothing to re-read.

@@ -359,8 +359,11 @@ impl HidrawDevice {
     /// `HIDIOCGRAWINFO`, which anything that is not a hidraw node answers
     /// with `ENOTTY`. This lets a test wrap a pipe — a readable fd that never
     /// becomes ready is exactly the device that never answers.
+    ///
+    /// `pub(crate)` so driver unit tests can wrap a pipe's write end too:
+    /// output reports land in the pipe, feature ioctls fail with `ENOTTY`.
     #[cfg(test)]
-    fn from_parts(file: File, path: impl Into<PathBuf>, info: HidInfo) -> Self {
+    pub(crate) fn from_parts(file: File, path: impl Into<PathBuf>, info: HidInfo) -> Self {
         Self {
             file,
             path: path.into(),

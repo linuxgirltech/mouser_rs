@@ -6,10 +6,14 @@
 //! Cargo only auto-discovers `tests/*.rs` and `tests/*/main.rs`, so this file
 //! is never built as a standalone integration test.
 //!
-//! Everything here is pure byte and table work — no hardware, no node. The
-//! parts that do touch the device (`C18::send_command`, `write_payload`,
-//! `probe`, `commit`) are not covered: they need a C18 on the bus, and belong
-//! in `tests/hardware.rs` once they exist.
+//! Most of this is pure byte and table work. The I/O paths —
+//! `C18::write_payload`, `C18::write_table` and `C18Backend`'s
+//! `DeviceBackend` methods — run against a fake node built from a pipe (see
+//! [`FakeNode`]). That fake can show every output report that went out, but
+//! fails every feature report, so it covers validation, ordering and what is
+//! *not* sent after a failure. It cannot cover the happy-path packet
+//! sequence: each of those paths opens with a feature report. That needs
+//! either a transport trait or a C18 on the bus (`tests/hardware.rs`).
 //!
 //! ## Where the vectors come from
 //!
@@ -23,7 +27,14 @@
 //! algorithm over the upstream table, so they check *this* implementation
 //! against *that* one rather than against itself.
 
+use std::fs::File;
+use std::io::Read;
+use std::os::fd::FromRawFd;
+
 use super::*;
+use crate::device::{Button, Device, Led, Profile, Resolution};
+use crate::hid::HidInfo;
+use crate::types::{BusType, ColorDepth, Dpi, ModelId};
 
 // -------------------------------------------------------------- constants ---
 
@@ -328,4 +339,359 @@ fn the_backend_starts_with_a_table_per_profile() {
     assert_eq!(backend.dpi_table.len(), NUM_PROFILES);
     assert_eq!(backend.button_table.len(), NUM_PROFILES);
     assert_eq!(backend.next_macro_id, [MACRO_ID_BASE; NUM_PROFILES]);
+}
+
+// -------------------------------------------------------------- fake node ---
+//
+// `send_command` is a `HIDIOCSFEATURE` ioctl; `write_payload` is a plain
+// `write(2)`. A pipe splits those cleanly: writes land in the pipe for the
+// test to read back, and the ioctl fails with `ENOTTY` because a pipe is not
+// a hidraw node. So a test sees exactly which output reports went out, and
+// every feature report fails in one known, recognisable way.
+
+/// The write end of a pipe posing as the C18's config node, plus the read end
+/// for the test to inspect afterwards.
+struct FakeNode {
+    hidraw: HidrawDevice,
+    wire: File,
+}
+
+impl FakeNode {
+    fn new() -> Self {
+        let mut fds = [-1 as libc::c_int; 2];
+        // SAFETY: `fds` is two writable c_ints, which is all pipe(2) needs.
+        let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
+        assert_eq!(rc, 0, "pipe(2): {}", std::io::Error::last_os_error());
+
+        // SAFETY: `pipe` succeeded, so both are fresh fds nothing else owns.
+        let (read_end, write_end) =
+            unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) };
+
+        let hidraw = HidrawDevice::from_parts(
+            write_end,
+            "/dev/hidraw-c18-fake",
+            HidInfo {
+                bus: BusType::Usb,
+                vendor: 0x12c9,
+                product: 0x2003,
+                name: "not a real C18".to_string(),
+                phys: "test".to_string(),
+            },
+        );
+        Self { hidraw, wire: read_end }
+    }
+
+    /// Every byte written as an output report, in order.
+    ///
+    /// Consumes the node: dropping the device closes the pipe's only write
+    /// end, so `read_to_end` hits EOF instead of blocking on an empty pipe.
+    fn sent(self) -> Vec<u8> {
+        let Self { hidraw, mut wire } = self;
+        drop(hidraw);
+        let mut bytes = Vec::new();
+        wire.read_to_end(&mut bytes).expect("read back the fake node");
+        bytes
+    }
+}
+
+/// The error a pipe gives a hidraw feature ioctl. Seeing it proves the code
+/// got as far as sending a control command.
+fn is_feature_report_failure(err: &Error) -> bool {
+    matches!(err, Error::PlainIo(io) if io.raw_os_error() == Some(libc::ENOTTY))
+}
+
+/// Panic unless `result` is `NoSuchIndex` for profile `index`.
+///
+/// On the fake node this also proves nothing was sent: had the code reached
+/// the hardware first, the error would be the feature report's `ENOTTY`.
+fn expect_no_such_profile(result: &Result<()>, index: u32) {
+    match result {
+        Err(Error::NoSuchIndex { kind, index: got }) => {
+            assert_eq!(*kind, "profile");
+            assert_eq!(*got, index);
+        }
+        other => panic!("profile {index}: want NoSuchIndex, got {other:?}"),
+    }
+}
+
+/// Panic unless `result` failed at the first feature report.
+fn expect_feature_report_failure(result: &Result<()>, context: &str) {
+    match result {
+        Err(err) if is_feature_report_failure(err) => {}
+        other => panic!("{context}: want the feature report's ENOTTY, got {other:?}"),
+    }
+}
+
+/// A payload where every byte names its own position (1..=64), so a shift by
+/// one anywhere is visible. Starts non-zero; tests that need a leading zero
+/// set it themselves.
+fn numbered_payload() -> [u8; PAYLOAD_LEN] {
+    std::array::from_fn(|position| position as u8 + 1)
+}
+
+// ---------------------------------------------------------- write_payload ---
+//
+// The second half of `write_table`, and the half the fake node can see.
+
+#[test]
+fn a_payload_goes_out_as_65_bytes_behind_a_dummy_report_number() {
+    let mut node = FakeNode::new();
+    let payload = numbered_payload();
+
+    C18::new(&mut node.hidraw).write_payload(&payload).unwrap();
+
+    let sent = node.sent();
+    assert_eq!(sent.len(), 65, "one dummy byte plus 64 of payload");
+    assert_eq!(sent[0], 0x00, "byte 0 is the placeholder the kernel strips");
+    assert_eq!(&sent[1..], &payload[..], "the payload follows, unshifted");
+}
+
+#[test]
+fn a_payload_that_starts_with_zero_still_gets_the_dummy_byte() {
+    // The case the dummy exists for. hidraw strips byte 0 only when it is
+    // 0x00, so without the dummy this payload would lose its own leading zero
+    // and arrive shifted left by one.
+    let mut node = FakeNode::new();
+    let mut payload = numbered_payload();
+    payload[0] = 0x00;
+
+    C18::new(&mut node.hidraw).write_payload(&payload).unwrap();
+
+    let sent = node.sent();
+    assert_eq!(sent.len(), 65);
+    assert_eq!(
+        &sent[..3],
+        &[0x00u8, 0x00, 0x02],
+        "dummy, then the payload's own zero, then its byte 1"
+    );
+}
+
+// ------------------------------------------------------------ write_table ---
+
+#[test]
+fn write_table_refuses_a_profile_the_device_lacks_before_sending_anything() {
+    // No bounds checking in the firmware: a table for "profile 3" corrupts
+    // something unidentified. The check must come before the prepare command.
+    for prepare in [OP_PREPARE_TABLE, OP_PREPARE_BUTTON_TABLE] {
+        for index in [2u32, 3, u32::MAX] {
+            let mut node = FakeNode::new();
+
+            let result =
+                C18::new(&mut node.hidraw).write_table(prepare, index, &numbered_payload());
+
+            expect_no_such_profile(&result, index);
+            assert!(node.sent().is_empty(), "{prepare:#04x} profile {index}: output went out");
+        }
+    }
+}
+
+#[test]
+fn write_table_sends_neither_primer_nor_table_when_the_prepare_fails() {
+    // The prepare command tells the device which table the next two payloads
+    // belong to. If it did not land, sending them anyway hands the device 128
+    // bytes with no context, so a failed prepare must end the sequence. On
+    // the fake node the prepare always fails, and the primer and table would
+    // be the only output reports.
+    for prepare in [OP_PREPARE_TABLE, OP_PREPARE_BUTTON_TABLE] {
+        for index in [0u32, 1] {
+            let mut node = FakeNode::new();
+
+            let result =
+                C18::new(&mut node.hidraw).write_table(prepare, index, &numbered_payload());
+
+            expect_feature_report_failure(&result, &format!("{prepare:#04x} profile {index}"));
+            let sent = node.sent();
+            assert!(
+                sent.is_empty(),
+                "{prepare:#04x} profile {index}: {} bytes went out after a failed prepare: {sent:02x?}",
+                sent.len()
+            );
+        }
+    }
+}
+
+// -------------------------------------------------------- backend fixture ---
+
+/// A C18 the way `probe` should describe one: two profiles, the first active,
+/// each at 1000 Hz with five resolutions (the first active), eleven buttons
+/// and one LED. Nothing dirty.
+///
+/// `probe` is still `todo!()`, so this is a stand-in. The dpi values are
+/// arbitrary calibration points, not the factory defaults.
+fn clean_device() -> Device {
+    let mut device = Device::new(ModelId::new(BusType::Usb, 0x12c9, 0x2003), "SOAI C18", "c18");
+    for profile_index in 0..2u32 {
+        let mut profile = Profile::new(profile_index);
+        profile.is_active = profile_index == 0;
+        profile.report_rate = 1000;
+        profile.report_rates = REPORT_RATES.to_vec();
+        profile.resolutions = [800u32, 1600, 2400, 3200, 4800]
+            .into_iter()
+            .enumerate()
+            .map(|(stage, dpi)| {
+                let mut resolution = Resolution::new(stage as u32, Dpi::Single(dpi), Vec::new());
+                resolution.is_active = stage == 0;
+                resolution
+            })
+            .collect();
+        profile.buttons = (0..11u32).map(|button| Button::new(button, Vec::new())).collect();
+        profile.leds = vec![Led::new(0, Vec::new(), ColorDepth::Rgb888)];
+        device.profiles.push(profile);
+    }
+    device
+}
+
+fn fresh_backend() -> C18Backend {
+    C18Backend {
+        dpi_table: [[0; PAYLOAD_LEN]; NUM_PROFILES],
+        button_table: [[0; PAYLOAD_LEN]; NUM_PROFILES],
+        next_macro_id: [MACRO_ID_BASE; NUM_PROFILES],
+    }
+}
+
+fn active_index(device: &Device) -> Option<u32> {
+    device.active_profile().map(|profile| profile.index)
+}
+
+#[test]
+fn the_backend_fixture_starts_clean_on_profile_0() {
+    // Several tests below lean on "nothing staged" meaning exactly that.
+    let device = clean_device();
+
+    assert!(!device.is_dirty());
+    assert_eq!(active_index(&device), Some(0));
+}
+
+// -------------------------------------- DeviceBackend::set_active_profile ---
+
+#[test]
+fn switching_to_a_profile_the_device_lacks_touches_neither_hardware_nor_model() {
+    for index in [2u32, u32::MAX] {
+        let mut node = FakeNode::new();
+        let mut device = clean_device();
+
+        let result = fresh_backend().set_active_profile(&mut device, &mut node.hidraw, index);
+
+        expect_no_such_profile(&result, index);
+        assert_eq!(active_index(&device), Some(0), "profile {index}: active profile moved");
+    }
+}
+
+#[test]
+fn a_profile_switch_goes_to_the_hardware_immediately() {
+    // The trait's default only stages the switch and cannot fail for a valid
+    // index. The C18 overrides it to send begin + select at once, so here a
+    // valid index has to fail at the first feature report.
+    let mut node = FakeNode::new();
+    let mut device = clean_device();
+
+    let result = fresh_backend().set_active_profile(&mut device, &mut node.hidraw, 1);
+
+    expect_feature_report_failure(&result, "switch to profile 1");
+}
+
+#[test]
+fn a_failed_profile_switch_leaves_the_model_on_the_old_profile() {
+    // The mouse never heard about the switch, so the model must not say it
+    // happened: profile 0 is still the one the hardware is using.
+    let mut node = FakeNode::new();
+    let mut device = clean_device();
+
+    let _ = fresh_backend().set_active_profile(&mut device, &mut node.hidraw, 1);
+
+    assert_eq!(active_index(&device), Some(0));
+    assert!(!device.profiles[1].is_active, "profile 1 claims to be active");
+}
+
+// ------------------------------------------------- DeviceBackend::commit ---
+
+#[test]
+fn a_commit_with_nothing_staged_sends_nothing_at_all() {
+    // Any packet would fail on the fake node, so `Ok` alone proves no feature
+    // report was attempted.
+    let mut node = FakeNode::new();
+    let mut device = clean_device();
+    let mut backend = fresh_backend();
+
+    backend
+        .commit(&mut device, &mut node.hidraw)
+        .expect("nothing staged, so nothing to fail");
+
+    assert!(node.sent().is_empty());
+    assert_eq!(backend.dpi_table, fresh_backend().dpi_table, "dpi tables were rewritten");
+}
+
+#[test]
+fn a_staged_button_change_is_refused_before_anything_is_sent() {
+    // Button remapping is not ported yet. The change sits in profile 1, the
+    // inactive one, so a check that only looks at the active profile misses
+    // it. The dirty resolution in profile 0 means a commit that wrote the
+    // supported parts first would reach the hardware, and come back with
+    // ENOTTY rather than Unsupported.
+    let mut node = FakeNode::new();
+    let mut device = clean_device();
+    device.profiles[1].buttons[3].is_dirty = true;
+    device.profiles[0].resolutions[0].is_dirty = true;
+
+    let result = fresh_backend().commit(&mut device, &mut node.hidraw);
+
+    assert!(matches!(&result, Err(Error::Unsupported(_))), "want Unsupported, got {result:?}");
+}
+
+#[test]
+fn a_staged_led_change_is_refused_before_anything_is_sent() {
+    // Same reasoning as the button test.
+    let mut node = FakeNode::new();
+    let mut device = clean_device();
+    device.profiles[1].leds[0].is_dirty = true;
+    device.profiles[0].resolutions[0].is_dirty = true;
+
+    let result = fresh_backend().commit(&mut device, &mut node.hidraw);
+
+    assert!(matches!(&result, Err(Error::Unsupported(_))), "want Unsupported, got {result:?}");
+}
+
+#[test]
+fn a_dirty_profile_goes_to_the_hardware() {
+    // Both kinds of change a C18 commit supports: a profile-level change
+    // (report rate, active stage) and a resolution change. Either one has to
+    // send something.
+    let staged_changes: [fn(&mut Profile); 2] = [
+        |profile| profile.is_dirty = true,
+        |profile| profile.resolutions[2].is_dirty = true,
+    ];
+    for stage_the_change in staged_changes {
+        let mut node = FakeNode::new();
+        let mut device = clean_device();
+        stage_the_change(&mut device.profiles[1]);
+
+        let result = fresh_backend().commit(&mut device, &mut node.hidraw);
+
+        expect_feature_report_failure(&result, "commit a dirty profile");
+    }
+}
+
+#[test]
+fn an_unsupported_report_rate_is_refused_before_the_transaction_opens() {
+    // `polling_interval` rejects anything outside REPORT_RATES. If that check
+    // runs only after `begin` has gone out, the device is left inside a
+    // transaction with no select/commit to close it. On the fake node the
+    // order shows up as which error comes back: InvalidValue if the check
+    // ran first, ENOTTY if `begin` did.
+    //
+    // 0 Hz is `Profile::new`'s default, so this is what a probe that forgets
+    // to set the rate would hit.
+    for report_rate in [0u32, 333] {
+        let mut node = FakeNode::new();
+        let mut device = clean_device();
+        device.profiles[0].report_rate = report_rate;
+        device.profiles[0].is_dirty = true;
+
+        let result = fresh_backend().commit(&mut device, &mut node.hidraw);
+
+        match &result {
+            Err(Error::InvalidValue { field, .. }) => assert_eq!(*field, "ReportRate"),
+            other => panic!("{report_rate} Hz: want InvalidValue for ReportRate, got {other:?}"),
+        }
+    }
 }
