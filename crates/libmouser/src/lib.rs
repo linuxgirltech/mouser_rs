@@ -121,7 +121,8 @@ impl Context {
 
     /// Load the database from `dir` and register the built-in drivers.
     pub fn with_data_dir(dir: impl AsRef<Path>) -> Result<Self> {
-        todo!()
+        let db = DeviceDb::load_dir(dir)?;
+        Ok(Self::new(db, DriverRegistry::with_builtin()))
     }
 
     pub fn db(&self) -> &DeviceDb {
