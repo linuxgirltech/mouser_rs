@@ -153,6 +153,21 @@ pub const SENSOR_FLAGS_SHIFT: u32 = 2;
 /// Bytes 16-19, always `05 03 78 e3` so far. Not decoded; a different value is news.
 pub const INFO_UNDECODED_TAIL: [u8; 4] = [0x05, 0x03, 0x78, 0xe3];
 
+// -------------------------------------------------- descriptor field offsets ---
+//
+// Reference capture: 02 04 00 34 34 48 d0 04 01 10 04
+
+/// Protocol version, `u16` LE.
+pub const DESC_PROTOCOL: usize = 1;
+/// USB vendor ID, `u16` LE.
+pub const DESC_VENDOR: usize = 3;
+/// USB product ID, `u16` LE.
+pub const DESC_PRODUCT: usize = 5;
+/// High nibble is the minor version, low nibble the patch.
+pub const DESC_FW_MINOR_PATCH: usize = 7;
+/// Firmware major version.
+pub const DESC_FW_MAJOR: usize = 8;
+
 // ------------------------------------------------------------- capabilities ---
 
 /// Profiles, each with its own polling rate, DPI table and lift-off distance.
@@ -276,11 +291,27 @@ pub struct BaseInfo {
     pub sensor_flags: u8,
 }
 
+/// Little-endian `u16` at `o`. Callers check the length first.
+fn le_u16(bytes: &[u8], o: usize) -> u16 {
+    u16::from_le_bytes([bytes[o], bytes[o + 1]])
+}
+
 impl BaseInfo {
     /// Rejects a short buffer instead of reading zeros from the padding.
     /// Polling rate is the high nibble (2000 to 1000 Hz moved `32 32` to `22 22`).
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        todo!()
+        if bytes.len() < INFO_SENSOR + 1 {
+            return Err(Error::invalid("base info", format!("{} bytes, need {}", bytes.len(), INFO_SENSOR + 1)));
+        }
+        let active_profile = bytes[INFO_ACTIVE_PROFILE];
+        let polling_wired = bytes[INFO_POLLING_WIRED] >> 4;
+        let polling_wireless = bytes[INFO_POLLING_WIRELESS] >> 4;
+        let active_dpi = bytes[INFO_ACTIVE_DPI];
+        let sensor = bytes[INFO_SENSOR];
+        let lift_off = sensor & LIFT_OFF_MASK;
+        let sensor_flags = sensor >> SENSOR_FLAGS_SHIFT; 
+        let dpi: [u16; NUM_RESOLUTIONS] = core::array::from_fn(|i| le_u16(bytes, INFO_DPI_TABLE + 2 * i));
+        Ok(Self { active_profile, polling_wired, polling_wireless, active_dpi, dpi, lift_off, sensor_flags })
     }
 }
 
@@ -296,7 +327,16 @@ pub struct Descriptor {
 
 impl Descriptor {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        todo!()
+        if bytes.len() < DESC_FW_MAJOR + 1 {
+            return Err(Error::invalid("descriptor", format!("{} bytes, need {}", bytes.len(), DESC_FW_MAJOR + 1)));
+        }
+        let protocol = le_u16(bytes, DESC_PROTOCOL);
+        let vendor = le_u16(bytes, DESC_VENDOR);
+        let product = le_u16(bytes, DESC_PRODUCT);
+        let firmware_major = bytes[DESC_FW_MAJOR];
+        let firmware_minor = bytes[DESC_FW_MINOR_PATCH] >> 4;
+        let firmware_patch = bytes[DESC_FW_MINOR_PATCH] & 0x0f;
+        Ok(Self { protocol, vendor, product, firmware: (firmware_major, firmware_minor, firmware_patch) })
     }
 }
 
