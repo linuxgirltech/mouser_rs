@@ -1,79 +1,31 @@
-# Keychron M5 8K vertical mouse.
+# Keychron M5 8K vertical mouse. Reports itself as "Keychron M5 8K".
+# The M6 8K (3434:d049) probably shares the protocol. Not verified.
 #
-# Identifies itself honestly: manufacturer "Keychron", product "Keychron
-# M5 8K". The sibling M6 8K is 046d-style adjacent at 3434:d049 — the
-# Launcher ships a demo stub for it declaring the same 0xFFC1 collection, so
-# the two almost certainly share this protocol. Not verified; no M6 here.
+# Only the wired ID is listed. It's tri-mode, so there are dongle and
+# Bluetooth PIDs too. Don't guess them: plug in, read HID_ID, add them then.
 #
-# Driver=keychron does NOT exist here yet, so a matching device surfaces as
-# `Error::UnknownDriver`. Deliberate, same as the C-18: recognised (ours, not
-# yet drivable) rather than unknown (skipped silently).
+# No prior art. Everything here was captured from this hardware through
+# Keychron's web configurator (launcher.keychron.com). Their JS is
+# proprietary; write the driver from captures, never from their code.
 #
-# ## DeviceMatch is incomplete
-#
-# Only the wired identity is listed, because only the wired identity has been
-# observed. The mouse is tri-mode (the Launcher shows a "USB Mode" badge and
-# its polling page is labelled "Wired/2.4GHz"), so there are almost certainly
-# a 2.4G-dongle PID and a Bluetooth PID as well. Keychron's Launcher fetches
-# its device catalogue from an API rather than bundling it, so those ids are
-# not derivable offline. **Do not guess them** — attach the dongle, read
-# HID_ID off the new hidraw node, and add the line then.
-#
-# ## Prior art and licensing
-#
-# There is none, in the C-18 sense: no reverse-engineering repo, no upstream
-# libratbag driver, no MIT source to port.
-#
-# What exists is Keychron's web configurator at launcher.keychron.com, which
-# drives the mouse over WebHID. Its bundle is minified proprietary JavaScript.
-# Everything recorded below is either a byte sequence captured from this
-# machine's own hardware or a protocol fact (an opcode number, a field
-# offset). Facts are not copyrightable and are clean to reimplement; their
-# code is not, and none of it has been copied. Keep it that way: write the
-# driver from this file and from captured vectors, not by translating theirs.
-#
-# ## The hardware
-#
-# Five hidraw nodes, all sharing bus/vid/pid, so `DeviceMatch=` cannot pick
-# the right one and probing must. Verified from the report descriptors:
+# Five hidraw nodes share bus/vid/pid:
 #
 #   pages 0x01 0x09 0x0c   report 1                boot mouse
 #   pages 0x01 0x07 0x08 0x0c  reports 7, 0x0c     keyboard + consumer
-#   pages 0xff0b 0xff02    reports 0x2a 0x2b 0x2c 0x2d, 0x14
+#   pages 0xff0b 0xff02    reports 0x2a 0x2b 0x2c 0x2d, 0x14   (unused, leave alone)
 #   page  0x8c             reports 0xb1 0xb2       2.4G receiver bridge
-#   page  0xffc1           reports 0xb3..0xb6      THE CONFIGURATION CHANNEL
+#   page  0xffc1           reports 0xb3..0xb6      config channel
 #
-# Note the vendor page is **0xFF C1**, not the 0xFF00 that both the G502 and
-# the C-18 use. Keychron's other channels sit at 0xFF0B, 0xFF02 and 0x8C
-# (the Bar Code Scanner page, borrowed). A `0xFF00` test finds nothing here,
-# and a "any vendor page" range test would match three of these five nodes
-# and miss the 0x8C one entirely. Compare exactly, per driver.
-#
-# The 0xFF0B/0xFF02 node is never opened by the vendor configurator. Its
-# purpose is unknown; leave it alone.
-#
-# Node predicate: usage page 0xFFC1 and report 0xB3.
-#
-# ## Transport
-#
-# Two channels on the one node, used for different things:
+# Config node: page 0xFFC1 and report 0xB3. Compare exactly.
 #
 #   0xB3 out / 0xB4 in   63-byte payload   queries, button maps
 #   0xB5 out / 0xB6 in   20-byte payload   identity, setters
 #
-# Opcode in payload byte 0. **No checksum anywhere**, and no leading-byte
-# convention to get wrong — unlike the C-18, the device takes the payload
-# verbatim on both channels.
+# Opcode in byte 0, no checksum. Query replies on 0xB4. ACKs always on 0xB6,
+# as `E4 <status> <opcode>`, 0x00 = OK. Replies can lag one exchange, so match
+# on the echoed opcode (and index), not arrival order.
 #
-# Query replies come back on 0xB4. Acknowledgements always come back on
-# **0xB6 regardless of which out-report carried the command**, as
-# `E4 <status> <opcode>`, status 0x00 = OK.
-#
-# The configurator pipelines: a reply may lag its request by one exchange.
-# Match replies by the echoed opcode (and index byte where there is one),
-# never by arrival order.
-#
-# ## Opcodes, all captured from this device on 2026-11-29, fw 1.0.4
+# Opcodes (2026-11-29, fw 1.0.4):
 #
 #   ch    op    meaning
 #   0xB5  0x02  get device descriptor
@@ -87,7 +39,7 @@
 #   0xB5  0x41  set polling rate
 #   0xB3  0x52  set button mapping
 #
-# Observed exchanges, verbatim:
+# Exchanges, verbatim:
 #
 #   get descriptor   TX B5: 02 00 ...
 #                    RX B6: 02 04 00 34 34 48 d0 04 01 10 04
@@ -116,42 +68,21 @@
 #   set button 8     TX B3: 52 08 00 01 10 ...
 #                    RX B6: e4 00 52
 #
-# ## Base info (0x06) reply layout
+# Base info (0x06), each field found by diffing captures:
 #
 #   [0]      0x06, echoed
-#   [1]      active profile index, 0-based
-#   [2]      polling state, high nibble = rate index
-#   [3]      same, second transport (wired / 2.4G)
+#   [1]      active profile, 0-based
+#   [2]      polling, high nibble = rate index
+#   [3]      same, other transport (wired / 2.4G)
 #   [4]      active DPI index, 0-based
-#   [5..14]  five DPI values, little-endian u16
-#   [15]     bits 0..1 lift-off distance index, bits 2.. sensor flags
-#   [16..19] not decoded: observed `05 03 78 e3`
+#   [5..14]  five DPI values, u16 LE
+#   [15]     bits 0..1 lift-off index, bits 2.. sensor flags
+#   [16..19] not decoded, always `05 03 78 e3`
 #
-# Each field above was established by differential capture — change one
-# setting in the configurator, diff the reply — not by reading their code.
-#
-# ## Capabilities
-#
-# 5 profiles, each with its own polling rate, DPI table and lift-off
-# distance. 5 DPI levels (count is adjustable; `Levels` selector). DPI is a
-# plain little-endian u16 with a 50 step over 50..26000 — **no calibration
-# table**, unlike the C-18.
-#
-# Report rates by index 0..5: 125, 500, 1000, 2000, 4000, 8000 Hz. Note the
-# ceiling: `c18.rs` models 125/250/500/1000, and anything in the shared
-# device model that assumes 1000 Hz is the maximum will be wrong here.
-#
-# Lift-off distance 0.7 / 1.0 / 2.0 mm. Three sensor toggles (ripple control,
-# angle snap, motion sync) plus scroll direction and left-click lock, all
-# carried in the single 0x42 packet. No RGB — the configurator shows no
-# lighting page, so there are no LEDs to model.
-#
-# ## Access
-#
-# The hidraw nodes already carry an ACL for the login user on this machine
-# (something grants `uaccess` to 3434: devices, likely a QMK/VIA rule
-# installed for a Keychron keyboard). data/udev/70-mouser-dev.rules adds an
-# explicit stanza so the project does not depend on that.
+# 5 profiles, each with its own rate, DPI table and lift-off. Up to 5 DPI
+# levels, plain u16 LE, 50..26000 step 50, no calibration. Rates by index:
+# 125, 500, 1000, 2000, 4000, 8000 Hz. Lift-off 0.7 / 1.0 / 2.0 mm. Sensor
+# toggles, scroll direction and click lock all go in the 0x42 packet. No LEDs.
 
 [Device]
 Name=Keychron M5 8K

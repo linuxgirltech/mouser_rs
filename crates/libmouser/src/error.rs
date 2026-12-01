@@ -25,8 +25,7 @@ pub enum Error {
         message: String,
     },
 
-    /// Nothing in the database matched this hardware. The usual outcome for
-    /// most hidraw nodes on a system — callers generally skip these quietly.
+    /// Nothing in the database matched. Normal for most hidraw nodes.
     #[error("no device database entry for {0}")]
     UnknownDevice(String),
 
@@ -59,9 +58,7 @@ pub enum Error {
     #[error("{0}")]
     Other(String),
 
-    /// The device did not answer in time. Routine when probing a node that
-    /// does not speak the protocol, so callers walking candidate nodes treat
-    /// it as "not this one" rather than a hard failure.
+    /// No answer in time. Routine on the wrong node, so probers treat it as "not this one".
     #[error("{path}: no response in {waited:?}")]
     Timeout { path: PathBuf, waited: Duration },
 

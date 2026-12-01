@@ -1,5 +1,4 @@
-//! Finding hidraw nodes, and watching for new ones. Requires the `udev`
-//! feature; without it, feed paths in via `Context::add_hidraw`.
+//! Finding and watching hidraw nodes. Needs the `udev` feature; otherwise use `Context::add_hidraw`.
 
 use std::path::PathBuf;
 
@@ -14,11 +13,7 @@ pub struct HidrawNode {
     pub syspath: PathBuf,
 }
 
-/// Build a [`HidrawNode`] from a udev device.
-///
-/// `None` when the device has no `/dev` node — a sysfs entry being torn down
-/// as we scan, or one whose node has not been created yet. Shared with
-/// [`Monitor::poll_event`], which needs the identical conversion.
+/// `None` with no `/dev` node yet (or one being torn down). Shared with [`Monitor::poll_event`].
 fn node_from_device(device: &udev::Device) -> Option<HidrawNode> {
     Some(HidrawNode { 
         devnode: device.devnode()?.to_path_buf(), 
@@ -26,10 +21,7 @@ fn node_from_device(device: &udev::Device) -> Option<HidrawNode> {
     })
 }
 
-/// List every hidraw node currently present.
-///
-/// Match subsystem `hidraw` and skip entries with no devnode. Sorting by
-/// devnode keeps object paths stable across restarts.
+/// Every hidraw node with a devnode, sorted so object paths stay stable.
 pub fn enumerate() -> Result<Vec<HidrawNode>> {
     let mut enumerator = udev::Enumerator::new()?;
     enumerator.match_subsystem("hidraw")?;
@@ -50,11 +42,8 @@ pub enum HotplugEvent {
     Removed,
 }
 
-/// A udev monitor over the `hidraw` subsystem.
-///
-/// The socket becomes readable when an event is pending, so the daemon
-/// registers the fd with its reactor (`tokio::io::unix::AsyncFd`) and drains
-/// [`Monitor::poll_event`] when it fires.
+/// A udev monitor on `hidraw`. Register its fd with the reactor and drain
+/// [`Monitor::poll_event`] when it's readable.
 pub struct Monitor {
     socket: udev::MonitorSocket,
 }
@@ -68,10 +57,7 @@ impl Monitor {
         Ok(Self { socket })
     }
 
-    /// Take the next pending event, if any. Must not block.
-    ///
-    /// Only `Add` and `Remove` matter — `change`/`bind`/`unbind` do not alter
-    /// which nodes exist, so skip them and keep draining.
+    /// Never blocks. Only add and remove matter.
     pub fn poll_event(&mut self) -> Option<(HotplugEvent, HidrawNode)> {
         loop {
             let event = self.socket.iter().next()?;
@@ -79,7 +65,7 @@ impl Monitor {
             let kind = match event.event_type() {
                 udev::EventType::Add => HotplugEvent::Added,
                 udev::EventType::Remove => HotplugEvent::Removed,
-                // change/bind/unbind do not alter which node exist
+                // change/bind/unbind don't change which nodes exist
                 _ => continue,
             };
 

@@ -1,6 +1,4 @@
-//! mouserd — exposes libmouser over D-Bus.
-//!
-//! Skeleton: argument parsing and logging are wired up, service setup is not.
+//! mouserd: libmouser over D-Bus. Argument parsing and logging work; service setup doesn't yet.
 
 // TODO: delete once the `todo!()` bodies are filled in.
 #![allow(unused_variables, dead_code)]
@@ -16,13 +14,11 @@ use clap::Parser;
 #[derive(Debug, Parser)]
 #[command(name = "mouserd", version, about = "libmouser D-Bus daemon")]
 struct Args {
-    /// Connect to the session bus instead of the system bus. For development:
-    /// no root, no policy file, and `busctl --user` can see it.
+    /// Use the session bus. For development: no root, no policy file.
     #[arg(long)]
     session: bool,
 
-    /// Where the `.device` database lives. Defaults to $LIBMOUSER_DATA_DIR,
-    /// else the compiled-in path.
+    /// Defaults to $LIBMOUSER_DATA_DIR, else the compiled-in path.
     #[arg(long, value_name = "DIR")]
     data_dir: Option<PathBuf>,
 
@@ -62,24 +58,15 @@ fn init_tracing(verbose: u8) {
         .init();
 }
 
-/// Bring the daemon up and run until shut down.
+/// Order matters:
 ///
-/// The order that matters:
-///
-/// 1. build the `libmouser::Context` from the data dir;
-/// 2. probe devices — `args.device` if given, else `Context::probe_all`;
-/// 3. build the connection with `zbus::connection::Builder::{system,session}`,
-///    serving the `Manager` at [`names::MANAGER_PATH`] and every device's
-///    object tree, then request [`names::BUS_NAME`] **last** — a client that
-///    sees the name appear must find a fully populated tree;
-/// 4. register the udev monitor's fd with `tokio::io::unix::AsyncFd` and
-///    add/remove objects as devices come and go, emitting
-///    `PropertiesChanged` for `Manager.Devices` each time;
-/// 5. wait on SIGINT/SIGTERM via `tokio::signal`.
-///
-/// A device needs its whole subtree exported: Device, each Profile, and each
-/// Resolution, Button and Led within each Profile. That is the loop worth
-/// factoring out first.
+/// 1. build the `Context` from the data dir;
+/// 2. probe (`args.device`, else `probe_all`);
+/// 3. build the connection, serve the Manager and every device's tree, and
+///    request [`names::BUS_NAME`] last, so clients see a full tree;
+/// 4. watch udev via `AsyncFd`, adding and removing objects and emitting
+///    `PropertiesChanged` for `Manager.Devices`;
+/// 5. wait for SIGINT/SIGTERM.
 async fn run(args: Args) -> anyhow::Result<()> {
     todo!()
 }

@@ -1,4 +1,4 @@
-//! `org.freedesktop.ratbag1.Manager` — the entry point.
+//! `org.freedesktop.ratbag1.Manager`: the entry point.
 
 use zbus::OwnedObjectPath;
 use zbus::interface;
@@ -25,19 +25,14 @@ impl Manager {
     interface(name = "org.freedesktop.ratbag_devel1.Manager")
 )]
 impl Manager {
-    /// `i`, read-only, constant.
-    ///
-    /// Clients must understand exactly this version. Goes away once the
-    /// interface is declared stable.
+    /// `i`, read-only, constant. Clients must match it exactly.
     #[zbus(property)]
     async fn api_version(&self) -> i32 {
         API_VERSION
     }
 
-    /// `ao`, read-only, mutable.
-    ///
-    /// Emit a `PropertiesChanged` for this whenever a device is added or
-    /// removed — `devices_changed` is generated for you by the macro.
+    /// `ao`, read-only. Emit `PropertiesChanged` on add or remove (the macro
+    /// generates `devices_changed`).
     #[zbus(property)]
     async fn devices(&self) -> Vec<OwnedObjectPath> {
         todo!()

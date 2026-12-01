@@ -1,4 +1,4 @@
-//! `org.freedesktop.ratbag1.Resolution` — one dpi setting.
+//! `org.freedesktop.ratbag1.Resolution`: one dpi setting.
 
 use zbus::OwnedVariant;
 use zbus::interface;
@@ -26,30 +26,25 @@ impl ResolutionIface {
         self.index
     }
 
-    /// `au`, read-only, constant. An array of the capability bits that are
-    /// set — `1` separate x/y, `2` can be disabled — not a packed integer.
-    /// Clients ignore values they do not know, so new bits are additive.
+    /// `au`, read-only, constant. The set bits: `1` separate x/y, `2` can be disabled.
     #[zbus(property)]
     async fn capabilities(&self) -> Vec<u32> {
         todo!()
     }
 
-    /// `b`, read-only. Change it with [`ResolutionIface::set_active`]: one
-    /// resolution is always active, so it can only be set, never cleared.
+    /// `b`, read-only. Use [`ResolutionIface::set_active`]; one is always active.
     #[zbus(property, name = "IsActive")]
     async fn is_active(&self) -> bool {
         todo!()
     }
 
-    /// `b`, read-only. Always false without the default-resolution
-    /// capability. Change it with [`ResolutionIface::set_default`].
+    /// `b`, read-only. False without the capability. Use [`ResolutionIface::set_default`].
     #[zbus(property, name = "IsDefault")]
     async fn is_default(&self) -> bool {
         todo!()
     }
 
-    /// `b`, read-write. Always false without the disable capability. Note a
-    /// specific resolution may still refuse — e.g. the active one.
+    /// `b`, read-write. False without the capability; the active one may still refuse.
     #[zbus(property, name = "IsDisabled")]
     async fn is_disabled(&self) -> bool {
         todo!()
@@ -60,12 +55,8 @@ impl ResolutionIface {
         todo!()
     }
 
-    /// `v`, read-write — a single `u` for both axes, or `(uu)` for x and y
-    /// separately.
-    ///
-    /// Two rules the setter must enforce: the client may not change which of
-    /// the two shapes this object exports, and the value must appear in
-    /// [`ResolutionIface::resolutions`].
+    /// `v`, read-write: `u` for both axes or `(uu)`. The shape can't change, and
+    /// the value must be in [`ResolutionIface::resolutions`].
     #[zbus(property)]
     async fn resolution(&self) -> OwnedVariant {
         todo!("Variant::from(u32) or Variant::from((u32, u32)), then .into()")
@@ -76,8 +67,7 @@ impl ResolutionIface {
         todo!("downcast to u32, else (u32, u32); reject a shape change")
     }
 
-    /// `au`, read-only, constant, ascending. Empty when the device will not
-    /// report its permitted values.
+    /// `au`, read-only, constant, ascending. Empty when the device won't say.
     #[zbus(property)]
     async fn resolutions(&self) -> Vec<u32> {
         todo!()

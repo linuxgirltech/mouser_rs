@@ -1,9 +1,6 @@
-//! libmouser — configuration of gaming mice and other configurable input
-//! devices. A Rust reimplementation of libratbag.
+//! libmouser: configure gaming mice. A Rust reimplementation of libratbag.
 //!
-//! The device model and value types follow the published `ratbagd` D-Bus API
-//! closely, so the daemon on top stays a translation layer rather than a
-//! second model.
+//! The model follows ratbagd's D-Bus API, so the daemon only translates.
 //!
 //! ```text
 //! Context ── DeviceDb          parsed .device files, matched on bus/vid/pid
@@ -13,19 +10,12 @@
 //!                 └─ Box<dyn DeviceBackend>   holds the fd, writes on commit
 //! ```
 //!
-//! Changing a setting is three steps, matching the D-Bus API: mutate the
-//! [`Device`], call [`ManagedDevice::commit`], and on failure re-read with
-//! [`ManagedDevice::reload`] — the point at which the daemon signals
-//! `Resync`.
+//! To change a setting: mutate the [`Device`], call [`ManagedDevice::commit`],
+//! and on failure [`ManagedDevice::reload`] (where the daemon sends `Resync`).
 //!
-//! # Status
-//!
-//! Skeleton. Every behavioural body is `todo!()`; the wire constants, struct
-//! shapes and trait signatures are in place. No driver is implemented yet, so
-//! [`Context::probe_all`] finds nothing.
+//! Work in progress: `c18` is the only registered driver.
 
-// TODO: delete once the `todo!()` bodies are filled in — they make every
-// parameter look unused.
+// TODO: remove once the todo!() bodies are filled in.
 #![allow(unused_variables, dead_code)]
 
 pub mod db;
@@ -34,6 +24,7 @@ pub mod device;
 pub mod driver;
 pub mod error;
 pub mod hid;
+pub mod hid_usage;
 pub mod types;
 
 #[cfg(feature = "udev")]
@@ -71,15 +62,12 @@ impl ManagedDevice {
         &self.device
     }
 
-    /// Mutable access. Callers set `is_dirty` on the profiles they touch —
-    /// the `set_*` helpers on [`Profile`] do it for you.
+    /// The `set_*` helpers on [`Profile`] mark profiles dirty for you.
     pub fn device_mut(&mut self) -> &mut Device {
         &mut self.device
     }
 
-    /// Write staged changes and clear the dirty flags.
-    ///
-    /// On failure leave the flags set, so the caller can retry or resync.
+    /// Writes staged changes and clears the dirty flags. Leaves them set on failure.
     pub fn commit(&mut self) -> Result<()> {
         self.backend.commit(&mut self.device, &mut self.hidraw)
     }
@@ -150,17 +138,13 @@ impl Context {
         self.devices.push(device);
     }
 
-    /// Open a hidraw node, match it against the database, and probe it.
-    ///
-    /// Returns the index of the new device in [`Context::devices`].
-    /// [`Error::UnknownDevice`] means this is not a device we configure — the
-    /// normal outcome for most hidraw nodes on a system.
+    /// Returns the new device's index. [`Error::UnknownDevice`] is the normal
+    /// result for most hidraw nodes.
     pub fn add_hidraw(&mut self, path: impl AsRef<Path>) -> Result<usize> {
         let path = path.as_ref();
         let mut hidraw = HidrawDevice::open(path)?;
 
-        // Copy the IDs out: `info()` borrows `hidraw`, and `probe` needs it
-        // mutably a few lines down.
+        // Copy the IDs out: `info()` borrows `hidraw`, and `probe` needs it mutably
         let info = hidraw.info();
         let (bus, vendor, product) = (info.bus, info.vendor, info.product);
 
@@ -181,11 +165,8 @@ impl Context {
         todo!()
     }
 
-    /// Probe every hidraw node on the system, returning how many were added.
-    ///
-    /// Unclaimed nodes are skipped quietly: `UnknownDevice` is not worth a
-    /// log line, `UnknownDriver` and `ProbeFailed` are worth one at debug or
-    /// info, anything else at warn.
+    /// Returns how many were added. `UnknownDevice` is silent, `UnknownDriver` and
+    /// `ProbeFailed` log at debug, anything else at warn.
     #[cfg(feature = "udev")]
     pub fn probe_all(&mut self) -> Result<usize> {
         let nodes = crate::enumerate::enumerate()?;

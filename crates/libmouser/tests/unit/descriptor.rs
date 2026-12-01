@@ -1,33 +1,21 @@
-//! Unit tests for `descriptor`.
+//! Unit tests for `descriptor`, compiled into it via `#[path]`.
 //!
-//! Compiled as a child module of `crate::descriptor` via `#[path]`, so the
-//! private `walk` and `Item` are in scope without being `pub`.
-//!
-//! ## Where the vectors come from
-//!
-//! Captured from `device/report_descriptor` in sysfs on a wired Logitech G502
-//! HERO and a Zelotes C-18 — five interfaces between them. The expected page
-//! and report-ID sets were produced by an independent walker written in
-//! Python, not by this module, so they check the Rust against another
-//! implementation rather than against itself.
-//!
-//! The short hand-decoded items below are checked against the HID 1.11 item
-//! format directly, which is the real oracle: `06 00 ff` is a Global item,
-//! tag 0, two little-endian data bytes, value `0xff00`.
+//! Vectors are from sysfs on a G502 HERO and a Zelotes C-18 (five interfaces).
+//! Expected pages and report IDs came from a separate Python walker. The small
+//! hand-decoded items are checked against the HID 1.11 item format directly.
 
 use super::*;
 
 // ---------------------------------------------------------------- vectors ---
 
-/// Zelotes C-18 interface 2 — the configuration channel. 32 bytes.
+/// C-18 interface 2, the config channel. 32 bytes.
 const C18_CONFIG: [u8; 32] = [
     0x06, 0x00, 0xff, 0x0a, 0x00, 0xff, 0xa1, 0x01, 0x15, 0x00, 0x26, 0xff, 0x00, 0x09, 0x20,
     0x75, 0x08, 0x95, 0x40, 0x81, 0x02, 0x09, 0x21, 0x91, 0x02, 0x09, 0x22, 0x95, 0x08, 0xb1,
     0x02, 0xc0,
 ];
 
-/// Zelotes C-18 interface 1 — keyboard, consumer, system, and a vendor
-/// collection on `0xFF01`. The near-miss that defeats a range check.
+/// C-18 interface 1: keyboard, consumer, system, vendor `0xFF01`. Beats a range check.
 const C18_KEYBOARD: [u8; 117] = [
     0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15,
     0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x19, 0x00, 0x2a, 0xff, 0x00, 0x15,
@@ -39,7 +27,7 @@ const C18_KEYBOARD: [u8; 117] = [
     0x26, 0xff, 0x00, 0x09, 0x2f, 0x75, 0x08, 0x95, 0x03, 0x81, 0x00, 0xc0,
 ];
 
-/// Zelotes C-18 interface 0 — plain boot mouse, no report IDs. 71 bytes.
+/// C-18 interface 0, boot mouse, no report IDs. 71 bytes.
 const C18_MOUSE: [u8; 71] = [
     0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x15, 0x00, 0x25,
     0x01, 0x19, 0x01, 0x29, 0x05, 0x75, 0x01, 0x95, 0x05, 0x81, 0x02, 0x95, 0x03, 0x81, 0x01,
@@ -48,8 +36,7 @@ const C18_MOUSE: [u8; 71] = [
     0x05, 0x0c, 0x0a, 0x38, 0x02, 0x95, 0x01, 0x81, 0x06, 0xc0, 0xc0,
 ];
 
-/// Logitech G502 HERO interface 1 — the HID++ node. 151 bytes, five report
-/// IDs, and `0xFF00` *plus* report `0x10`.
+/// G502 interface 1, the HID++ node: five report IDs, `0xFF00` plus report `0x10`.
 const G502_HIDPP: [u8; 151] = [
     0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15,
     0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x81, 0x03, 0x95, 0x06, 0x75, 0x08,
@@ -64,7 +51,7 @@ const G502_HIDPP: [u8; 151] = [
     0xc0,
 ];
 
-/// Logitech G502 HERO interface 0 — boot mouse. 67 bytes.
+/// G502 interface 0, boot mouse. 67 bytes.
 const G502_MOUSE: [u8; 67] = [
     0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29,
     0x10, 0x15, 0x00, 0x25, 0x01, 0x95, 0x10, 0x75, 0x01, 0x81, 0x02, 0x05, 0x01, 0x16, 0x01,
@@ -73,12 +60,10 @@ const G502_MOUSE: [u8; 67] = [
     0x02, 0x95, 0x01, 0x81, 0x06, 0xc0, 0xc0,
 ];
 
-/// One captured interface: a name for failure messages, the descriptor bytes
-/// as read from sysfs, and the usage pages and report IDs an independent
-/// Python walker found in it.
+/// Name, descriptor bytes, and the pages and report IDs the Python walker found.
 type Captured = (&'static str, &'static [u8], Vec<u16>, Vec<u8>);
 
-/// Every captured interface with what an independent walker found in it.
+/// Every captured interface with what the Python walker found.
 fn captured() -> Vec<Captured> {
     vec![
         ("C-18 iface 0", &C18_MOUSE, vec![0x01, 0x09, 0x0c], vec![]),
@@ -109,8 +94,7 @@ fn an_empty_descriptor_walks_to_no_items() {
 
 #[test]
 fn the_config_descriptor_walks_to_its_hand_decoded_items() {
-    // Decoded against the HID 1.11 item format by hand — the real oracle for
-    // the walker, since it does not depend on any implementation.
+    // Decoded by hand against the HID 1.11 item format:
     //
     //   06 00 ff   Global tag 0 size 2  Usage Page 0xff00
     //   0a 00 ff   Local  tag 0 size 2  Usage 0xff00
@@ -158,10 +142,8 @@ fn the_config_descriptor_walks_to_its_hand_decoded_items() {
 
 #[test]
 fn multi_byte_values_are_little_endian() {
-    // `26 ff 7f` is Logical Maximum 32767, not 65407. Getting the byte order
-    // backwards leaves the Usage Page tests passing by luck — 0xff00 reversed
-    // is 0x00ff, which is wrong but still not a page any device here uses, so
-    // only a value with two distinct non-zero bytes catches it.
+    // `26 ff 7f` is 32767, not 65407. Needs two distinct non-zero bytes to catch
+    // a byte-order mistake.
     let items = walk(&[0x26, 0xff, 0x7f]).unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].value, 0x7fff);
@@ -169,10 +151,7 @@ fn multi_byte_values_are_little_endian() {
 
 #[test]
 fn a_size_field_of_three_means_four_data_bytes() {
-    // The classic desync. `bSize` 3 is four bytes, not three. A walker that
-    // skips three reads the fourth as the next prefix and everything after is
-    // nonsense — so this checks both the value and that the walk ends cleanly
-    // with exactly two items rather than three.
+    // `bSize` 3 is four bytes. Exactly two items, or the walk desynced.
     let items = walk(&[0x27, 0x01, 0x02, 0x03, 0x04, 0xc0]).unwrap();
 
     assert_eq!(items.len(), 2, "got {items:#?}");
@@ -182,10 +161,7 @@ fn a_size_field_of_three_means_four_data_bytes() {
 
 #[test]
 fn a_long_item_is_skipped_without_desyncing() {
-    // `FE <len> <tag> <len bytes>`. Vanishingly rare, but a walker that does
-    // not recognise 0xFE reads it as a Reserved item with two data bytes and
-    // every following offset is wrong. The End Collection after it is what
-    // proves the walk stayed aligned.
+    // Long item. The End Collection after it proves the walk stayed aligned.
     let items = walk(&[0xfe, 0x03, 0x42, 0xaa, 0xbb, 0xcc, 0xc0]).unwrap();
 
     assert_eq!(items.len(), 2, "got {items:#?}");
@@ -194,8 +170,7 @@ fn a_long_item_is_skipped_without_desyncing() {
 
 #[test]
 fn a_truncated_item_is_an_error_not_a_panic() {
-    // These bytes come from the kernel, so a malformed descriptor has to be
-    // an error. Slicing past the end would panic inside the daemon.
+    // From the kernel, so malformed input must be an error, not a panic.
     for bytes in [
         vec![0x06],                               // claims 2 bytes, none follow
         vec![0x06, 0x00],                         // claims 2, one follows
@@ -218,8 +193,7 @@ fn a_truncated_item_is_an_error_not_a_panic() {
 
 #[test]
 fn a_zero_size_item_consumes_only_its_prefix() {
-    // `c0` is End Collection with no data. Three of them in a row is three
-    // items; a walker that always consumed a data byte would see one.
+    // `c0` has no data; three of them are three items.
     let items = walk(&[0xc0, 0xc0, 0xc0]).unwrap();
     assert_eq!(items.len(), 3);
     assert!(items.iter().all(|item| item.value == 0));
@@ -240,9 +214,7 @@ fn every_captured_interface_yields_what_an_independent_walker_found() {
 
 #[test]
 fn usage_pages_keep_declaration_order_and_are_deduplicated() {
-    // The G502's HID++ node declares 0x01, then 0x0c, then 0x01 again, then
-    // 0xff00 twice. Order is kept because "the first page declared" is a
-    // question drivers ask; duplicates are dropped.
+    // Declares 0x01, 0x0c, 0x01, then 0xff00 twice. Keep order, drop duplicates.
     let parsed = ReportDescriptor::parse(&G502_HIDPP).unwrap();
 
     assert_eq!(parsed.usage_pages(), [0x01, 0x07, 0x0c, 0xff00]);
@@ -267,9 +239,8 @@ fn a_one_byte_usage_page_is_zero_extended() {
 
 #[test]
 fn local_and_main_items_are_not_mistaken_for_global_ones() {
-    // `09 20` is a *Local* Usage with tag 0 — the same tag as a Global Usage
-    // Page. Keying on the tag without checking the type would record 0x20 as
-    // a usage page. Likewise `85` as a Main tag is not a Report ID.
+    // `09 20` is a Local Usage with the same tag as Usage Page; check the type too.
+    // Likewise `85` as a Main tag isn't a Report ID.
     let parsed = ReportDescriptor::parse(&C18_CONFIG).unwrap();
 
     assert_eq!(
@@ -284,8 +255,7 @@ fn local_and_main_items_are_not_mistaken_for_global_ones() {
 
 #[test]
 fn the_c18_config_interface_is_the_only_one_matching_its_predicate() {
-    // usage page 0xFF00 and no report IDs. The G502's HID++ node also has
-    // 0xFF00, so the empty report-ID set is the discriminator.
+    // Page 0xFF00 and no report IDs. The G502 has 0xFF00 too.
     for (name, bytes, _, _) in captured() {
         let parsed = ReportDescriptor::parse(bytes).unwrap();
         let matches = parsed.has_usage_page(0xff00) && parsed.is_unnumbered();
@@ -312,10 +282,8 @@ fn the_g502_hidpp_node_is_the_only_one_matching_its_predicate() {
 
 #[test]
 fn a_vendor_page_range_check_would_be_wrong() {
-    // Documents why `has_usage_page` is an exact match. The C-18's keyboard
-    // interface uses 0xFF01, so "any page in 0xFF00..=0xFFFF" matches both it
-    // and the config interface — and then the driver writes 64-byte payloads
-    // to a keyboard.
+    // Why the page match is exact: a range would also hit the C-18's `0xFF01`
+    // keyboard interface, and the driver would write payloads to a keyboard.
     let config = ReportDescriptor::parse(&C18_CONFIG).unwrap();
     let keyboard = ReportDescriptor::parse(&C18_KEYBOARD).unwrap();
 

@@ -1,13 +1,8 @@
-//! Unit tests for `db`.
-//!
-//! Compiled as a child module of `crate::db` via `#[path]`, which is what
-//! gives these tests access to the private `parse_entry`.
+//! Unit tests for `db`, compiled into it via `#[path]`.
 
 use super::*;
 
-/// A fixture covering everything the parser has to handle: comments in both
-/// styles, a multi-token `DeviceMatch`, a driver section, and a nested
-/// sub-section.
+/// Both comment styles, multi-token `DeviceMatch`, a driver section and a nested one.
 const FULL: &str = "\
 # a hash comment
 ; a semicolon comment
@@ -80,9 +75,7 @@ fn device_match_rejects_malformed_tokens() {
     }
 }
 
-/// An unrecognised bus token degrades to `Unknown` rather than failing the
-/// parse, so such an entry loads but can only ever be reached by the
-/// bus-agnostic fallback in `find`.
+/// An unknown bus loads as `Unknown`, so only `find`'s fallback can reach it.
 #[test]
 fn device_match_degrades_an_unknown_bus() {
     let parsed = DeviceMatch::parse("i2c:046d:c08b").expect("still parses");
@@ -90,9 +83,7 @@ fn device_match_degrades_an_unknown_bus() {
     assert_eq!(parsed.vendor, 0x046d);
 }
 
-/// Hex digits are accepted in either case even though every shipped file uses
-/// lowercase. Worth pinning: it means `find` cannot rely on case to
-/// distinguish entries.
+/// Either hex case is accepted, so `find` can't rely on case.
 #[test]
 fn device_match_accepts_uppercase_hex() {
     assert_eq!(
@@ -144,7 +135,7 @@ fn dpi_range_expands_to_every_step() {
     let range = DpiRange::parse("100:300@100").unwrap();
     assert_eq!(range.values(), vec![100, 200, 300]);
 
-    // A span that is not a whole number of steps stops before overshooting.
+    // A span that isn't a whole number of steps stops short.
     let ragged = DpiRange::parse("100:250@100").unwrap();
     assert_eq!(ragged.values(), vec![100, 200]);
 
@@ -347,7 +338,7 @@ fn entry_lists_split_on_semicolons() {
 #[test]
 fn entry_dpi_list_is_sorted_and_deduped() {
     let entry = full();
-    // The fixture lists 1600;400;800;400 — the API requires ascending, unique.
+    // The fixture lists 1600;400;800;400. The API wants ascending and unique.
     assert_eq!(entry.dpi_list(), vec![400, 800, 1600]);
 }
 
@@ -364,8 +355,7 @@ fn entry_dpi_range_parses_from_the_driver_section() {
     );
 }
 
-/// Some shipped files use the singular `Quirk=`, so both spellings are
-/// collected rather than one winning.
+/// Some files say `Quirk=`, so both spellings are collected.
 #[test]
 fn entry_quirks_merges_both_spellings() {
     let entry = full();
@@ -408,8 +398,7 @@ fn find_prefers_an_exact_bus_match() {
     );
 }
 
-/// Some Bluetooth devices report their USB IDs, so a vid/pid hit on the wrong
-/// bus still counts — just at lower priority than an exact match.
+/// Some Bluetooth devices report USB IDs, so a vid/pid hit on another bus counts, at lower priority.
 #[test]
 fn find_falls_back_to_a_bus_agnostic_match() {
     let bt_only = entry_text("Bluetooth Only", "bluetooth:046d:b034");

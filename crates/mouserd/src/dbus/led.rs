@@ -1,4 +1,4 @@
-//! `org.freedesktop.ratbag1.Led` — one LED.
+//! `org.freedesktop.ratbag1.Led`: one LED.
 
 use zbus::interface;
 
@@ -36,16 +36,13 @@ impl LedIface {
         todo!()
     }
 
-    /// `au`, read-only, constant. `0` off, `1` constant brightness, `2` cycle
-    /// through colours (ignores `Color`), `3` breathing.
+    /// `au`, read-only, constant. `0` off, `1` on, `2` cycle (ignores `Color`), `3` breathing.
     #[zbus(property)]
     async fn modes(&self) -> Vec<u32> {
         todo!()
     }
 
-    /// `(uuu)`, read-write. RGB, but only the least significant bits are
-    /// valid — [`LedIface::color_depth`] says how many. Writes with any bit
-    /// set above the depth must be rejected.
+    /// `(uuu)`, read-write. Reject bits above [`LedIface::color_depth`].
     #[zbus(property)]
     async fn color(&self) -> (u32, u32, u32) {
         todo!()
@@ -56,9 +53,8 @@ impl LedIface {
         todo!()
     }
 
-    /// `u`, read-only, constant. `0` monochrome, `1` eight bits per colour,
-    /// `2` one bit per colour. Clients must not touch the colour of an LED
-    /// whose depth they do not recognise.
+    /// `u`, read-only, constant. `0` mono, `1` 8 bits per colour, `2` 1 bit.
+    /// Clients leave unknown depths alone.
     #[zbus(property, name = "ColorDepth")]
     async fn color_depth(&self) -> u32 {
         todo!()
@@ -75,8 +71,7 @@ impl LedIface {
         todo!()
     }
 
-    /// `u`, read-write. Normalised 0..=255. An LED with less range maps the
-    /// value in a driver-defined way.
+    /// `u`, read-write, 0..=255. Devices with less range scale it as they like.
     #[zbus(property)]
     async fn brightness(&self) -> u32 {
         todo!()

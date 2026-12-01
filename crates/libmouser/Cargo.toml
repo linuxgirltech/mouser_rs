@@ -14,6 +14,5 @@ tracing.workspace = true
 udev = { features = ["send"],  workspace = true, optional = true }
 
 [features]
-# Device discovery and hotplug through libudev. Without it, feed node paths
-# in by hand with `Context::add_hidraw`.
+# Discovery and hotplug via libudev. Without it, use `Context::add_hidraw`.
 default = ["udev"]

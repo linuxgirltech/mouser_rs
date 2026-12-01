@@ -1,31 +1,14 @@
-//! Logitech HID++ 2.0 — the driver most of the database needs.
+//! Logitech HID++ 2.0. Reference: <https://lekensteyn.nl/files/logitech/>
 //!
-//! Protocol reference: <https://lekensteyn.nl/files/logitech/>
+//! `[report_id, device_index, feature_index, function|swid, ..params]`, padded.
+//! Short is report `0x10` (7 bytes), long is `0x11` (20 bytes).
 //!
-//! ## Wire format
+//! The software ID must be non-zero; zero marks unsolicited notifications.
+//! `feature_index` `0x8f` (1.0) or `0xff` (2.0) in a reply means error.
+//! `device_index` is `0xff` wired, `0x01`..`0x06` behind a receiver.
 //!
-//! Two packet sizes, distinguished by report ID. Every message is
-//! `[report_id, device_index, feature_index, function_and_software_id,
-//! ..params]`, padded to the full length.
-//!
-//! * short — report `0x10`, 7 bytes total, 3 param bytes
-//! * long — report `0x11`, 20 bytes total, 16 param bytes
-//!
-//! The fourth byte packs the function in the high nibble and a software ID in
-//! the low nibble. The software ID must be non-zero — zero marks device
-//! notifications, which arrive unsolicited and must be skipped while waiting
-//! for a reply. A reply whose `feature_index` is `0x8f` (HID++ 1.0) or `0xff`
-//! (2.0) is an error, not a result.
-//!
-//! `device_index` is `0xff` for a directly-wired device; devices behind a
-//! unifying receiver use `0x01`..`0x06`.
-//!
-//! ## Feature discovery
-//!
-//! Features are addressed by *index*, not ID, and indices differ per device.
-//! The root feature is always index `0x00`: call function `0x00` with the
-//! feature ID in the params to get its index. Index 0 back means the device
-//! does not implement it.
+//! Features are addressed by per-device index. Ask the root feature (index 0,
+//! function 0) for an ID's index; 0 back means unsupported.
 
 use std::time::{Duration, Instant};
 
@@ -40,43 +23,29 @@ pub const REPORT_ID_LONG: u8 = 0x11;
 pub const SHORT_LEN: usize = 7;
 pub const LONG_LEN: usize = 20;
 
-/// Directly wired over USB; receivers use 0x01–0x06.
+/// Directly wired over USB; receivers use 0x01 to 0x06.
 pub const DEVICE_INDEX_WIRED: u8 = 0xff;
 
-/// Feature IDs. These are the ones a mouse driver needs first; there are many
-/// more in the protocol reference.
+/// Feature IDs a mouse driver needs first.
 pub const FEATURE_ROOT: u16 = 0x0000;
-/// `IFeatureSet` — how many features, and which.
+/// `IFeatureSet`: how many features, and which.
 pub const FEATURE_FEATURE_SET: u16 = 0x0001;
-/// `DeviceInfo` — firmware version strings.
+/// `DeviceInfo`: firmware version strings.
 pub const FEATURE_DEVICE_FW_VERSION: u16 = 0x0003;
 pub const FEATURE_ADJUSTABLE_DPI: u16 = 0x2201;
 pub const FEATURE_REPORT_RATE: u16 = 0x8060;
 pub const FEATURE_COLOR_LED_EFFECTS: u16 = 0x8070;
 pub const FEATURE_ONBOARD_PROFILES: u16 = 0x8100;
 
-/// Interface 2's usage page. Vendor-defined pages are 0xFF00..=0xFFFF; this
-/// device uses the first. Its keyboard interface uses 0xFF01, so compare
-/// exactly rather than testing the range.
+/// The HID++ collection's usage page. Compare exactly.
 const CONFIG_USAGE_PAGE: u16 = 0xff00;
 
-/// How long to wait for a reply before giving up.
-///
-/// A wired G502 answers in about a millisecond. A device behind a Unifying
-/// receiver may be asleep, and its first report after an idle period can take
-/// hundreds of milliseconds — so this is sized for the slowest legitimate
-/// case, not the common one. A generous value costs nothing on the happy
-/// path: it only bounds the case where no reply is coming at all.
+/// Wired answers in about 1 ms, but a sleeping receiver device can take
+/// hundreds. Sized for the slow case; it only matters when no reply is coming.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// Runaway guard on the notification-skipping loop.
-///
-/// [`REQUEST_TIMEOUT`] is the real bound — this exists so a device emitting
-/// reports faster than we can discard them cannot spin indefinitely inside
-/// the deadline. Deliberately far above anything normal traffic produces: a
-/// mouse polling at 1000 Hz can deliver several hundred reports inside the
-/// timeout, and exhausting the budget during ordinary use would be a
-/// spurious failure.
+/// Runaway guard. [`REQUEST_TIMEOUT`] is the real bound; a 1000 Hz mouse can
+/// send hundreds of reports inside it, so keep this well above that.
 const MAX_SKIPPED_REPORTS: usize = 1024;
 
 /// One HID++ message.
@@ -96,12 +65,10 @@ impl Message {
     /// Identifies our traffic in replies. Must be non-zero.
     pub const SOFTWARE_ID: u8 = 0x0a;
 
-    /// Bytes before the parameters: report id, device index, feature index
-    /// function-and-software-id.
+    /// Report ID, device index, feature index, function|swid.
     pub const HEADER_LEN: usize = 4;
 
-    /// Build a short message, padding `params` to capacity and packing
-    /// `function` with [`Message::SOFTWARE_ID`].
+    /// Pads `params` and packs `function` with [`Message::SOFTWARE_ID`].
     pub fn short(device_index: u8, feature_index: u8, function: u8, params: &[u8]) -> Result<Self> {
         Self::new(REPORT_ID_SHORT, device_index, feature_index, function, params)
     }
@@ -155,8 +122,7 @@ impl Message {
         bytes
     }
 
-    /// Parse bytes read from the node. Reject unknown report IDs and buffers
-    /// shorter than the report's full length.
+    /// Rejects unknown report IDs and short buffers.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let &[report_id, device_index, feature_index, function, ref rest @ ..] = bytes else {
             return Err(Error::invalid("report", format!("{} bytes is shorter than a HID++ header", bytes.len())));
@@ -194,13 +160,9 @@ impl<'a> Hidpp20<'a> {
         }
     }
 
-    /// Send a request and read the matching reply.
-    ///
-    /// Skip reports that do not match on device index and function — those
-    /// are notifications. Bound the number skipped so a chatty device cannot
-    /// hang the caller.
+    /// Skips notifications (wrong device index or function), up to a limit.
     pub fn request(&mut self, message: &Message) -> Result<Message> {
-        // Send the Request
+        // Send the request
         self.hidraw.write_output_report(&message.to_bytes())?;
         // One deadline for the whole exchange
         let deadline = Instant::now() + REQUEST_TIMEOUT;
@@ -214,7 +176,7 @@ impl<'a> Hidpp20<'a> {
             let Ok(reply) = Message::from_bytes(&buf[..n]) else {
                 continue;
             };
-            // HID++, yet not the and to *our* request (a notification): skip it
+            // HID++, but not the answer to *our* request (a notification): skip it
             if !Self::is_reply_to(&reply, message) {
                 continue;
             }
@@ -228,20 +190,18 @@ impl<'a> Hidpp20<'a> {
             }
             return Ok(reply)
         }
-        // Throw away 1024 reports and none of the was a reply
+        // Threw away 1024 reports and none of them was a reply
         Err(Error::Other(format!("no HID++ reply after skipping {MAX_SKIPPED_REPORTS} reports")))
     }
 
-    /// Ask the root feature for the index a feature ID lives at.
-    /// `None` when the device does not implement it.
+    /// The index a feature ID lives at, or `None` if unsupported.
     pub fn feature_index(&mut self, feature: u16) -> Result<Option<u8>> {
-        // The root fetaure is always index 0, and asking for it woudl come back
+        // The root feature is always index 0, and asking for it would come back
         // as 0, which below means "not supported". Answer it directly here
         if feature == FEATURE_ROOT {
             return Ok(Some(0x00))
         }
-        // Root feature (index 0x00), function 0x00 "getFeature", with the
-        // feature ID as two big-endian bytes
+        // Root feature, function 0 "getFeature", feature ID as two big-endian bytes
         let request = Message::short(self.device_index, 0x00, 0x00, &feature.to_be_bytes())?;
         let reply = self.request(&request)?;
         // params[0] is the index; 0 means the device doesn't have the feature
@@ -273,17 +233,14 @@ impl Driver for Hidpp20Driver {
         "hidpp20"
     }
 
-    /// Discover features, then turn them into profiles, resolutions, buttons
-    /// and LEDs. `FEATURE_ONBOARD_PROFILES` is the one that decides whether
-    /// the device has real profiles or a single synthetic one.
+    /// Discover features, then build profiles, resolutions, buttons and LEDs.
+    /// `FEATURE_ONBOARD_PROFILES` decides real profiles or one synthetic one.
     fn probe(&self, ctx: ProbeContext<'_>) -> Result<ProbeResult> {
         todo!()
     }
 }
 
-/// Unit tests live in `tests/unit/`, compiled in as a child module so they
-/// can reach the private `Hidpp20::is_reply_to`. Two levels up, not one:
-/// this file is in `src/driver/`.
+/// Unit tests live in `tests/unit/`, two levels up.
 #[cfg(test)]
 #[path = "../../tests/unit/hidpp20.rs"]
 mod tests;

@@ -1,8 +1,5 @@
-//! Shared state between the D-Bus objects.
-//!
-//! Each device is behind its own lock, so one device committing (which can
-//! take seconds on real hardware) does not block reads of another. The
-//! manager's device list is a separate lock, held only briefly.
+//! State shared by the D-Bus objects. One lock per device, so a slow commit
+//! doesn't block reads of another device.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

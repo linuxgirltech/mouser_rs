@@ -1,31 +1,13 @@
-//! Unit tests for `driver::c18`.
+//! Unit tests for `driver::c18`, compiled into it via `#[path]`.
 //!
-//! Compiled as a child module of `crate::driver::c18` via `#[path]`, so the
-//! private helpers (`checksum`, `dpi_to_byte`, `dpi_from_byte`,
-//! `polling_interval`, `wire_profile`) are in scope without being `pub`.
-//! Cargo only auto-discovers `tests/*.rs` and `tests/*/main.rs`, so this file
-//! is never built as a standalone integration test.
+//! I/O runs against a pipe posing as the node ([`FakeNode`]): output reports
+//! land in the pipe, feature reports fail. So this covers validation and what
+//! isn't sent after a failure, but not the full happy-path sequence.
 //!
-//! Most of this is pure byte and table work. The I/O paths —
-//! `C18::write_payload`, `C18::write_table` and `C18Backend`'s
-//! `DeviceBackend` methods — run against a fake node built from a pipe (see
-//! [`FakeNode`]). That fake can show every output report that went out, but
-//! fails every feature report, so it covers validation, ordering and what is
-//! *not* sent after a failure. It cannot cover the happy-path packet
-//! sequence: each of those paths opens with a feature report. That needs
-//! either a transport trait or a C18 on the bus (`tests/hardware.rs`).
-//!
-//! ## Where the vectors come from
-//!
-//! `PROTOCOL.md` in <https://github.com/PadreAdamo/c18_reverseengineer>,
-//! captured from the vendor software with USBPcap, and the calibration table
-//! in libratbag PR #1877. The `begin` command below (`01 88 00 00 00 00 00
-//! 76`) is quoted verbatim in both, which makes it a genuine external oracle:
-//! if `Command::to_bytes` disagrees, the encoder is wrong.
-//!
-//! The interpolated DPI values were computed by running the upstream
-//! algorithm over the upstream table, so they check *this* implementation
-//! against *that* one rather than against itself.
+//! Vectors come from `PROTOCOL.md` (PadreAdamo/c18_reverseengineer, USBPcap
+//! captures) and libratbag PR #1877. The `begin` bytes are quoted in both, so
+//! they're a real external oracle. Interpolated DPI values came from running
+//! upstream's algorithm on upstream's table.
 
 use std::fs::File;
 use std::io::Read;
@@ -42,8 +24,7 @@ use crate::types::{
 
 #[test]
 fn the_capabilities_are_the_ones_upstream_found() {
-    // Literals on purpose: these describe hardware, and a change to one is a
-    // claim about the device, not a refactor.
+    // Literals on purpose: these describe the hardware.
     assert_eq!(NUM_PROFILES, 2);
     assert_eq!(NUM_BUTTONS, 11);
     assert_eq!(NUM_RESOLUTIONS, 5);
@@ -54,9 +35,7 @@ fn the_capabilities_are_the_ones_upstream_found() {
 
 #[test]
 fn the_wire_sizes_match_the_report_descriptor() {
-    // Interface 2 declares a 64-byte In/Out pair and an 8-byte Feature
-    // report. The command length is that feature report; the payload length
-    // is the output report.
+    // Interface 2: 64-byte In/Out pair and an 8-byte Feature report.
     assert_eq!(COMMAND_LEN, 8);
     assert_eq!(PAYLOAD_LEN, 64);
 }
@@ -77,8 +56,7 @@ fn the_opcodes_are_the_documented_ones() {
 
 #[test]
 fn the_dpi_calibration_table_is_ascending_in_both_columns() {
-    // Interpolation needs the table sorted by dpi, and a non-monotonic byte
-    // column would mean a dpi increase could lower the sensor setting.
+    // Sorted by dpi, and the byte column must rise with it.
     for pair in DPI_CALIBRATION.windows(2) {
         let ((d0, b0), (d1, b1)) = (pair[0], pair[1]);
         assert!(d0 < d1, "dpi {d0} is not below {d1}");
@@ -119,7 +97,7 @@ fn every_dpi_stage_has_its_own_pair_of_table_offsets() {
 
 #[test]
 fn the_checksum_makes_the_whole_command_sum_to_ff() {
-    // The defining property, and the one you can check by eye in a hex dump.
+    // All eight bytes sum to 0xff. Easy to check in a hex dump.
     for command in [
         Command::begin(),
         Command::new(OP_SELECT_COMMIT, 0x01, 0x00),
@@ -139,8 +117,7 @@ fn the_checksum_makes_the_whole_command_sum_to_ff() {
 
 #[test]
 fn the_begin_command_is_the_documented_byte_string() {
-    // Quoted verbatim in PROTOCOL.md and in upstream's driver. The load
-    // bearing test in this file.
+    // Quoted verbatim in PROTOCOL.md and upstream. The key test in this file.
     assert_eq!(
         Command::begin().to_bytes(),
         [0x01, 0x88, 0x00, 0x00, 0x00, 0x00, 0x00, 0x76]
@@ -160,9 +137,7 @@ fn commands_encode_the_opcode_and_both_arguments_then_pad() {
 
 #[test]
 fn every_documented_command_checksums_to_its_captured_value() {
-    // Computed by running `0xFF - sum(bytes[0..7])` over each documented
-    // command form, which is the formula PROTOCOL.md states and upstream
-    // implements.
+    // `0xFF - sum(bytes[0..7])` over each documented command.
     for (opcode, b1, b2, want) in [
         (OP_BEGIN, 0x88, 0x00, 0x76),
         (OP_SELECT_COMMIT, 0x01, 0x00, 0xfc),
@@ -184,9 +159,7 @@ fn every_documented_command_checksums_to_its_captured_value() {
 
 #[test]
 fn a_command_that_wraps_the_byte_sum_still_checksums() {
-    // `0xFF - (sum & 0xFF)`, not `0xFF - sum` — a command whose first seven
-    // bytes exceed 255 must still produce a byte, and the total must still
-    // land on 0xff mod 256.
+    // `0xFF - (sum & 0xFF)`: the first seven bytes can sum past 255.
     let bytes = Command::new(0xff, 0xff, 0xff).to_bytes();
     let sum: u32 = bytes.iter().map(|&b| u32::from(b)).sum();
 
@@ -209,8 +182,7 @@ fn every_calibration_point_maps_to_its_own_byte() {
 
 #[test]
 fn dpi_between_calibration_points_is_interpolated() {
-    // Computed with upstream's algorithm over upstream's table: integer
-    // truncation, `b0 + (dpi - d0) * (b1 - b0) / (d1 - d0)`.
+    // Upstream's integer truncation: `b0 + (dpi - d0) * (b1 - b0) / (d1 - d0)`.
     for (dpi, want) in [
         (500u32, 0x0a),
         (1000, 0x16),
@@ -236,7 +208,7 @@ fn dpi_outside_the_table_is_clamped_not_wrapped() {
 
 #[test]
 fn dpi_is_monotonic_across_the_whole_range() {
-    // A dip anywhere would mean asking for more dpi quietly gave less.
+    // A dip would mean more dpi quietly gave less.
     let mut previous = dpi_to_byte(0);
 
     for dpi in (0..=11_000).step_by(25) {
@@ -251,9 +223,7 @@ fn dpi_is_monotonic_across_the_whole_range() {
 
 #[test]
 fn table_bytes_read_back_as_a_plausible_dpi() {
-    // `dpi_from_byte` only has to be presentable — there is no readback on
-    // this device, so it exists to describe the defaults we wrote. Exactness
-    // is not required and is not asserted.
+    // Only needs to be presentable; there's no readback. Not exact.
     for (dpi, byte) in DPI_CALIBRATION {
         assert_eq!(dpi_from_byte(byte), dpi, "{byte:#04x} is a table point");
     }
@@ -292,8 +262,7 @@ fn every_advertised_report_rate_has_an_interval() {
 
 #[test]
 fn an_unsupported_report_rate_is_rejected() {
-    // The device ignores a bad interval silently, so a rate it cannot do has
-    // to fail here rather than look like it worked.
+    // The device silently ignores a bad interval, so it has to fail here.
     for hz in [0u32, 1, 100, 200, 333, 750, 2000, 8000, u32::MAX] {
         assert!(
             polling_interval(hz).is_err(),
@@ -310,8 +279,7 @@ fn profile_indices_are_one_based_on_the_wire() {
 
 #[test]
 fn a_profile_index_the_device_does_not_have_is_rejected() {
-    // There is no bounds checking in the firmware; writing past profile 2
-    // corrupts something upstream could not identify.
+    // No bounds checking in the firmware; past profile 2 corrupts something.
     for index in [NUM_PROFILES as u32, 3, 255, u32::MAX] {
         assert!(
             wire_profile(index).is_err(),
@@ -324,9 +292,7 @@ fn a_profile_index_the_device_does_not_have_is_rejected() {
 
 #[test]
 fn the_driver_answers_to_the_name_in_the_device_file() {
-    // `devices/zelotes-c18.device` says `Driver=c18`, matching upstream's
-    // `data/devices/soai-c18.device`. A mismatch here is an
-    // `Error::UnknownDriver` the moment the mouse is plugged in.
+    // Must match `Driver=c18` in the device file, or plugging in gives UnknownDriver.
     assert_eq!(C18Driver.id(), "c18");
 }
 
@@ -345,14 +311,10 @@ fn the_backend_starts_with_a_table_per_profile() {
 
 // -------------------------------------------------------------- fake node ---
 //
-// `send_command` is a `HIDIOCSFEATURE` ioctl; `write_payload` is a plain
-// `write(2)`. A pipe splits those cleanly: writes land in the pipe for the
-// test to read back, and the ioctl fails with `ENOTTY` because a pipe is not
-// a hidraw node. So a test sees exactly which output reports went out, and
-// every feature report fails in one known, recognisable way.
+// A pipe: `write_payload`'s writes land in it, and `send_command`'s ioctl
+// fails with ENOTTY because a pipe isn't a hidraw node.
 
-/// The write end of a pipe posing as the C18's config node, plus the read end
-/// for the test to inspect afterwards.
+/// The pipe's write end as the device, and its read end for the test.
 struct FakeNode {
     hidraw: HidrawDevice,
     wire: File,
@@ -383,10 +345,7 @@ impl FakeNode {
         Self { hidraw, wire: read_end }
     }
 
-    /// Every byte written as an output report, in order.
-    ///
-    /// Consumes the node: dropping the device closes the pipe's only write
-    /// end, so `read_to_end` hits EOF instead of blocking on an empty pipe.
+    /// Every output report byte, in order. Consumes the node so the read hits EOF.
     fn sent(self) -> Vec<u8> {
         let Self { hidraw, mut wire } = self;
         drop(hidraw);
@@ -396,16 +355,12 @@ impl FakeNode {
     }
 }
 
-/// The error a pipe gives a hidraw feature ioctl. Seeing it proves the code
-/// got as far as sending a control command.
+/// What a pipe gives a feature ioctl. Seeing it means a command was sent.
 fn is_feature_report_failure(err: &Error) -> bool {
     matches!(err, Error::PlainIo(io) if io.raw_os_error() == Some(libc::ENOTTY))
 }
 
-/// Panic unless `result` is `NoSuchIndex` for profile `index`.
-///
-/// On the fake node this also proves nothing was sent: had the code reached
-/// the hardware first, the error would be the feature report's `ENOTTY`.
+/// Panics unless `NoSuchIndex` for `index`. On the fake node that also means nothing was sent.
 fn expect_no_such_profile(result: &Result<()>, index: u32) {
     match result {
         Err(Error::NoSuchIndex { kind, index: got }) => {
@@ -424,16 +379,12 @@ fn expect_feature_report_failure(result: &Result<()>, context: &str) {
     }
 }
 
-/// A payload where every byte names its own position (1..=64), so a shift by
-/// one anywhere is visible. Starts non-zero; tests that need a leading zero
-/// set it themselves.
+/// Every byte is its position (1..=64), so an off-by-one shift shows. Starts non-zero.
 fn numbered_payload() -> [u8; PAYLOAD_LEN] {
     std::array::from_fn(|position| position as u8 + 1)
 }
 
 // ---------------------------------------------------------- write_payload ---
-//
-// The second half of `write_table`, and the half the fake node can see.
 
 #[test]
 fn a_payload_goes_out_as_65_bytes_behind_a_dummy_report_number() {
@@ -450,9 +401,8 @@ fn a_payload_goes_out_as_65_bytes_behind_a_dummy_report_number() {
 
 #[test]
 fn a_payload_that_starts_with_zero_still_gets_the_dummy_byte() {
-    // The case the dummy exists for. hidraw strips byte 0 only when it is
-    // 0x00, so without the dummy this payload would lose its own leading zero
-    // and arrive shifted left by one.
+    // Why the dummy exists: hidraw strips byte 0 only when it's 0x00, so this
+    // payload would lose its leading zero and arrive shifted.
     let mut node = FakeNode::new();
     let mut payload = numbered_payload();
     payload[0] = 0x00;
@@ -472,8 +422,7 @@ fn a_payload_that_starts_with_zero_still_gets_the_dummy_byte() {
 
 #[test]
 fn write_table_refuses_a_profile_the_device_lacks_before_sending_anything() {
-    // No bounds checking in the firmware: a table for "profile 3" corrupts
-    // something unidentified. The check must come before the prepare command.
+    // No bounds checking in the firmware, so check before the prepare command.
     for prepare in [OP_PREPARE_TABLE, OP_PREPARE_BUTTON_TABLE] {
         for index in [2u32, 3, u32::MAX] {
             let mut node = FakeNode::new();
@@ -489,11 +438,8 @@ fn write_table_refuses_a_profile_the_device_lacks_before_sending_anything() {
 
 #[test]
 fn write_table_sends_neither_primer_nor_table_when_the_prepare_fails() {
-    // The prepare command tells the device which table the next two payloads
-    // belong to. If it did not land, sending them anyway hands the device 128
-    // bytes with no context, so a failed prepare must end the sequence. On
-    // the fake node the prepare always fails, and the primer and table would
-    // be the only output reports.
+    // A failed prepare must end the sequence; otherwise the device gets 128 bytes
+    // with no context.
     for prepare in [OP_PREPARE_TABLE, OP_PREPARE_BUTTON_TABLE] {
         for index in [0u32, 1] {
             let mut node = FakeNode::new();
@@ -514,9 +460,8 @@ fn write_table_sends_neither_primer_nor_table_when_the_prepare_fails() {
 
 // -------------------------------------------------------- backend fixture ---
 
-/// A C18 the way `probe` should describe one: two profiles, the first active,
-/// each at 1000 Hz with five resolutions (the first active), eleven buttons
-/// and one LED. Nothing dirty.
+/// What probe should build: two profiles (first active), 1000 Hz, five
+/// resolutions (first active), eleven buttons, one LED. Nothing dirty.
 
 fn clean_device() -> Device {
     let mut device = Device::new(ModelId::new(BusType::Usb, 0x12c9, 0x2003), "SOAI C18", "c18");
@@ -579,9 +524,8 @@ fn switching_to_a_profile_the_device_lacks_touches_neither_hardware_nor_model() 
 
 #[test]
 fn a_profile_switch_goes_to_the_hardware_immediately() {
-    // The trait's default only stages the switch and cannot fail for a valid
-    // index. The C18 overrides it to send begin + select at once, so here a
-    // valid index has to fail at the first feature report.
+    // The C18 sends begin + select straight away, so a valid index fails at the
+    // first feature report.
     let mut node = FakeNode::new();
     let mut device = clean_device();
 
@@ -592,8 +536,7 @@ fn a_profile_switch_goes_to_the_hardware_immediately() {
 
 #[test]
 fn a_failed_profile_switch_leaves_the_model_on_the_old_profile() {
-    // The mouse never heard about the switch, so the model must not say it
-    // happened: profile 0 is still the one the hardware is using.
+    // The mouse never heard about it, so profile 0 is still active.
     let mut node = FakeNode::new();
     let mut device = clean_device();
 
@@ -607,8 +550,7 @@ fn a_failed_profile_switch_leaves_the_model_on_the_old_profile() {
 
 #[test]
 fn a_commit_with_nothing_staged_sends_nothing_at_all() {
-    // Any packet would fail on the fake node, so `Ok` alone proves no feature
-    // report was attempted.
+    // Any packet would fail here, so `Ok` means nothing was sent.
     let mut node = FakeNode::new();
     let mut device = clean_device();
     let mut backend = fresh_backend();
@@ -623,9 +565,7 @@ fn a_commit_with_nothing_staged_sends_nothing_at_all() {
 
 #[test]
 fn a_dirty_profile_goes_to_the_hardware() {
-    // Both kinds of change a C18 commit supports: a profile-level change
-    // (report rate, active stage) and a resolution change. Either one has to
-    // send something.
+    // A profile-level change and a resolution change. Either must send something.
     let staged_changes: [fn(&mut Profile); 4] = [
         |profile| profile.is_dirty = true,
         |profile| profile.resolutions[2].is_dirty = true,
@@ -645,14 +585,9 @@ fn a_dirty_profile_goes_to_the_hardware() {
 
 #[test]
 fn an_unsupported_report_rate_is_refused_before_the_transaction_opens() {
-    // `polling_interval` rejects anything outside REPORT_RATES. If that check
-    // runs only after `begin` has gone out, the device is left inside a
-    // transaction with no select/commit to close it. On the fake node the
-    // order shows up as which error comes back: InvalidValue if the check
-    // ran first, ENOTTY if `begin` did.
-    //
-    // 0 Hz is `Profile::new`'s default, so this is what a probe that forgets
-    // to set the rate would hit.
+    // The rate check must run before `begin`, or the device is left mid-transaction.
+    // InvalidValue means the check ran first; ENOTTY means `begin` did. 0 Hz is
+    // `Profile::new`'s default.
     for report_rate in [0u32, 333] {
         let mut node = FakeNode::new();
         let mut device = clean_device();
@@ -668,14 +603,10 @@ fn an_unsupported_report_rate_is_refused_before_the_transaction_opens() {
     }
 }
 // ============================================================ button table ===
-//
-// Pure byte work: `BUTTON_SLOT_OFFSETS`, `read_slot`, `write_slot`,
-// `decode_action` and `encode_action` never touch the device.
 
 #[test]
 fn every_button_has_its_own_slot_clear_of_the_trailer() {
-    // Bytes 28-31 and 48-63 are a fixed trailer. A slot that strays into it,
-    // or into another button's slot, corrupts a binding nobody touched.
+    // Bytes 28-31 and 48-63 are a fixed trailer. Slots must stay out of it and each other.
     let trailer = |byte: usize| (28..32).contains(&byte) || byte >= 48;
     let mut claimed = [false; PAYLOAD_LEN];
     for (button, &offset) in BUTTON_SLOT_OFFSETS.iter().enumerate() {
@@ -705,9 +636,7 @@ fn a_slot_is_stored_type_then_value_both_little_endian() {
 
 #[test]
 fn each_slot_reads_only_its_own_four_bytes() {
-    // Every byte of `numbered_payload` is its position + 1, so slot `o` must
-    // read type `(o+1) | (o+2) << 8` and value `(o+3) | (o+4) << 8`. Reading
-    // any other slot's bytes gives different numbers.
+    // Byte `o` holds `o + 1`, so each slot reads its own distinct numbers.
     let table = numbered_payload();
     for (button, &offset) in BUTTON_SLOT_OFFSETS.iter().enumerate() {
         let o = u16::try_from(offset).unwrap();
@@ -749,9 +678,7 @@ fn writing_a_slot_changes_its_four_bytes_and_nothing_else() {
 
 #[test]
 fn the_factory_button_table_decodes_to_the_documented_layout() {
-    // Buttons 4 and 5 are swapped in the factory table (f4 before f3). The
-    // side buttons are key bindings, which decode as Unknown until key
-    // support is ported: change those five when it is.
+    // Buttons 4 and 5 are swapped in the factory table. Slots 7-11 are W S A D Space.
     let want = [
         ButtonAction::Button(1),
         ButtonAction::Button(2),
@@ -759,11 +686,11 @@ fn the_factory_button_table_decodes_to_the_documented_layout() {
         ButtonAction::Button(5),
         ButtonAction::Button(4),
         ButtonAction::Special(SpecialAction::ResolutionCycleUp),
-        ButtonAction::Unknown, // W
-        ButtonAction::Unknown, // S
-        ButtonAction::Unknown, // A
-        ButtonAction::Unknown, // D
-        ButtonAction::Unknown, // Space
+        ButtonAction::Key(17), // W
+        ButtonAction::Key(31), // S
+        ButtonAction::Key(30), // A
+        ButtonAction::Key(32), // D
+        ButtonAction::Key(57), // Space
     ];
     for (button, want) in want.iter().enumerate() {
         assert_eq!(&decode_action(read_slot(&BUTTON_DEFAULT, button)), want, "button {button}");
@@ -772,8 +699,7 @@ fn the_factory_button_table_decodes_to_the_documented_layout() {
 
 #[test]
 fn the_factory_side_buttons_hold_w_s_a_d_and_space() {
-    // The raw half of the test above, which survives key support landing:
-    // HID keyboard usages 0x1a W, 0x16 S, 0x04 A, 0x07 D, 0x2c Space.
+    // Keyboard usages 0x1a W, 0x16 S, 0x04 A, 0x07 D, 0x2c Space.
     let got: Vec<RawAction> = (6..NUM_BUTTONS).map(|b| read_slot(&BUTTON_DEFAULT, b)).collect();
     let want = [0x1a, 0x16, 0x04, 0x07, 0x2c].map(|usage| RawAction { kind: 0x0000, value: usage });
     assert_eq!(got, want);
@@ -783,6 +709,7 @@ fn the_factory_side_buttons_hold_w_s_a_d_and_space() {
 fn supported_actions() -> Vec<ButtonAction> {
     let mut actions = vec![ButtonAction::None];
     actions.extend((1..=5).map(ButtonAction::Button));
+    actions.extend([30, 57, 113, 163].map(ButtonAction::Key));
     actions.extend(SPECIAL_ACTIONS.iter().map(|&(_, special)| ButtonAction::Special(special)));
     actions
 }
@@ -806,8 +733,7 @@ fn no_two_supported_actions_share_an_encoding() {
 
 #[test]
 fn the_captured_factory_slots_re_encode_byte_for_byte() {
-    // External oracle: these six slots came from a capture of the real
-    // device, so decoding and re-encoding must give back the same bytes.
+    // These six slots are from a real capture, so they must round-trip exactly.
     for button in 0..=5 {
         let raw = read_slot(&BUTTON_DEFAULT, button);
         assert_eq!(encode_action(&decode_action(raw)).unwrap(), raw, "button {button}");
@@ -876,8 +802,7 @@ fn a_special_action_without_a_native_encoding_is_unsupported() {
 }
 
 #[test]
-fn key_and_macro_bindings_are_not_ported_yet() {
-    expect_unsupported(encode_action(&ButtonAction::Key(30)), "key");
+fn macro_bindings_are_not_ported_yet() {
     expect_unsupported(
         encode_action(&ButtonAction::Macro(vec![MacroEvent::press(30), MacroEvent::release(30)])),
         "macro",
@@ -896,12 +821,27 @@ fn raw_values_nothing_decodes_yet_come_back_unknown() {
         RawAction { kind: 0x0001, value: 0x00f5 }, // just above
         RawAction { kind: 0x0007, value: 0x0000 },
         RawAction { kind: 0x0007, value: 0x0004 },
-        RawAction { kind: 0x0000, value: 0x0004 }, // key A: stage 3
-        RawAction { kind: 0x0003, value: 0x00e9 }, // consumer volume up: stage 3
+        RawAction { kind: 0x0000, value: 0x0104 }, // too big for a usage; `as u8` would make it A
+        RawAction { kind: 0x0000, value: 0x00e8 }, // unassigned usage
+        RawAction { kind: 0x0000, value: 0x0001 }, // ErrorRollOver, no key
+        RawAction { kind: 0x0003, value: 0x0000 }, // no consumer usage 0
+        RawAction { kind: 0x0003, value: 0x0fff }, // unassigned consumer usage
         RawAction { kind: 0x0100, value: 0x0006 }, // Ctrl+C shortcut: stage 4
         RawAction { kind: 0x0009, value: 0x0010 }, // macro reference: stage 5
     ] {
         assert_eq!(decode_action(raw), ButtonAction::Unknown, "{raw:?}");
+    }
+}
+
+#[test]
+fn key_slots_decode_to_evdev_keycodes() {
+    for (raw, want) in [
+        (RawAction { kind: 0x0000, value: 0x0004 }, 30),  // A
+        (RawAction { kind: 0x0000, value: 0x002c }, 57),  // Space
+        (RawAction { kind: 0x0003, value: 0x00e9 }, 115), // Volume Up
+        (RawAction { kind: 0x0003, value: 0x00cd }, 164), // Play/Pause
+    ] {
+        assert_eq!(decode_action(raw), ButtonAction::Key(want), "{raw:?}");
     }
 }
 
@@ -994,8 +934,7 @@ fn any_non_zero_channel_is_fully_on() {
 
 #[test]
 fn no_led_mode_touches_a_byte_outside_the_led_fields() {
-    // The guarantee upstream lacks: DPI stages and the undecoded constants
-    // survive every LED write, on both profiles' factory packets.
+    // DPI stages and the undecoded bytes survive every LED write. Upstream doesn't do this.
     let modes = [LedMode::Off, LedMode::On, LedMode::Breathing, LedMode::Cycle];
     for (profile, factory) in DPI_DEFAULT.iter().enumerate() {
         for mode in modes {
@@ -1012,8 +951,7 @@ fn no_led_mode_touches_a_byte_outside_the_led_fields() {
 
 // ========================================================= config packet ===
 
-/// `c18_base_payload` from libratbag PR #1877 (`driver-c18.c`, MIT, © 2026
-/// Padre Adamo), verbatim: the template upstream builds every LED write from.
+/// `c18_base_payload` from libratbag PR #1877 (MIT, © 2026 Padre Adamo), verbatim.
 const UPSTREAM_LED_TEMPLATE: [u8; PAYLOAD_LEN] = [
     0x0f, 0x00, 0x1e, 0x0a, 0x19, 0x19, 0x05, 0x01, 0x01, 0x03, 0x64, 0x64, 0x01, 0xc0, 0xf0, 0x03,
     0x01, 0x01, 0x19, 0x19, 0x22, 0x39, 0x5c, 0xd0, 0xf3, 0x5c, 0x73, 0x00, 0x22, 0x39, 0x5c, 0xd0,
@@ -1023,9 +961,8 @@ const UPSTREAM_LED_TEMPLATE: [u8; PAYLOAD_LEN] = [
 
 #[test]
 fn the_upstream_led_template_is_profile_2s_factory_config_packet() {
-    // Why DPI and LED share one cached table: they are one packet. Upstream
-    // writes LEDs from this template, factory DPI bytes and all, which is
-    // how an LED change there resets the DPI stages.
+    // DPI and LED are one packet. Upstream writes LEDs from this template, which
+    // is how an LED change there resets the DPI stages.
     assert_eq!(UPSTREAM_LED_TEMPLATE, DPI_DEFAULT[1]);
 }
 
@@ -1067,13 +1004,11 @@ fn a_factory_backend_holds_the_factory_tables() {
 
 #[test]
 fn a_binding_the_c18_cannot_store_is_refused_before_anything_is_sent() {
-    // Encoding happens before `begin`, so the refusal comes back as
-    // Unsupported or InvalidValue. Had `begin` gone first, the fake node
-    // would answer ENOTTY. The bad binding sits in the inactive profile,
-    // behind a dirty resolution in the active one, so a commit that wrote
-    // profile 0 before looking at profile 1 would reach the hardware.
+    // Encoding happens before `begin`, so the error is Unsupported or InvalidValue,
+    // not ENOTTY. The bad binding is in profile 1, behind a dirty profile 0, so
+    // writing profile 0 first would reach the hardware.
     for (action, want_unsupported) in [
-        (ButtonAction::Key(30), true),
+        (ButtonAction::Key(0x110), true),
         (ButtonAction::Macro(vec![MacroEvent::press(30)]), true),
         (ButtonAction::Special(SpecialAction::WheelUp), true),
         (ButtonAction::Button(9), false),
@@ -1097,8 +1032,7 @@ fn a_binding_the_c18_cannot_store_is_refused_before_anything_is_sent() {
 
 #[test]
 fn a_refused_commit_leaves_the_cached_tables_alone() {
-    // A refusal is validation: nothing reached the mouse, so the caches that
-    // mirror it must not move either.
+    // Nothing reached the mouse, so the caches mustn't move either.
     let mut node = FakeNode::new();
     let mut device = clean_device();
     let mut backend = C18Backend::factory();
@@ -1106,7 +1040,7 @@ fn a_refused_commit_leaves_the_cached_tables_alone() {
     device.profiles[0].resolutions[0].is_dirty = true;
     device.profiles[0].buttons[0].action = ButtonAction::Button(3);
     device.profiles[0].buttons[0].is_dirty = true;
-    device.profiles[1].buttons[3].action = ButtonAction::Key(30);
+    device.profiles[1].buttons[3].action = ButtonAction::Key(0x110);
     device.profiles[1].buttons[3].is_dirty = true;
 
     let result = backend.commit(&mut device, &mut node.hidraw);
@@ -1115,4 +1049,17 @@ fn a_refused_commit_leaves_the_cached_tables_alone() {
     let factory = C18Backend::factory();
     assert_eq!(backend.config_table, factory.config_table, "config table moved");
     assert_eq!(backend.button_table, factory.button_table, "button table moved");
+}
+
+#[test]
+fn keys_encode_to_the_lowest_usage_keyboard_page_first() {
+    for (keycode, want) in [
+        (30, RawAction { kind: 0x0000, value: 0x0004 }),  // A
+        (43, RawAction { kind: 0x0000, value: 0x0031 }),  // backslash: two usages, lowest wins
+        (113, RawAction { kind: 0x0000, value: 0x007f }), // mute: on both pages, keyboard first
+        (163, RawAction { kind: 0x0003, value: 0x00b5 }), // next track: consumer only
+    ] {
+        assert_eq!(encode_action(&ButtonAction::Key(keycode)).unwrap(), want, "keycode {keycode}");
+    }
+    expect_unsupported(encode_action(&ButtonAction::Key(0x110)), "BTN_LEFT");
 }

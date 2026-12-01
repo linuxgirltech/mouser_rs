@@ -18,7 +18,5 @@ tracing-subscriber.workspace = true
 zbus.workspace = true
 
 [features]
-# Own `org.freedesktop.ratbag_devel1` rather than `org.freedesktop.ratbag1`,
-# so a development build does not fight an installed ratbagd for the name.
-# Piper understands the devel name natively. See `src/names.rs`.
+# Own `org.freedesktop.ratbag_devel1` so a dev build can run next to ratbagd.
 devel = []

@@ -1,13 +1,7 @@
-//! The in-memory device model.
+//! The in-memory device model. Plain data, no hardware.
 //!
-//! Plain data. A driver fills it at probe time and writes it back on commit;
-//! the D-Bus layer reads and mutates it in between. Nothing here touches
-//! hardware.
-//!
-//! The `set_*` helpers are the validation seam: they are where "is this dpi
-//! in the permitted list", "does this button accept macros" and so on belong,
-//! so both the D-Bus layer and any in-process caller get the same checks.
-//! They are also responsible for setting `Profile::is_dirty`.
+//! The `set_*` helpers do the validation and set `is_dirty`, so D-Bus and
+//! in-process callers get the same checks.
 
 use std::path::PathBuf;
 
@@ -68,10 +62,7 @@ impl Device {
         self.profiles.iter().find(|profile| profile.is_active)
     }
 
-    /// Make `index` active and clear the flag elsewhere.
-    ///
-    /// Exactly one profile is active at all times, so this moves the flag
-    /// rather than ever clearing the last one.
+    /// Moves the active flag; exactly one profile is always active.
     pub fn set_active_profile(&mut self, index: u32) -> Result<()> {
         if index as usize >= self.profiles.len() {
             return Err(Error::NoSuchIndex { kind: "profile", index });
@@ -99,8 +90,7 @@ impl Device {
 #[derive(Debug, Clone)]
 pub struct Profile {
     pub index: u32,
-    /// Empty when the device has no renameable profiles — the D-Bus layer
-    /// treats an empty name as "cannot be changed".
+    /// Empty when profiles can't be renamed.
     pub name: String,
     /// A disabled profile may hold junk bindings; rebind before committing.
     pub disabled: bool,
@@ -198,8 +188,7 @@ impl Profile {
             })
     }
 
-    /// Move the active flag to `index`. At least one resolution is always
-    /// active, so this never clears the last one.
+    /// Moves the active flag; one resolution is always active.
     pub fn set_active_resolution(&mut self, index: u32) -> Result<()> {
         if index as usize >= self.resolutions.len() {
             return Err(Error::NoSuchIndex { 
@@ -229,8 +218,7 @@ impl Profile {
         Ok(())
     }
 
-    /// Check `rate` against `report_rates` before storing, and mark dirty.
-    /// `Error::Unsupported` when the list is empty.
+    /// Checked against `report_rates`. `Error::Unsupported` if that's empty.
     pub fn set_report_rate(&mut self, rate: u32) -> Result<()> {
         if self.report_rates.is_empty() {
             return Err(Error::Unsupported("Report Rate"));
@@ -306,11 +294,8 @@ impl Resolution {
         }
     }
 
-    /// Store a new dpi.
-    ///
-    /// Must reject: a change of variant shape (`Dpi::same_shape`), a
-    /// `Separate` value when `caps.separate_xy` is unset, and any axis not in
-    /// `dpis` when that list is non-empty.
+    /// Rejects a shape change, `Separate` without `caps.separate_xy`, and any axis
+    /// not in a non-empty `dpis`.
     pub fn set_dpi(&mut self, dpi: Dpi) -> Result<()> {
         if !self.dpi.same_shape(dpi) {
             return Err(Error::invalid("Resolution", "cannot change between a single dpi and a per-axis pair"))
@@ -354,8 +339,7 @@ impl Button {
         }
     }
 
-    /// Store a binding, rejecting types absent from `action_types` and macros
-    /// longer than `macro_length`.
+    /// Rejects types not in `action_types` and macros over `macro_length`.
     pub fn set_action(&mut self, action: ButtonAction) -> Result<()> {
         let wanted = action.action_type() as u32;
         if !self.action_types.contains(&wanted) {
@@ -381,8 +365,7 @@ pub struct Led {
     pub color_depth: ColorDepth,
     /// Effect duration in ms, 0..=10000.
     pub effect_duration: u32,
-    /// Brightness normalised to 0..=255. Devices with less range map it in an
-    /// implementation-defined way.
+    /// 0..=255. Devices with less range scale it however they like.
     pub brightness: u32,
     pub is_dirty: bool,
 }

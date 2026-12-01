@@ -1,4 +1,4 @@
-//! `org.freedesktop.ratbag1.Button` — one button binding.
+//! `org.freedesktop.ratbag1.Button`: one button binding.
 
 use zbus::OwnedVariant;
 use zbus::interface;
@@ -26,8 +26,7 @@ impl ButtonIface {
         self.index
     }
 
-    /// `(uv)`, read-write. First element is the action type, which must be
-    /// one of [`ButtonIface::action_types`]. The variant depends on it:
+    /// `(uv)`, read-write. The type must be in [`ButtonIface::action_types`]:
     ///
     /// | type | name | variant |
     /// |---|---|---|

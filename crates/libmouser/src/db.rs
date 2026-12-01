@@ -1,4 +1,4 @@
-//! The device database: `.device` files, same format libratbag uses.
+//! The device database: `.device` files, same format as libratbag.
 //!
 //! ```ini
 //! [Device]
@@ -9,22 +9,11 @@
 //!
 //! [Driver/asus]
 //! Profiles=3
-//! Buttons=5
 //! DpiRange=100:16000@100
-//! Quirks=DOUBLE_DPI;STRIX_PROFILE
 //! ```
 //!
-//! `[Device]` is fixed and required: `Name`, `DeviceMatch`, `DeviceType`,
-//! `Driver`. `[Driver/<name>]` sections are driver-private — this layer keeps
-//! them as strings and offers typed accessors, it never interprets them.
-//! Sections nest (`[Driver/sinowealth/devices/V102]`) for drivers that pick a
-//! sub-section after the device identifies itself.
-//!
-//! Keys seen across libratbag's 113 shipped files, for reference while
-//! implementing drivers: `Profiles`, `Buttons`, `Leds`, `Dpis`, `DpiRange`,
-//! `DpiList`, `ProfileType`, `MacroLength`, `Wireless`, `DeviceIndex`,
-//! `DeviceName`, `DeviceVersion`, `SensorType`, `LedType`, `ButtonMapping`,
-//! `Quirks` / `Quirk`.
+//! `[Device]` is required. `[Driver/<name>]` sections belong to the driver and
+//! are kept as strings; they can nest (`[Driver/sinowealth/devices/V102]`).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -46,9 +35,7 @@ pub struct DeviceMatch {
 }
 
 impl DeviceMatch {
-    /// Parse `usb:046d:c08b`. IDs are lowercase hex, no `0x`.
-    ///
-    /// `None` for anything malformed, including trailing fields.
+    /// `usb:046d:c08b`, lowercase hex, no `0x`. `None` if malformed.
     pub fn parse(token: &str) -> Option<Self> {
         let mut parts = token.split(':');
         let bus = BusType::from_token(parts.next()?);
@@ -101,10 +88,7 @@ pub struct DeviceEntry {
     pub device_type: DeviceType,
     pub driver: String,
     pub matches: Vec<DeviceMatch>,
-    /// Section name without the `Driver/` prefix → key → value.
-    ///
-    /// `[Driver/asus]` lands under `"asus"`;
-    /// `[Driver/sinowealth/devices/V102]` under `"sinowealth/devices/V102"`.
+    /// Section name minus `Driver/`, then key, then value.
     pub driver_sections: BTreeMap<String, BTreeMap<String, String>>,
 }
 
@@ -119,7 +103,7 @@ impl DeviceEntry {
         self.driver_section()?.get(key).map(String::as_str)
     }
 
-    /// Look a key up in a named section — for nested sub-sections.
+    /// Look a key up in a named section, for nested sub-sections.
     pub fn get_in(&self, section: &str, key: &str) -> Option<&str> {
         self.driver_sections.get(section)?.get(key).map(String::as_str)
     }
@@ -153,8 +137,7 @@ impl DeviceEntry {
         DpiRange::parse(self.get("DpiRange")?)
     }
 
-    /// `DpiList=400;800;1600`, sorted ascending and deduped as the API
-    /// requires.
+    /// `DpiList=400;800;1600`, sorted and deduped.
     pub fn dpi_list(&self) -> Vec<u32> {
         let mut list: Vec<u32> = self
             .get_list("DpiList")
@@ -166,7 +149,7 @@ impl DeviceEntry {
         list
     }
 
-    /// `Quirks=A;B`. Some files use the singular `Quirk=` — accept both.
+    /// `Quirks=A;B`. Some files say `Quirk=`; accept both.
     pub fn quirks(&self) -> Vec<&str> {
         let mut quirks = self.get_list("Quirks");
         quirks.extend(self.get_list("Quirk"));
@@ -185,10 +168,7 @@ impl DeviceDb {
         Self::default()
     }
 
-    /// Read every `*.device` file in `dir`.
-    ///
-    /// A file that fails to parse should be logged and skipped, not fatal —
-    /// one bad file in a packaged database must not take the daemon down.
+    /// Read every `*.device` in `dir`. Log and skip a bad file; don't fail.
     pub fn load_dir(dir: impl AsRef<Path>) -> Result<Self> {
         let dir = dir.as_ref();
         let mut db = Self::new();
@@ -230,10 +210,7 @@ impl DeviceDb {
         self.entries.push(entry);
     }
 
-    /// Find the entry covering this hardware.
-    ///
-    /// Bluetooth devices sometimes report their USB IDs, so try an exact
-    /// bus/vid/pid match first and a bus-agnostic vid/pid match second.
+    /// Exact bus/vid/pid first, then vid/pid on any bus (Bluetooth sometimes reports USB IDs).
     pub fn find(&self, bus: BusType, vendor: u16, product: u16) -> Option<&DeviceEntry> {
         let exact = self.entries.iter().find(|event| {
             event.matches
@@ -250,11 +227,8 @@ impl DeviceDb {
     }
 }
 
-/// Parse the contents of a `.device` file.
-///
-/// Comments are `#` or `;` at the start of a trimmed line. Blank lines are
-/// skipped. Anything that is not a `[Section]` or `Key=Value` is an error, as
-/// is a key before the first section header or an unknown section name.
+/// Comments start with `#` or `;`. Anything not a section or `Key=Value` is an
+/// error, as is a key before the first section or an unknown section.
 fn parse_entry(path: &Path, text: &str) -> Result<DeviceEntry> {
     let mut section = String::new();
     let mut device: BTreeMap<String, String> = BTreeMap::new();
@@ -332,8 +306,7 @@ fn parse_entry(path: &Path, text: &str) -> Result<DeviceEntry> {
     })
 }
 
-/// Unit tests live outside `src/`, but compile as a child module of `db` so
-/// they can reach the private `parse_entry`.
+/// Unit tests live in `tests/unit/`.
 #[cfg(test)]
 #[path = "../tests/unit/db.rs"]
 mod tests;
