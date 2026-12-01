@@ -417,3 +417,19 @@ fn the_descriptor_ids_match_the_shipped_device_file() {
 
     assert_eq!((desc.vendor, desc.product), (0x3434, 0xd048));
 }
+
+/// Synthetic, not captured: the reference capture's minor is 0, so it can't
+/// tell a masked patch from an unmasked one. Byte 7 `0x04` -> `0x14` is 1.1.4.
+#[test]
+fn the_patch_is_the_low_nibble_only() {
+    let mut reply = DESCRIPTOR_REPLY;
+    reply[7] = 0x14;
+
+    let desc = Descriptor::parse(&reply).expect("parse");
+
+    assert_eq!(
+        desc.firmware,
+        (1, 1, 4),
+        "an unmasked patch reads the minor's nibble too and gives 20"
+    );
+}
