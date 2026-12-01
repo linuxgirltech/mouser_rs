@@ -273,9 +273,7 @@ fn decode_action(raw: RawAction) -> ButtonAction {
             .and_then(hid_usage::keycode_from_keyboard)
             .map(ButtonAction::Key)
             .unwrap_or(ButtonAction::Unknown),
-        (0x0003, v) => u16::try_from(v)
-            .ok()
-            .and_then(hid_usage::keycode_from_consumer)
+        (0x0003, v) => hid_usage::keycode_from_consumer(v)
             .map(ButtonAction::Key)
             .unwrap_or(ButtonAction::Unknown),
         (0x0001, v @ 0x00f0..=0x00f4) => ButtonAction::Button(u32::from(v - 0x00ef)),
@@ -302,8 +300,8 @@ fn encode_action(action: &ButtonAction) -> Result<RawAction> {
         ButtonAction::Key(k) => hid_usage::keyboard_from_keycode(*k)
                                     .map(|usage| RawAction { kind: 0x0000, value: u16::from(usage) })
                                     .or_else(|| {
-                                         hid_usage::consumer_from_keycode(*k)
-                                            .map(|usage| RawAction { kind: 0x0003, value: u16::from(usage) })
+                                        hid_usage::consumer_from_keycode(*k)
+                                            .map(|usage| RawAction { kind: 0x0003, value: usage })
                                     })
                                     .ok_or(Error::Unsupported("that key on the C18")),
         ButtonAction::Macro(_) => Err(Error::Unsupported("C18 macro bindings (not ported yet)")),
