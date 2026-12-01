@@ -1,4 +1,4 @@
-//! `org.freedesktop.ratbag1.Profile` — one stored configuration.
+//! `org.freedesktop.ratbag1.Profile`: one stored configuration.
 
 use zbus::OwnedObjectPath;
 use zbus::interface;
@@ -28,9 +28,7 @@ impl ProfileIface {
         self.index
     }
 
-    /// `s`, read-write. An empty name means the name cannot be changed, so
-    /// the setter should refuse with `fdo::Error::PropertyReadOnly` in that
-    /// case rather than silently accepting.
+    /// `s`, read-write. Empty means it can't be changed; refuse with `PropertyReadOnly`.
     #[zbus(property)]
     async fn name(&self) -> String {
         todo!()
@@ -41,8 +39,7 @@ impl ProfileIface {
         todo!()
     }
 
-    /// `b`, read-write. A disabled profile may hold invalid bindings, so
-    /// rebind everything before committing one.
+    /// `b`, read-write. A disabled profile may hold junk bindings; rebind before committing.
     #[zbus(property)]
     async fn disabled(&self) -> bool {
         todo!()
@@ -53,16 +50,13 @@ impl ProfileIface {
         todo!()
     }
 
-    /// `b`, read-only. Use [`ProfileIface::set_active`] to change it: a
-    /// profile can only be set active, never inactive, because one must
-    /// always be active.
+    /// `b`, read-only. Use [`ProfileIface::set_active`]; one profile is always active.
     #[zbus(property, name = "IsActive")]
     async fn is_active(&self) -> bool {
         todo!()
     }
 
-    /// `b`, read-only. True once any other property of this profile has been
-    /// written and not yet committed.
+    /// `b`, read-only. True when something here is written but not committed.
     #[zbus(property, name = "IsDirty")]
     async fn is_dirty(&self) -> bool {
         todo!()
@@ -86,8 +80,7 @@ impl ProfileIface {
         todo!()
     }
 
-    /// `i`, read-write. `1`/`0`, or `-1` when the device can neither read nor
-    /// write it — in which case reject writes.
+    /// `i`, read-write. `1`/`0`, or `-1` if unsupported, which rejects writes.
     #[zbus(property, name = "AngleSnapping")]
     async fn angle_snapping(&self) -> i32 {
         todo!()
@@ -98,8 +91,7 @@ impl ProfileIface {
         todo!()
     }
 
-    /// `i`, read-write. Milliseconds, and must be one of
-    /// [`ProfileIface::debounces`]; `-1` means not settable.
+    /// `i`, read-write, ms. One of [`ProfileIface::debounces`]; `-1` means not settable.
     #[zbus(property)]
     async fn debounce(&self) -> i32 {
         todo!()
@@ -110,19 +102,14 @@ impl ProfileIface {
         todo!()
     }
 
-    /// `au`, constant, ascending. Empty when the device cannot report or set
-    /// a debounce time.
-    ///
-    /// The published API marks this "read-write, constant", which is
-    /// self-contradictory for a list of permitted values — it is exported
-    /// read-only here. Revisit if a real client turns out to write it.
+    /// `au`, constant, ascending. Empty when unsupported. The API says
+    /// "read-write, constant", which makes no sense, so it's read-only here.
     #[zbus(property)]
     async fn debounces(&self) -> Vec<u32> {
         todo!()
     }
 
-    /// `u`, read-write. Hz, and must be one of
-    /// [`ProfileIface::report_rates`].
+    /// `u`, read-write, Hz. One of [`ProfileIface::report_rates`].
     #[zbus(property, name = "ReportRate")]
     async fn report_rate(&self) -> u32 {
         todo!()
@@ -133,8 +120,7 @@ impl ProfileIface {
         todo!()
     }
 
-    /// `au`, constant, ascending. Empty when unsupported. Same API wording
-    /// problem as [`ProfileIface::debounces`].
+    /// `au`, constant, ascending. Empty when unsupported. Same API wording issue.
     #[zbus(property, name = "ReportRates")]
     async fn report_rates(&self) -> Vec<u32> {
         todo!()

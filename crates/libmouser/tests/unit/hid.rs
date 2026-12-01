@@ -1,9 +1,4 @@
-//! Unit tests for `hid`.
-//!
-//! Compiled as a child module of `crate::hid` via `#[path]`, so private items
-//! (`ioc`, the `IOC_*` constants, `feature_ioctl`) are in scope without being
-//! `pub`. Cargo only auto-discovers `tests/*.rs` and `tests/*/main.rs`, so
-//! this file is never built as a standalone integration test.
+//! Unit tests for `hid`, compiled into it via `#[path]`.
 
 use std::io::Write;
 use std::os::fd::FromRawFd;
@@ -11,9 +6,8 @@ use std::time::Instant;
 
 use super::*;
 
-/// The expected opcodes are an **external** oracle: they were printed by a C
-/// program compiled against this machine's `<linux/hidraw.h>`, not derived
-/// from `ioc`. A round-trip through our own encoder would prove nothing.
+/// Expected values printed by a C program built against this machine's
+/// `<linux/hidraw.h>`:
 ///
 /// ```c
 /// #include <stdio.h>
@@ -92,18 +86,14 @@ fn hid_is_the_ascii_letter_h() {
     assert_eq!(HID, 0x48);
 }
 
-/// `sizeof(struct hidraw_devinfo)` is 8 with 4-byte alignment: u32 + two i16,
-/// no padding. If this changes, `HIDIOCGRAWINFO`'s size field is wrong and the
-/// kernel will write the wrong number of bytes.
+/// 8 bytes: u32 plus two i16, no padding. The ioctl's size field depends on it.
 #[test]
 fn devinfo_matches_the_c_struct() {
     assert_eq!(size_of::<HidrawDevinfo>(), 8);
     assert_eq!(align_of::<HidrawDevinfo>(), 4);
 }
 
-/// Why `feature_ioctl` has a length guard: the size field is 14 bits, so one
-/// byte past the limit silently overflows into the direction bits and asks
-/// the kernel for a completely different ioctl.
+/// The size field is 14 bits; one byte over spills into the direction bits.
 #[test]
 fn oversized_length_corrupts_the_opcode() {
     assert_eq!(IOC_SIZE_MAX, 16_383);
@@ -119,8 +109,7 @@ fn oversized_length_corrupts_the_opcode() {
     );
 }
 
-/// Both guards return before any ioctl is issued, so the descriptor never has
-/// to be a real hidraw node.
+/// Both guards return before any ioctl, so the fd needn't be hidraw.
 #[test]
 fn feature_ioctl_rejects_unencodable_lengths() {
     let f = File::open("/dev/null").expect("open /dev/null");
@@ -139,8 +128,7 @@ fn feature_ioctl_rejects_unencodable_lengths() {
     );
 }
 
-/// `/dev/null` opens fine but answers no HID ioctl, which exercises
-/// `query_info`'s error path with no hardware attached.
+/// `/dev/null` opens but answers no HID ioctl.
 #[test]
 fn opening_a_non_hid_node_fails_cleanly() {
     let err = HidrawDevice::open("/dev/null").expect_err("/dev/null is not a hidraw node");
@@ -150,8 +138,7 @@ fn opening_a_non_hid_node_fails_cleanly() {
     );
 }
 
-/// The `open` itself failing is a different variant: it carries the path,
-/// because at that point we know which node we were asked for.
+/// A failed `open` carries the path.
 #[test]
 fn opening_a_missing_node_names_the_path() {
     let err = HidrawDevice::open("/dev/hidraw-does-not-exist").expect_err("should not exist");
@@ -162,11 +149,8 @@ fn opening_a_missing_node_names_the_path() {
     }
 }
 
-/// `struct hidraw_report_descriptor` has to match the C layout byte for byte,
-/// because the ioctl request number encodes its size — a mismatch names a
-/// different ioctl rather than failing.
-///
-/// Literals again, from the same C program:
+/// Must match the C layout, since the request number encodes its size.
+/// Values from the same C program:
 ///
 /// ```c
 /// printf("%d\n",  HID_MAX_DESCRIPTOR_SIZE);
@@ -180,13 +164,11 @@ fn the_report_descriptor_struct_matches_the_c_layout() {
     assert_eq!(size_of::<HidrawReportDescriptor>(), 4100);
     assert_eq!(align_of::<HidrawReportDescriptor>(), 4);
 
-    // `size` first is not cosmetic: the kernel reads the length out of the
-    // front of the struct before it writes anything, so a reordered struct
-    // would have it reading the first four descriptor bytes as a length.
+    // The kernel reads `size` from the front before writing anything.
     assert_eq!(std::mem::offset_of!(HidrawReportDescriptor, size), 0);
     assert_eq!(std::mem::offset_of!(HidrawReportDescriptor, value), 4);
 
-    // No tail padding — 4 + 4096 exactly.
+    // No tail padding: 4 + 4096 exactly.
     assert_eq!(
         size_of::<HidrawReportDescriptor>(),
         size_of::<u32>() + HID_MAX_DESCRIPTOR_SIZE
@@ -195,11 +177,7 @@ fn the_report_descriptor_struct_matches_the_c_layout() {
 
 #[test]
 fn the_descriptor_struct_fits_the_ioctl_size_field() {
-    // 4100 is the largest payload this module puts through `ioc`, and the
-    // size field is only 14 bits. Over `IOC_SIZE_MAX` it would overflow into
-    // the direction bits and silently name something else — the same failure
-    // `feature_ioctl` guards against at runtime, checked here at compile size
-    // instead because this one is a constant.
+    // 4100 must fit the 14-bit size field.
     assert!(
         size_of::<HidrawReportDescriptor>() <= IOC_SIZE_MAX as usize,
         "4100 must fit the 14-bit size field (max {IOC_SIZE_MAX})"
@@ -213,9 +191,7 @@ fn the_descriptor_struct_fits_the_ioctl_size_field() {
 
 // ------------------------------------------------- poll_timeout_ms ---
 
-/// The whole point of the saturation, stated once: `poll` reads a negative
-/// timeout as "block forever". Every other assertion in this section is a
-/// variation on not producing one.
+/// `poll` reads a negative timeout as "block forever". Never produce one.
 #[test]
 fn a_poll_timeout_is_never_negative() {
     let cases = [
@@ -254,8 +230,7 @@ fn a_poll_timeout_converts_whole_milliseconds_exactly() {
     }
 }
 
-/// `as_millis()` is `u128`; `c_int` is 32 bits. The cast wraps, and roughly
-/// half of what it wraps to is negative. 24.8 days is the hinge.
+/// `as_millis()` is `u128` and `c_int` is 32 bits. 24.8 days is where a cast wraps.
 #[test]
 fn a_poll_timeout_saturates_instead_of_wrapping() {
     // The largest value the field holds, and the first one past it.
@@ -275,8 +250,7 @@ fn a_poll_timeout_saturates_instead_of_wrapping() {
         "the largest Duration there is"
     );
 
-    // What a plain cast would have done to a year, for the record: this is the
-    // value the clamp exists to avoid, computed independently of the function.
+    // What a plain cast would do to a year, computed without the function.
     let a_year_in_ms = Duration::from_secs(60 * 60 * 24 * 365).as_millis();
     assert_eq!(a_year_in_ms, 31_536_000_000);
     assert!(
@@ -286,10 +260,7 @@ fn a_poll_timeout_saturates_instead_of_wrapping() {
     assert_eq!(poll_timeout_ms(Duration::from_secs(60 * 60 * 24 * 365)), libc::c_int::MAX);
 }
 
-/// A sub-millisecond remainder truncates to zero. Either answer is defensible
-/// — 0 gives up at most a millisecond early, 1 waits at most a millisecond
-/// long — but it must not become `-1`, which is the one value `poll` treats as
-/// a licence to block indefinitely.
+/// Under a millisecond. 0 or 1 are both fine; -1 is not.
 #[test]
 fn a_sub_millisecond_remainder_does_not_become_infinite() {
     for remaining in [Duration::from_nanos(1), Duration::from_micros(500), Duration::from_micros(999)] {
@@ -303,20 +274,17 @@ fn a_sub_millisecond_remainder_does_not_become_infinite() {
 
 // --------------------------------------- read_input_report_timeout ---
 
-/// A pipe is the ideal stand-in for a node that never answers: a real fd that
-/// `poll` will happily wait on and that nothing ever makes readable.
+/// A real fd that `poll` waits on and nothing ever makes readable.
 fn pipe() -> (File, File) {
     let mut fds = [-1 as libc::c_int; 2];
     let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
     assert_eq!(rc, 0, "pipe(2): {}", std::io::Error::last_os_error());
 
-    // SAFETY: `pipe` succeeded, so both are fresh owned fds and nothing else
-    // holds them.
+    // SAFETY: `pipe` succeeded, so both are fresh fds nothing else owns.
     unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) }
 }
 
-/// Wrap a readable fd as a device. `HidrawDevice::open` cannot be used here —
-/// it issues `HIDIOCGRAWINFO`, which a pipe answers with `ENOTTY`.
+/// `HidrawDevice::open` can't wrap a pipe; `HIDIOCGRAWINFO` gives `ENOTTY`.
 fn fake_node(read_end: File, path: &str) -> HidrawDevice {
     HidrawDevice::from_parts(
         read_end,
@@ -333,9 +301,7 @@ fn fake_node(read_end: File, path: &str) -> HidrawDevice {
 
 #[test]
 fn a_report_that_never_arrives_times_out() {
-    // `_writer` must stay bound for the whole test: dropping it closes the
-    // write end, and the read end then polls ready with POLLHUP rather than
-    // waiting. That is a different test, below.
+    // Keep `_writer` alive, or the read end polls ready with POLLHUP. That's a later test.
     let (reader, _writer) = pipe();
     let mut dev = fake_node(reader, "/dev/hidraw-silent");
     let mut buf = [0u8; 20];
@@ -440,10 +406,8 @@ fn a_zero_timeout_polls_once_and_gives_up() {
     );
 }
 
-/// The `revents` trap. With the write end closed and no data buffered, `poll`
-/// returns ready with `POLLHUP` and `read` then returns 0. A caller cannot
-/// distinguish that `Ok(0)` from a zero-length report, so it has to be an
-/// error — on real hardware this is the mouse being unplugged mid-wait.
+/// Write end closed: `poll` says ready with POLLHUP and `read` returns 0,
+/// which would look like an empty report. On hardware, that's an unplug.
 #[test]
 fn a_hung_up_fd_is_an_error_not_a_zero_length_report() {
     let (reader, writer) = pipe();
@@ -469,11 +433,8 @@ fn a_hung_up_fd_is_an_error_not_a_zero_length_report() {
 
 #[test]
 fn the_descriptor_ioctls_are_read_direction() {
-    // Both are `_IOR`, so only `IOC_READ` is set. Worth pinning because
-    // `HIDIOCGRDESC` behaves as in-out — the kernel reads `size` before
-    // writing `value` — and the direction bits do not say so. If someone
-    // "corrects" the direction to `IOC_WRITE | IOC_READ` to reflect that, the
-    // opcode changes and the call stops working.
+    // Both `_IOR`, even though `HIDIOCGRDESC` acts in-out. Changing the direction
+    // bits changes the opcode, and the call stops working.
     for nr in [0x01, 0x02] {
         let req = ioc(IOC_READ, HID, nr, 4);
         let dir = req >> IOC_DIRSHIFT;

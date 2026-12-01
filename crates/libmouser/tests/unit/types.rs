@@ -1,11 +1,6 @@
-//! Unit tests for `types`.
+//! Unit tests for `types`, compiled into it via `#[path]`.
 //!
-//! Compiled as a child module of `crate::types` via `#[path]`.
-//!
-//! Every expected number here is a **literal from an external source** — the
-//! published ratbagd D-Bus API for the wire values, `linux/input.h` for the
-//! bus types. Asserting `from_wire(x as u32) == x` would only prove the two
-//! hand-written lists agree with each other, not that either is correct.
+//! Expected numbers are literals from the ratbagd D-Bus API and `linux/input.h`.
 
 use super::*;
 
@@ -17,14 +12,13 @@ fn bus_type_maps_kernel_bus_values() {
     assert_eq!(BusType::from_hid_bus(0x03), BusType::Usb);
     assert_eq!(BusType::from_hid_bus(0x05), BusType::Bluetooth);
 
-    // Anything else is a transport we do not configure over.
+    // Anything else is a bus we don't configure.
     assert_eq!(BusType::from_hid_bus(0x00), BusType::Unknown);
     assert_eq!(BusType::from_hid_bus(0x18), BusType::Unknown); // BUS_I2C
     assert_eq!(BusType::from_hid_bus(u32::MAX), BusType::Unknown);
 }
 
-/// These tokens appear in `DeviceMatch=` lines and in exported `Device.Model`
-/// strings, so they are wire format and may not be renamed.
+/// Used in `DeviceMatch=` and `Device.Model`, so they can't be renamed.
 #[test]
 fn bus_tokens_are_stable() {
     assert_eq!(BusType::Usb.as_token(), "usb");
@@ -35,8 +29,7 @@ fn bus_tokens_are_stable() {
         assert_eq!(BusType::from_token(bus.as_token()), bus);
     }
 
-    // Unparseable tokens degrade rather than error — a database file naming a
-    // bus we do not know should skip the entry, not fail the whole load.
+    // Unknown tokens degrade instead of failing the whole database load.
     assert_eq!(BusType::from_token("USB"), BusType::Unknown);
     assert_eq!(BusType::from_token(""), BusType::Unknown);
     assert_eq!(BusType::from_token("i2c"), BusType::Unknown);
@@ -46,8 +39,7 @@ fn bus_tokens_are_stable() {
 
 #[test]
 fn model_id_renders_the_published_format() {
-    // Real IDs from devices/logitech-g502-hero.device and
-    // devices/logitech-mx-master-3s.device.
+    // Real IDs from the G502 and MX Master 3S device files.
     assert_eq!(
         ModelId::new(BusType::Usb, 0x046d, 0xc08b).to_string(),
         "usb:046d:c08b:0"
@@ -57,15 +49,13 @@ fn model_id_renders_the_published_format() {
         "bluetooth:046d:b034:0"
     );
 
-    // Hex is lowercase and zero-padded to four digits; vendor/product 0 are
-    // legal values, not a missing device.
+    // Lowercase, four digits. IDs of 0 are legal.
     assert_eq!(
         ModelId::new(BusType::Usb, 0x0001, 0x000f).to_string(),
         "usb:0001:000f:0"
     );
 
-    // An unknown bus collapses the whole string — there is nothing useful to
-    // identify a model by.
+    // An unknown bus collapses the whole string.
     assert_eq!(ModelId::unknown().to_string(), "unknown");
     assert_eq!(
         ModelId::new(BusType::Unknown, 0x046d, 0xc08b).to_string(),
@@ -140,8 +130,7 @@ fn dpi_reads_both_axes_from_either_shape() {
     assert_eq!(separate.y(), 1200);
 }
 
-/// The D-Bus layer rejects a write that would change a resolution's variant
-/// shape, so this predicate gates a real error path.
+/// The D-Bus layer uses this to reject shape changes.
 #[test]
 fn dpi_same_shape_compares_variants_not_values() {
     let a = Dpi::Single(400);
@@ -179,7 +168,7 @@ fn action_type_from_wire_degrades_to_unknown() {
         assert_eq!(ActionType::from_wire(want as u32), want);
     }
 
-    // Clients must ignore action types they do not know, and so must we.
+    // Clients must ignore unknown action types, and so must we.
     assert_eq!(ActionType::from_wire(5), ActionType::Unknown);
     assert_eq!(ActionType::from_wire(999), ActionType::Unknown);
     assert_eq!(ActionType::from_wire(1000), ActionType::Unknown);
@@ -199,9 +188,7 @@ fn special_action_endpoints_match_the_published_api() {
     assert_eq!(SpecialAction::BatteryLevel as u32, 0x4000_0012);
 }
 
-/// The discriminants and `from_wire`'s match arms are two separately
-/// hand-written lists. This catches them drifting apart — it cannot catch
-/// both being wrong in the same way, which is what the literals above are for.
+/// Catches the discriminants and `from_wire` drifting apart. The literals catch both being wrong.
 #[test]
 fn special_action_decodes_every_value_in_range() {
     for offset in 0..=0x12u32 {
@@ -235,8 +222,7 @@ fn macro_event_wire_encoding() {
     assert!(!MacroEvent::from_wire(0, 30).pressed);
     assert_eq!(MacroEvent::from_wire(1, 30).keycode, 30);
 
-    // Only 1 means press; anything else is treated as a release rather than
-    // rejected, so a device sending junk cannot break decoding.
+    // Only 1 is a press; junk counts as a release.
     assert!(!MacroEvent::from_wire(2, 30).pressed);
     assert!(!MacroEvent::from_wire(u32::MAX, 30).pressed);
 }

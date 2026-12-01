@@ -7,8 +7,7 @@ Type=dbus
 BusName=org.freedesktop.ratbag1
 ExecStart=/usr/bin/mouserd
 
-# Raw HID write access is the whole point of this daemon, so it needs the
-# hidraw nodes. Everything else is locked down.
+# Needs hidraw write access; everything else is locked down.
 DeviceAllow=char-hidraw rw
 DevicePolicy=closed
 

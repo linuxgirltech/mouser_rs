@@ -1,69 +1,34 @@
-//! Walking HID report descriptors.
+//! Walking HID report descriptors, to tell apart nodes that share a vid/pid.
 //!
-//! One physical device presents several hidraw nodes with identical
-//! bus/vid/pid, so [`crate::db::DeviceDb`] cannot tell them apart and a
-//! driver has to. The report descriptor is the only thing that distinguishes
-//! them, and both drivers ask the same two questions of it:
-//!
-//! | driver | wants |
-//! |---|---|
-//! | `hidpp20` | usage page `0xFF00` **and** report `0x10` |
-//! | `c18` | usage page `0xFF00` **and no report IDs at all** |
-//!
-//! Observed on a G502 HERO and a Zelotes C-18:
+//! `hidpp20` wants page `0xFF00` and report `0x10`; `c18` wants page `0xFF00`
+//! and no report IDs. Observed:
 //!
 //! ```text
-//! C-18  iface 0   pages 0x01 0x09 0x0c             reports —
+//! C-18  iface 0   pages 0x01 0x09 0x0c             reports none
 //! C-18  iface 1   pages 0x01 0x07 0x0c 0xff01      reports 1 2 3 6
-//! C-18  iface 2   pages 0xff00                     reports —
-//! G502  iface 0   pages 0x01 0x09 0x0c             reports —
+//! C-18  iface 2   pages 0xff00                     reports none
+//! G502  iface 0   pages 0x01 0x09 0x0c             reports none
 //! G502  iface 1   pages 0x01 0x07 0x0c 0xff00      reports 1 3 4 0x10 0x11
 //! ```
 //!
-//! Two things that table makes obvious:
+//! The G502 also has `0xFF00`, so for the C-18 it's the missing report IDs
+//! that count. The C-18's `0xFF01` means pages must match exactly.
 //!
-//! * The G502's HID++ node *also* carries `0xFF00`, so the page alone does
-//!   not identify the C-18 — the empty report-ID set is what separates them.
-//! * The C-18's keyboard interface uses `0xFF01`, one off from `0xFF00`. A
-//!   range check for "some vendor page" matches both. Compare exactly.
-//!
-//! ## Why a walker and not a byte search
-//!
-//! Searching for `06 00 ff` as a subsequence mostly works, and is what
-//! `tests/hardware.rs` does. But descriptors contain *data* bytes as well as
-//! item headers, and nothing stops a payload byte sequence from looking like
-//! a Usage Page item. A walker only ever reads at real item boundaries, so it
-//! cannot be fooled that way.
-//!
-//! The test helpers stay as naive byte searches on purpose: they are then an
-//! independent check on this module rather than the same logic written twice.
-//!
-//! ## Item format
-//!
-//! A descriptor is a flat sequence of items. Each starts with a prefix byte:
+//! A walker, not a byte search: data bytes can look like item headers. The
+//! test helpers stay naive byte searches on purpose, as an independent check.
 //!
 //! ```text
-//! bits 0..=1   bSize   data byte count — 0, 1, 2 or 3
-//! bits 2..=3   bType   0 Main, 1 Global, 2 Local, 3 Reserved
-//! bits 4..=7   bTag
+//! prefix byte: bits 0..=1 bSize (0, 1, 2, 3)   bits 2..=3 bType   bits 4..=7 bTag
 //! ```
 //!
-//! Then `bSize` data bytes, **little-endian**.
-//!
-//! Nothing here cares about Main or Local items, but they still have to be
-//! *skipped correctly* — misread one length and every item after it is
-//! garbage read at the wrong offset.
+//! Then `bSize` data bytes, little-endian. Misread one length and the rest is garbage.
 
 use crate::error::{Error, Result};
 
-/// `bSize` of 3 means **four** data bytes, not three. The single most likely
-/// way to desync a walk.
+/// `bSize` 3 means four bytes. The easiest way to desync a walk.
 const SIZE_OF_LONG_FORM: usize = 4;
 
-/// A prefix byte of `0xFE` introduces a long item: `FE`, then a data length,
-/// then a tag, then that many data bytes. Vanishingly rare in practice, but a
-/// walker that does not recognise it reads the length byte as a prefix and
-/// everything after is nonsense.
+/// Long item: `FE <len> <tag> <data..>`. Rare, but miss it and the walk desyncs.
 const LONG_ITEM_PREFIX: u8 = 0xFE;
 
 /// `bType` values.
@@ -81,22 +46,12 @@ struct Item {
     item_type: u8,
     /// `bTag`, 0..=15.
     tag: u8,
-    /// The data bytes, little-endian and zero-extended. A long item's payload
-    /// is skipped rather than decoded, so this is 0 for one of those.
+    /// Little-endian, zero-extended. 0 for a long item, whose data is skipped.
     value: u32,
 }
 
-/// Split a descriptor into items.
-///
-/// Returns [`Error::invalid`] on a truncated item — the last prefix claiming
-/// more data bytes than remain. That must be an error rather than a panic:
-/// these bytes come from the kernel, and a short descriptor is the kind of
-/// thing a malfunctioning device produces.
-///
-/// `bSize` of 3 means [`SIZE_OF_LONG_FORM`] bytes. Handle
-/// [`LONG_ITEM_PREFIX`] before decoding the prefix normally, since `0xFE`
-/// would otherwise parse as a Reserved item with 2 data bytes and leave the
-/// walk one byte out.
+/// A truncated item is an error, not a panic: a broken device can send one.
+/// Check for `0xFE` first; otherwise it parses as a 2-byte Reserved item.
 fn walk(bytes: &[u8]) -> Result<Vec<Item>> {
     let mut items = Vec::new();
     let mut i = 0;
@@ -146,36 +101,18 @@ fn walk(bytes: &[u8]) -> Result<Vec<Item>> {
     Ok(items)
 }
 
-/// What a report descriptor says about pages and reports.
-///
-/// Deliberately not a full parse. Collections, usages, report sizes and
-/// counts are all walked past: no driver here needs them, and the ones that
-/// might (a real HID consumer) would want a different type anyway.
+/// Pages and report IDs only. Everything else is walked past.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReportDescriptor {
-    /// Usage pages, in declaration order, deduplicated.
-    ///
-    /// Order is kept because "the first page declared" is a question drivers
-    /// ask — it is upstream libratbag's `usage_page(0)`.
+    /// In declaration order, deduplicated. The first one is libratbag's `usage_page(0)`.
     usage_pages: Vec<u16>,
-    /// Report IDs, ascending and deduplicated.
-    ///
-    /// Empty means the device uses unnumbered reports, which is itself the
-    /// identifying fact for the C-18's configuration interface.
+    /// Ascending, deduplicated. Empty means unnumbered, which is what marks the C-18's config node.
     report_ids: Vec<u8>,
 }
 
 impl ReportDescriptor {
-    /// Walk `bytes` and collect the Global Usage Page and Report ID items.
-    ///
-    /// Both are *Global* items, so each one stays in effect until the next of
-    /// its kind — but since this only collects the set of values declared,
-    /// that persistence does not need modelling.
-    ///
-    /// A Usage Page may be declared with 1, 2 or (legally, though unseen
-    /// here) 4 data bytes, so the value needs narrowing to `u16`. A Report ID
-    /// is one byte; a larger value is malformed and worth rejecting rather
-    /// than truncating, since truncating could invent a plausible ID.
+    /// Collects Usage Page and Report ID items. A page can be 1, 2 or 4 bytes, so
+    /// narrow to `u16`. Reject a Report ID over a byte; truncating could invent one.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let items = walk(bytes)?;
         let mut usage_pages = Vec::new();
@@ -210,8 +147,7 @@ impl ReportDescriptor {
         &self.report_ids
     }
 
-    /// Exact match. A range test for "any vendor page" would accept the
-    /// C-18's `0xFF01` keyboard interface as well as its `0xFF00` config one.
+    /// Exact match, since the C-18 has both `0xFF01` and `0xFF00`.
     pub fn has_usage_page(&self, page: u16) -> bool {
         self.usage_pages.contains(&page)
     }
@@ -220,18 +156,14 @@ impl ReportDescriptor {
         self.report_ids.contains(&id)
     }
 
-    /// True when the device uses unnumbered reports.
-    ///
-    /// For an unnumbered report the kernel takes byte 0 of a write as the
-    /// report number and strips it when it is zero — which is why the C-18's
-    /// two transports need opposite handling of that byte.
+    /// No report IDs. The kernel then strips byte 0 of a write when it's zero,
+    /// which is why the C-18's two transports treat byte 0 oppositely.
     pub fn is_unnumbered(&self) -> bool {
         self.report_ids.is_empty()
     }
 }
 
-/// Unit tests live in `tests/unit/`, compiled in as a child module so they
-/// can reach the private `walk` and `Item`.
+/// Unit tests live in `tests/unit/`.
 #[cfg(test)]
 #[path = "../tests/unit/descriptor.rs"]
 mod tests;

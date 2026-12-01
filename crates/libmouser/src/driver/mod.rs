@@ -1,18 +1,6 @@
-//! Driver interface.
-//!
-//! A driver does two things: build a [`Device`] from hardware at probe time,
-//! and write a modified one back on commit. Probing is stateless and lives on
-//! [`Driver`]; anything that needs to hold an open fd lives on the
-//! [`DeviceBackend`] probing returns.
-//!
-//! To add a driver: write the module, implement both traits, and register it
-//! in [`DriverRegistry::with_builtin`].
-//!
-//! Drivers libratbag ships, by share of its 113 shipped device files —
-//! `hidpp20` (58), `asus` (16), `hidpp10` (13), `steelseries` (10),
-//! `sinowealth` (6), then one each of `roccat`, `roccat-kone-pure`,
-//! `roccat-kone-emp`, `logitech_g300`, `logitech_g600`, `etekcity`, `gskill`,
-//! `marsgaming`, `openinput`, `sinowealth_nubwo`.
+//! Driver interface. A [`Driver`] probes (stateless); the [`DeviceBackend`] it
+//! returns holds the fd and writes on commit. Register new drivers in
+//! [`DriverRegistry::with_builtin`].
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -27,8 +15,7 @@ pub mod c18;
 pub mod hidpp20;
 pub mod keychron;
 
-/// Everything a driver may look at while probing. A driver may talk to the
-/// node here — feature discovery usually happens at probe time.
+/// What a driver can look at while probing. It may talk to the node.
 pub struct ProbeContext<'a> {
     /// The database entry that matched this hardware.
     pub entry: &'a DeviceEntry,
@@ -41,10 +28,8 @@ pub struct ProbeResult {
     pub backend: Box<dyn DeviceBackend>,
 }
 
-/// Builds devices from hardware.
-///
-/// One instance is shared across every device it handles, so implementations
-/// must hold no per-device state — that is what [`DeviceBackend`] is for.
+/// Shared by every device it handles, so no per-device state; that goes in
+/// [`DeviceBackend`].
 pub trait Driver: Send + Sync + 'static {
     /// The name used in `Driver=` lines.
     fn id(&self) -> &'static str;
@@ -55,23 +40,16 @@ pub trait Driver: Send + Sync + 'static {
 
 /// Per-device state, and the writes.
 pub trait DeviceBackend: Send + Sync {
-    /// Write every staged change to the hardware.
-    ///
-    /// On success the caller clears the dirty flags. On failure the daemon
-    /// emits `Resync` and re-reads through [`DeviceBackend::reload`].
+    /// On failure the daemon sends `Resync` and calls [`DeviceBackend::reload`].
     fn commit(&mut self, device: &mut Device, hidraw: &mut HidrawDevice) -> Result<()>;
 
-    /// Re-read the hardware into `device`, discarding staged changes.
-    ///
-    /// The default is a no-op, which is right for devices whose state
-    /// libmouser fully owns.
+    /// No-op by default, which is right when libmouser owns the device's state.
     fn reload(&mut self, device: &mut Device, hidraw: &mut HidrawDevice) -> Result<()> {
         let _ = (device, hidraw);
         Ok(())
     }
 
-    /// Switch profile now rather than at commit, for devices that support it.
-    /// The default just stages it like any other change.
+    /// Switch now rather than at commit, if the device can. Defaults to staging it.
     fn set_active_profile(&mut self, device: &mut Device, hidraw: &mut HidrawDevice, index: u32) -> Result<()> {
         let _ = hidraw;
         device.set_active_profile(index)
@@ -89,11 +67,7 @@ impl DriverRegistry {
         Self::default()
     }
 
-    /// Every driver that is implemented and ready to use.
-    ///
-    /// Empty for now — register each driver here as you finish it. A driver
-    /// absent from this map surfaces as `Error::UnknownDriver` when a
-    /// matching device turns up, which is the intended behaviour.
+    /// Implemented drivers. A device naming any other driver gets `Error::UnknownDriver`.
     pub fn with_builtin() -> Self {
         let mut registry = Self::new();
         registry.register(Arc::new(C18Driver));

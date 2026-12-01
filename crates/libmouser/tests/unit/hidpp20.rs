@@ -1,20 +1,7 @@
-//! Unit tests for `driver::hidpp20`.
+//! Unit tests for `driver::hidpp20`, compiled into it via `#[path]`.
 //!
-//! Compiled as a child module of `crate::driver::hidpp20` via `#[path]`, so
-//! the private `Hidpp20::is_reply_to` is in scope without being `pub`. Cargo
-//! only auto-discovers `tests/*.rs` and `tests/*/main.rs`, so this file is
-//! never built as a standalone integration test.
-//!
-//! `impl Message`'s public surface is covered separately in
-//! `tests/hidpp20.rs`. What is here is the reply matcher, which is the part
-//! most likely to be wrong and the part hardware cannot exercise: you cannot
-//! make a mouse emit an unsolicited notification on demand.
-//!
-//! ## Where the vectors come from
-//!
-//! Four complete exchanges captured from a wired Logitech G502 HERO on its
-//! HID++ node. Each `*_REQUEST` is bytes that went out; each `*_REPLY` is
-//! what came back. They are an external oracle — the device answered.
+//! Covers the reply matcher, which hardware can't exercise (a mouse won't send
+//! a notification on demand). Four exchanges captured from a wired G502 HERO.
 
 use super::*;
 
@@ -27,25 +14,23 @@ const VERSION_REPLY: [u8; 20] = [
     0x11, 0xff, 0x00, 0x1a, 0x04, 0x02, 0x5a, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
 
-/// Root feature, `getFeature(0x2201)` — AdjustableDpi. Feature id big-endian.
+/// Root feature, `getFeature(0x2201)` (AdjustableDpi). Feature ID big-endian.
 const GET_FEATURE_REQUEST: [u8; 7] = [0x10, 0xff, 0x00, 0x0a, 0x22, 0x01, 0x00];
 /// Index 10, type 0, version 1.
 const GET_FEATURE_REPLY: [u8; 20] = [
     0x11, 0xff, 0x00, 0x0a, 0x0a, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
 
-/// Root feature, function `0x0f` — which does not exist.
+/// Root feature, function `0x0f`, which doesn't exist.
 const BAD_FUNCTION_REQUEST: [u8; 7] = [0x10, 0xff, 0x00, 0xfa, 0x00, 0x00, 0x00];
-/// Error: marker `0xff`, failed feature `0x00`, failed function `0xfa`,
-/// code 7 (invalid function id).
+/// Error: marker `0xff`, feature `0x00`, function `0xfa`, code 7 (invalid function).
 const BAD_FUNCTION_REPLY: [u8; 20] = [
     0x11, 0xff, 0xff, 0x00, 0xfa, 0x07, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
 
 /// Feature index `0x7f`, which this device does not have.
 const BAD_FEATURE_REQUEST: [u8; 7] = [0x10, 0xff, 0x7f, 0x0a, 0x00, 0x00, 0x00];
-/// Error: failed feature `0x7f`, failed function `0x0a`, code 6 (invalid
-/// feature index).
+/// Error: feature `0x7f`, function `0x0a`, code 6 (invalid feature index).
 const BAD_FEATURE_REPLY: [u8; 20] = [
     0x11, 0xff, 0xff, 0x7f, 0x0a, 0x06, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
@@ -106,10 +91,7 @@ fn every_captured_reply_matches_its_own_request() {
 
 #[test]
 fn no_captured_reply_matches_a_different_request() {
-    // Each reply against every *other* request. Catches a matcher that is
-    // merely permissive rather than correct — the version and getFeature
-    // exchanges share a feature index, and the two errors share a device
-    // index and an error marker.
+    // Each reply against every other request, to catch a matcher that's merely permissive.
     let all = exchanges();
 
     for (reply_name, _, reply) in &all {
@@ -140,11 +122,8 @@ fn a_normal_reply_matches_on_feature_index_and_function() {
 
 #[test]
 fn an_error_reply_matches_despite_a_different_feature_index() {
-    // This is why the matcher needs two arms. The error marker *occupies* the
-    // feature-index position, so the normal criteria can never hold: the
-    // reply's feature index is 0xff and the request's is 0x00. A single-arm
-    // matcher discards this as a notification and then reports a timeout for
-    // a device that answered immediately.
+    // Why there are two arms: the error marker sits where the feature index goes,
+    // so a single-arm matcher drops this and times out.
     let request = parse(&BAD_FUNCTION_REQUEST);
     let reply = parse(&BAD_FUNCTION_REPLY);
 
@@ -163,8 +142,7 @@ fn an_error_reply_matches_despite_a_different_feature_index() {
 
 #[test]
 fn an_error_reply_echoes_the_request_in_the_shifted_positions() {
-    // Documents the layout the error arm depends on, so a change to it fails
-    // here with an explanation rather than somewhere in `request`.
+    // Pins the error layout the error arm relies on.
     for (request_bytes, reply_bytes, code) in [
         (&BAD_FUNCTION_REQUEST, &BAD_FUNCTION_REPLY, 7u8),
         (&BAD_FEATURE_REQUEST, &BAD_FEATURE_REPLY, 6),
@@ -205,9 +183,7 @@ fn the_software_id_of_an_error_is_not_where_it_normally_lives() {
 
 #[test]
 fn a_reply_for_another_device_is_rejected() {
-    // Devices 0x01..0x06 sit behind a unifying receiver; 0xff is wired. A
-    // receiver multiplexes all of them onto one node, so this is the first
-    // thing to check.
+    // 0xff is wired; 0x01..0x06 are behind a receiver sharing one node.
     let request = parse(&VERSION_REQUEST);
     assert_eq!(request.device_index, DEVICE_INDEX_WIRED);
 
@@ -224,10 +200,7 @@ fn a_reply_for_another_device_is_rejected() {
 
 #[test]
 fn a_notification_is_never_a_reply() {
-    // Software id 0 marks unsolicited device traffic. The matcher has no
-    // explicit zero check — it compares the whole `function` byte, and our
-    // requests always carry a non-zero software id, so a notification can
-    // never collide. This pins that reasoning.
+    // No explicit zero check: the whole `function` byte is compared and our swid is never 0.
     let request = parse(&VERSION_REQUEST);
 
     for function_nibble in 0u8..=0x0f {
@@ -259,8 +232,7 @@ fn a_reply_about_a_different_feature_is_rejected() {
 
 #[test]
 fn a_reply_to_a_different_function_is_rejected() {
-    // Same feature, different function: getFeature (0) vs
-    // getProtocolVersion (1), both on the root feature.
+    // getFeature (0) vs getProtocolVersion (1), both on the root feature.
     let request = parse(&GET_FEATURE_REQUEST);
     let reply = parse(&VERSION_REPLY);
 
@@ -271,9 +243,7 @@ fn a_reply_to_a_different_function_is_rejected() {
 
 #[test]
 fn an_error_for_a_different_request_is_rejected() {
-    // Both errors come from device 0xff with marker 0xff. Only the echoed
-    // fields tell them apart, so a matcher that stops at `is_error()` would
-    // accept either for either.
+    // Same device, same marker; only the echoed fields tell them apart.
     let bad_function = (parse(&BAD_FUNCTION_REQUEST), parse(&BAD_FUNCTION_REPLY));
     let bad_feature = (parse(&BAD_FEATURE_REQUEST), parse(&BAD_FEATURE_REPLY));
 
@@ -283,8 +253,7 @@ fn an_error_for_a_different_request_is_rejected() {
 
 #[test]
 fn an_error_with_no_params_is_rejected_without_panicking() {
-    // `params.first()` on a message whose params were emptied by hand. A
-    // matcher indexing `params[0]` directly would panic here instead.
+    // Empty params: indexing `params[0]` would panic.
     let mut reply = parse(&BAD_FUNCTION_REPLY);
     reply.params.clear();
 
@@ -295,16 +264,12 @@ fn an_error_with_no_params_is_rejected_without_panicking() {
 
 #[test]
 fn matching_does_not_depend_on_the_reply_report_length() {
-    // The G502 answers short requests with long reports. Nothing in the
-    // matcher may key off the report id, so the same exchange must match
-    // whichever length it arrives in.
+    // Short requests get long replies, so the matcher can't key off the report ID.
     let request = parse(&VERSION_REQUEST);
 
     let long = parse(&VERSION_REPLY);
 
-    // The same header and params as a short report. Byte 0 has to change
-    // too: truncating a 0x11 report to 7 bytes is a malformed long report,
-    // not a short one, and `from_bytes` rightly rejects it.
+    // Byte 0 changes too; a truncated 0x11 report is malformed, not short.
     let mut short_bytes = [0u8; 7];
     short_bytes.copy_from_slice(&VERSION_REPLY[..7]);
     short_bytes[0] = REPORT_ID_SHORT;
@@ -319,11 +284,8 @@ fn matching_does_not_depend_on_the_reply_report_length() {
 
 #[test]
 fn a_request_is_not_a_reply_to_itself() {
-    // A loopback or an echoing device must not satisfy the matcher. Our
-    // requests are short reports with the feature index in byte 2; a reply
-    // has it there too, so this one genuinely *does* match on the normal arm
-    // — which is why `request` must not read back its own write. Pinned so
-    // the hazard is recorded rather than discovered.
+    // Our own request matches on the normal arm, so `request` must never read
+    // back its own write.
     let request = parse(&VERSION_REQUEST);
 
     assert!(

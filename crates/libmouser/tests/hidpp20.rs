@@ -1,46 +1,23 @@
-//! HID++ 2.0 message encoding.
+//! HID++ 2.0 message encoding. Pure bytes, no hardware.
 //!
-//! All of `impl Message` is pure byte manipulation, so every test here runs
-//! without hardware. Write these before `Hidpp20::request`: once a real device
-//! is in the picture, a wrong constant and a hardware fault look identical.
+//! [`PING_REQUEST`] and [`PING_REPLY`] were captured from a wired G502 HERO by
+//! `tests/hardware.rs`. The lengths match its descriptor: report `0x10` has 6
+//! payload bytes, `0x11` has 19.
 //!
-//! ## Where the vectors come from
-//!
-//! [`PING_REQUEST`] and [`PING_REPLY`] are not invented. They were captured
-//! from a wired Logitech G502 HERO on `/dev/hidraw1` by
-//! `tests/hardware.rs::the_mouse_answers_a_hidpp_protocol_ping`, which writes
-//! the request and prints what comes back. The device answered, so these are
-//! an external oracle: if `to_bytes` disagrees with `PING_REQUEST`, the
-//! encoder is wrong, not the test.
-//!
-//! The lengths are independently confirmed by the device's own HID report
-//! descriptor, which declares report `0x10` with 6 payload bytes and report
-//! `0x11` with 19 — 7 and 20 bytes once the report ID is counted.
-//!
-//! ## What these tests deliberately do not assert
-//!
-//! Which [`libmouser::Error`] variant a rejection produces, or what its
-//! message says. The bodies are unwritten and that is your choice to make;
-//! these tests check only that a bad input *is* rejected. Tighten them once
-//! the variants are settled.
+//! Error variants aren't asserted yet, only that bad input is rejected.
 
 use libmouser::driver::hidpp20::{
     DEVICE_INDEX_WIRED, FEATURE_ROOT, LONG_LEN, Message, REPORT_ID_LONG, REPORT_ID_SHORT,
     SHORT_LEN,
 };
 
-/// Bytes before the parameters: report id, device index, feature index,
-/// function-and-software-id. A literal, so a change to `HEADER_LEN` in the
-/// source has to be a deliberate decision rather than a silent one.
+/// Report ID, device index, feature index, function|swid.
 const HEADER_LEN: usize = 4;
 
-/// Root feature, `getProtocolVersion` (function 1), software id `0x0a`,
-/// arbitrary ping byte `0x5a`. Captured going out to a real G502.
+/// Root feature, getProtocolVersion, swid `0x0a`, ping byte `0x5a`. Captured.
 const PING_REQUEST: [u8; SHORT_LEN] = [0x10, 0xff, 0x00, 0x1a, 0x00, 0x00, 0x5a];
 
-/// What the G502 sent back: HID++ **4.2**, ping byte echoed. Note the device
-/// answered a *short* request with a *long* report — nothing in `Message` may
-/// assume the two match.
+/// The G502's answer: HID++ 4.2, ping echoed, and a long report for a short request.
 const PING_REPLY: [u8; LONG_LEN] = [
     0x11, 0xff, 0x00, 0x1a, 0x04, 0x02, 0x5a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00,
@@ -56,8 +33,7 @@ fn ping() -> Message {
 
 #[test]
 fn the_report_lengths_are_what_the_device_declares() {
-    // 6 payload bytes + 1 report id, and 19 + 1, from the G502's own report
-    // descriptor. Literals on purpose: these cross the wire.
+    // From the G502's descriptor, plus the report ID byte.
     assert_eq!(SHORT_LEN, 7);
     assert_eq!(LONG_LEN, 20);
     assert_eq!(REPORT_ID_SHORT, 0x10);
@@ -67,13 +43,8 @@ fn the_report_lengths_are_what_the_device_declares() {
     assert_eq!(Message::HEADER_LEN, HEADER_LEN);
 }
 
-// The software id is checked at compile time rather than in a test, because
-// both properties are const-evaluable and a bad value should not build at all.
-//
-// Zero marks unsolicited device notifications, so a zero software id would
-// make our own requests indistinguishable from them and every reply would be
-// discarded as a notification. Anything above 0x0f would collide with the
-// function in the high nibble.
+// Checked at compile time. Zero would look like a notification; over 0x0f
+// would collide with the function nibble.
 const _: () = assert!(Message::SOFTWARE_ID != 0);
 const _: () = assert!(Message::SOFTWARE_ID <= 0x0f);
 
@@ -84,8 +55,7 @@ fn param_capacity_is_the_report_length_less_the_header() {
     assert_eq!(Message::param_len(REPORT_ID_SHORT).unwrap(), 3);
     assert_eq!(Message::param_len(REPORT_ID_LONG).unwrap(), 16);
 
-    // Stated again in terms of the constants, so a change to either length
-    // cannot leave the header size silently wrong.
+    // The same thing in terms of the constants.
     assert_eq!(
         Message::param_len(REPORT_ID_SHORT).unwrap(),
         SHORT_LEN - HEADER_LEN
@@ -98,9 +68,7 @@ fn param_capacity_is_the_report_length_less_the_header() {
 
 #[test]
 fn an_unknown_report_id_has_no_param_capacity() {
-    // Including 0x12 and 0x0f, which sit either side of the two real ones,
-    // and 0xff, which is a valid *device index* and a valid error *feature
-    // index* but never a report id.
+    // Either side of the real two, and 0xff, which is a device index but never a report ID.
     for report_id in [0x00, 0x01, 0x0f, 0x12, 0x20, 0x8f, 0xff] {
         assert!(
             Message::param_len(report_id).is_err(),
@@ -134,8 +102,7 @@ fn a_long_message_carries_the_fields_it_was_given() {
 
 #[test]
 fn short_params_are_zero_padded_to_capacity() {
-    // The protocol expects the full report either way, so a caller passing
-    // fewer params gets zeros rather than an error.
+    // The device expects the full report, so short params get zeros.
     assert_eq!(
         Message::short(DEVICE_INDEX_WIRED, 0, 0, &[]).unwrap().params,
         vec![0, 0, 0]
@@ -201,8 +168,7 @@ fn the_function_byte_packs_the_function_above_the_software_id() {
 
 #[test]
 fn every_valid_function_nibble_survives_the_packing() {
-    // Catches an off-by-one shift, which would alias several functions onto
-    // one byte and be near-impossible to see on the wire.
+    // An off-by-one shift would alias functions onto one byte.
     for function in 0u8..=0x0f {
         let msg = Message::short(DEVICE_INDEX_WIRED, 0, function, &[]).unwrap();
 
@@ -218,9 +184,7 @@ fn every_valid_function_nibble_survives_the_packing() {
 
 #[test]
 fn a_function_wider_than_a_nibble_is_rejected() {
-    // `(0x10 << 4) & 0xff == 0`, which on the root feature is `getFeature` —
-    // a real call returning plausible garbage. Silently wrong is the worst
-    // outcome here, so it has to be an error.
+    // `(0x10 << 4) & 0xff == 0`, which is getFeature on the root: plausible garbage.
     for function in [0x10, 0x11, 0x1f, 0xa0, 0xff] {
         assert!(
             Message::short(DEVICE_INDEX_WIRED, 0, function, &[]).is_err(),
@@ -237,8 +201,7 @@ fn a_function_wider_than_a_nibble_is_rejected() {
 
 #[test]
 fn the_ping_encodes_to_the_bytes_the_g502_answered() {
-    // The load-bearing test in this file. A round-trip test passes with the
-    // header order reversed in both directions; this one does not.
+    // The key test here. A round trip passes with the header reversed; this doesn't.
     assert_eq!(ping().to_bytes(), PING_REQUEST);
 }
 
@@ -257,8 +220,7 @@ fn the_header_is_report_id_device_index_feature_index_function() {
 
 #[test]
 fn encoding_always_produces_the_full_report_length() {
-    // Short of the full length the device ignores the report entirely, and
-    // `write(2)` gives no hint that anything was wrong.
+    // A short report is silently ignored by the device, and write(2) succeeds.
     assert_eq!(
         Message::short(DEVICE_INDEX_WIRED, 0, 0, &[])
             .unwrap()
@@ -314,8 +276,7 @@ fn a_short_reply_decodes_three_params() {
 
 #[test]
 fn decoding_rejects_an_unknown_report_id() {
-    // Not every report arriving on the node is HID++ — the same hidraw node
-    // carries the G502's keyboard and consumer collections.
+    // The same node also carries the keyboard and consumer collections.
     let mut bytes = PING_REPLY;
     bytes[0] = 0x03;
     assert!(Message::from_bytes(&bytes).is_err());
@@ -341,9 +302,7 @@ fn decoding_rejects_a_truncated_report() {
 
 #[test]
 fn decoding_ignores_bytes_past_the_report_length() {
-    // Lets a caller hand over a fixed 20-byte buffer without slicing by the
-    // count `read_input_report` returned. `request` should still slice; this
-    // is a safety net, not a licence.
+    // A safety net for a fixed 20-byte buffer. `request` should still slice.
     let mut padded = [0u8; LONG_LEN];
     padded[..SHORT_LEN].copy_from_slice(&PING_REQUEST);
 
@@ -370,9 +329,7 @@ fn an_error_marker_in_the_feature_index_is_an_error() {
 
 #[test]
 fn a_wired_device_index_is_not_an_error() {
-    // The trap: 0xff in byte 1 means "directly wired" and is on *every*
-    // reply from the G502. 0xff in byte 2 means the request failed. Read the
-    // wrong byte and every success looks like a failure.
+    // 0xff in byte 1 means wired and is on every reply. 0xff in byte 2 means error.
     let reply = Message::from_bytes(&PING_REPLY).unwrap();
 
     assert_eq!(reply.device_index, 0xff);
@@ -405,9 +362,7 @@ fn a_request_we_built_is_never_an_error() {
 
 #[test]
 fn encoding_and_decoding_are_inverses() {
-    // Weak on its own — it would pass with the header order reversed in both
-    // directions. It earns its place only alongside the literal-vector tests
-    // above, where it catches a padding or length slip they would not.
+    // Weak alone; only useful next to the literal vectors above.
     let cases = [
         ping(),
         Message::short(DEVICE_INDEX_WIRED, 0x00, 0x0f, &[0xff, 0xff, 0xff]).unwrap(),

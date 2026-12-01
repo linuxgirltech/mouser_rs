@@ -1,12 +1,5 @@
-//! The driver registry.
-//!
-//! Only the lookup half is covered here. `DriverRegistry::probe`,
-//! `DeviceBackend`'s methods and all of `ManagedDevice` take a concrete
-//! `&mut HidrawDevice`, whose only constructor is `HidrawDevice::open` on a
-//! real node — so none of them can be exercised without hardware.
-//! `tests/hardware.rs` covers what can be. Making the transport a trait that
-//! `HidrawDevice` implements would close that gap; it is cheapest to do now,
-//! before any driver is written against the concrete type.
+//! The driver registry. Only lookup is covered: probe and the backends need a
+//! real `HidrawDevice`, so they're in `tests/hardware.rs`.
 
 use std::sync::Arc;
 
@@ -41,11 +34,10 @@ fn a_new_registry_knows_no_drivers() {
 }
 
 #[test]
-fn the_builtin_registry_is_still_empty() {
-    // Deliberate: a driver absent from `with_builtin` surfaces as
-    // `Error::UnknownDriver` when a matching device turns up. Update this
-    // number as each driver is finished and registered.
-    assert_eq!(DriverRegistry::with_builtin().ids().count(), 0);
+fn the_builtin_registry_holds_exactly_c18() {
+    // Update as drivers are registered. An unregistered one shows up as UnknownDriver.
+    let ids: Vec<&str> = DriverRegistry::with_builtin().ids().collect();
+    assert_eq!(ids, ["c18"]);
 }
 
 #[test]
@@ -58,8 +50,7 @@ fn a_registered_driver_is_retrievable_by_its_own_id() {
 
 #[test]
 fn registration_keys_on_the_drivers_own_id_not_a_caller_supplied_name() {
-    // `register` takes only the driver, so the key can never disagree with
-    // `Driver::id`.
+    // `register` takes only the driver, so the key always matches `Driver::id`.
     let registry = registry_with(&["asus"]);
     assert!(registry.get("asus").is_some());
     assert!(registry.get("hidpp20").is_none());
@@ -104,8 +95,7 @@ fn the_registry_is_cloneable_and_shares_its_drivers() {
 
 #[test]
 fn get_hands_out_an_owned_handle_that_outlives_the_borrow() {
-    // This is what lets `DriverRegistry::probe` call `driver.probe(...)` while
-    // holding a `&mut HidrawDevice`: the borrow of the map ends at `get`.
+    // The map borrow ends at `get`, so `probe` can take `&mut HidrawDevice`.
     let driver = {
         let registry = registry_with(&["hidpp20"]);
         registry.get("hidpp20").unwrap()

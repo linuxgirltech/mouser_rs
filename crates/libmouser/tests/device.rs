@@ -126,9 +126,7 @@ fn a_device_is_dirty_when_any_profile_is_and_clears_them_all() {
 
 #[test]
 fn setting_the_active_profile_does_not_by_itself_mark_the_device_dirty() {
-    // `Device::set_active_profile` moves a flag the backend may apply
-    // immediately; it is the backend's `set_active_profile` that decides
-    // whether this needs a commit.
+    // The backend's `set_active_profile` decides whether this needs a commit.
     let mut device = device_with_profiles(3);
     device.set_active_profile(1).unwrap();
     assert!(!device.is_dirty());
@@ -273,8 +271,7 @@ fn debounce_must_be_one_of_the_listed_values() {
 
 #[test]
 fn a_negative_debounce_is_rejected_even_though_it_is_the_unsupported_sentinel() {
-    // `-1` means "not settable" when read back, but it is not a value a client
-    // may write.
+    // `-1` means "not settable" when read, but clients can't write it.
     let mut profile = Profile::new(0);
     profile.debounces = vec![2, 4, 8];
 
@@ -342,8 +339,7 @@ fn a_dpi_outside_the_permitted_list_is_rejected_on_either_axis() {
 
 #[test]
 fn an_empty_permitted_list_accepts_any_dpi() {
-    // An empty `dpis` means the device would not say, not that nothing is
-    // allowed.
+    // Empty `dpis` means the device won't say, not that nothing is allowed.
     let mut res = Resolution::new(0, Dpi::Single(800), Vec::new());
     res.set_dpi(Dpi::Single(31_337)).unwrap();
     assert_eq!(res.dpi, Dpi::Single(31_337));
@@ -368,7 +364,7 @@ fn a_new_button_is_unbound() {
 
 #[test]
 fn a_button_accepts_only_the_action_types_it_advertises() {
-    // Types 0 (None) and 1 (Button) only — no keys, no macros.
+    // Types 0 (None) and 1 (Button) only: no keys, no macros.
     let mut button = Button::new(0, vec![0, 1]);
 
     button.set_action(ButtonAction::Button(2)).unwrap();
@@ -423,10 +419,8 @@ fn a_macro_longer_than_the_device_limit_is_rejected() {
 
 #[test]
 fn a_zero_macro_length_leaves_macro_length_unchecked() {
-    // `macro_length` of 0 documents "macros unsupported", but the length check
-    // is skipped at 0 — the gate is `action_types`, which here advertises 4.
-    // Flagged deliberately: if a driver sets `action_types` to include macros
-    // while leaving `macro_length` at 0, an unbounded macro is accepted.
+    // The length check is skipped when `macro_length` is 0. If a driver allows
+    // macros but leaves it at 0, any length is accepted. Flagged on purpose.
     let mut button = Button::new(0, vec![4]);
     assert_eq!(button.macro_length, 0);
 
@@ -547,8 +541,7 @@ fn dirty_every_child(profile: &mut Profile) {
 
 #[test]
 fn each_child_records_its_own_change() {
-    // Per-item flags are what let a backend write only what moved, which
-    // matters when every write is a USB round trip.
+    // Per-item flags let a backend write only what changed.
     let mut profile = profile_with_children();
     dirty_every_child(&mut profile);
 
@@ -559,8 +552,7 @@ fn each_child_records_its_own_change() {
 
 #[test]
 fn a_change_to_any_child_makes_the_device_dirty() {
-    // The flag is worthless if commit cannot see it: a daemon that guards on
-    // `Device::is_dirty()` would discard the change without an error.
+    // If commit can't see the flag, a daemon checking `is_dirty()` drops the change silently.
     for (what, touch) in [
         (
             "resolution",

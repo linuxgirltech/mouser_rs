@@ -1,9 +1,5 @@
-//! Integration tests: the shipped `.device` database, through the public API.
-//!
-//! This file compiles as its own crate and links `libmouser` the way any
-//! consumer would, so it can only reach `pub` items. It validates the real
-//! data in `devices/` rather than fixtures — if a shipped file is malformed,
-//! or two entries claim the same hardware, this is what catches it.
+//! The shipped `devices/` database through the public API. Catches malformed
+//! files and two entries claiming the same hardware.
 
 use std::collections::HashMap;
 use std::fs;
@@ -72,8 +68,7 @@ fn load_dir_finds_every_file_and_sorts_by_name() {
     assert_eq!(db.entries().len(), file_count);
 }
 
-/// Two entries claiming the same bus/vid/pid would make `find` depend on
-/// directory order, which is a database bug rather than a code one.
+/// Duplicates would make `find` depend on directory order.
 #[test]
 fn no_two_entries_claim_the_same_hardware() {
     let db = shipped_db();
@@ -93,15 +88,8 @@ fn no_two_entries_claim_the_same_hardware() {
 
 #[test]
 fn every_shipped_device_is_a_mouse_on_a_driver_we_name_somewhere() {
-    // Narrowed from "everything is hidpp20" when the Zelotes C-18 landed. The
-    // job is unchanged: catch a `Driver=` typo here, at build time, rather
-    // than as an `Error::UnknownDriver` when someone plugs the device in.
-    //
-    // A name in this list need not be implemented yet — neither `c18` nor
-    // `keychron` is. It only has to be a name we have decided on. `c18`
-    // matches the driver name in libratbag PR #1877, which this one will be
-    // ported from; `keychron` has no upstream to match, since no libratbag
-    // driver for these exists.
+    // Catches a `Driver=` typo at test time, not at plug-in. A name only has to
+    // be decided on. `c18` matches libratbag PR #1877; `keychron` has no upstream.
     const NAMED_DRIVERS: &[&str] = &["hidpp20", "c18", "keychron"];
 
     for entry in shipped_db().entries() {
@@ -130,17 +118,11 @@ fn known_hardware_resolves_to_the_right_entry() {
         (BusType::Usb, 0x046d, 0x4041, "Logitech MX Master"),
         (BusType::Usb, 0x046d, 0xc08a, "Logitech MX Vertical"),
         (BusType::Bluetooth, 0x046d, 0xb020, "Logitech MX Vertical"),
-        // Behind a Unifying receiver. `hid-logitech-dj` gives the child HID
-        // device this PID, so it is what `HIDIOCGRAWINFO` reports and what
-        // `DeviceMatch` has to match — the receiver's own USB ids never reach
-        // the database.
+        // Behind a Unifying receiver; `hid-logitech-dj` gives the child this PID.
         (BusType::Usb, 0x046d, 0x407b, "Logitech MX Vertical"),
-        // The first non-Logitech entry, and the first on a driver that does
-        // not exist yet.
+        // The first non-Logitech entry.
         (BusType::Usb, 0x12c9, 0x2003, "Zelotes C-18"),
-        // Wired only. The 2.4G-dongle and Bluetooth ids for this mouse have
-        // not been observed yet, so there is deliberately nothing to assert
-        // for them — see devices/keychron-m5-8k.device.
+        // Wired only. The dongle and Bluetooth IDs haven't been seen yet.
         (BusType::Usb, 0x3434, 0xd048, "Keychron M5 8K"),
     ];
 
@@ -161,8 +143,7 @@ fn unknown_hardware_does_not_match() {
     assert!(db.find(BusType::Usb, 0x1038, 0x1702).is_none());
 }
 
-/// A malformed file must be skipped rather than taking the whole load down —
-/// one bad file in a packaged database should not stop the daemon starting.
+/// A bad file is skipped, not fatal.
 #[test]
 fn load_dir_skips_junk_and_unparseable_files() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("db-skip");
@@ -178,7 +159,7 @@ fn load_dir_skips_junk_and_unparseable_files() {
     // Missing every required key.
     fs::write(dir.join("broken.device"), "[Device]\nName=Broken\n").unwrap();
 
-    // Right shape, wrong extension — should not be read at all.
+    // Right shape, wrong extension: not read at all.
     fs::write(
         dir.join("README.txt"),
         "[Device]\nName=Ignored\nDeviceMatch=usb:1234:5678\nDeviceType=mouse\nDriver=hidpp20\n",

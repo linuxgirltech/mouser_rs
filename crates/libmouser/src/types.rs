@@ -1,10 +1,5 @@
-//! Value types shared by the device model, the drivers and the D-Bus layer.
-//!
-//! The numeric discriminants here are **wire values**: they cross D-Bus and
-//! must match the published API exactly. They are filled in; the conversions
-//! are not.
-//!
-//! Reference: `docs/dbus-api.md`.
+//! Value types shared by the device model, drivers and D-Bus layer.
+//! Discriminants are D-Bus wire values; see `docs/dbus-api.md`.
 
 use std::fmt;
 use std::str::FromStr;
@@ -37,9 +32,7 @@ impl BusType {
         }
     }
 
-    /// Map a `struct hidraw_devinfo.bustype` value.
-    ///
-    /// `linux/input.h`: `BUS_USB = 0x03`, `BUS_BLUETOOTH = 0x05`.
+    /// From `hidraw_devinfo.bustype`: `BUS_USB` 0x03, `BUS_BLUETOOTH` 0x05.
     pub fn from_hid_bus(bustype: u32) -> Self {
         match bustype {
             0x03 => BusType::Usb,
@@ -49,18 +42,13 @@ impl BusType {
     }
 }
 
-/// Stable identifier for a device *model*, exported as `Device.Model`.
-///
-/// Renders as `usb:046d:c08b:0` / `bluetooth:046d:b034:0`, or the literal
-/// `unknown`. Vendor and product are 4-digit lowercase hex; vendor/product 0
-/// are legal (test devices use them).
+/// `Device.Model`, e.g. `usb:046d:c08b:0`, or `unknown`. IDs of 0 are legal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ModelId {
     pub bus: BusType,
     pub vendor: u16,
     pub product: u16,
-    /// Reserved for libmouser: bump when a vendor reuses IDs. Devices with
-    /// the same IDs but different versions are different devices.
+    /// Bump when a vendor reuses IDs; a different version is a different device.
     pub version: u32,
 }
 
@@ -86,9 +74,7 @@ impl ModelId {
 
 impl fmt::Display for ModelId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // `unknown` when the bus is unknown, else
-        // bus token, 4-digit lowercase hex vendor, 4-digit lowercase hex
-        // product, decimal version — colon-separated.
+        // `unknown`, or bus:vendor:product:version (hex, hex, decimal)
         if self.bus == BusType::Unknown {
             return f.write_str("unknown");
         }
@@ -118,16 +104,12 @@ impl FromStr for DeviceType {
     }
 }
 
-/// Bits of `Resolution.Capabilities`.
-///
-/// Exported as an `au` array of the set bits, not as a packed integer.
+/// Bits of `Resolution.Capabilities`, exported as an `au` of the set bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ResolutionCaps {
     /// X and Y dpi can be set independently.
     pub separate_xy: bool,
-    /// This resolution can be enabled and disabled. Note this is only the
-    /// general capability — a specific resolution may still refuse, e.g. when
-    /// it is the active one.
+    /// Resolutions can be disabled in general; a given one (say the active one) may still refuse.
     pub disable: bool,
 }
 
@@ -151,11 +133,7 @@ impl ResolutionCaps {
     }
 }
 
-/// A resolution in dpi, either shared across both axes or per-axis.
-///
-/// This is the Rust side of the `Resolution.Resolution` variant: `Single`
-/// exports as `u`, `Separate` as `(uu)`. A client must not switch a
-/// resolution between the two shapes.
+/// `Resolution.Resolution`: `Single` is `u`, `Separate` is `(uu)`. Clients can't switch shapes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dpi {
     Single(u32),
@@ -177,8 +155,7 @@ impl Dpi {
         }
     }
 
-    /// True when both values describe the same variant shape. The D-Bus layer
-    /// checks this before accepting a write.
+    /// Same variant. The D-Bus layer checks this before a write.
     pub fn same_shape(self, other: Dpi) -> bool {
         matches!(
             (self, other),
@@ -200,8 +177,7 @@ pub enum ActionType {
 }
 
 impl ActionType {
-    /// Anything unrecognised becomes `Unknown` — clients must ignore action
-    /// types they do not know, and so must we.
+    /// Unrecognised values become `Unknown`, as the API requires.
     pub fn from_wire(value: u32) -> Self {
         match value {
             0 => ActionType::None,
@@ -270,10 +246,7 @@ impl SpecialAction {
     }
 }
 
-/// One step of a macro: a press or release of an evdev keycode.
-///
-/// Exported inside `Button.Mapping` as `a(uu)`, each entry `(type, keycode)`
-/// where type 0 is release and 1 is press.
+/// A press or release. In `Button.Mapping` as `(type, keycode)`: 0 release, 1 press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MacroEvent {
     pub pressed: bool,
@@ -308,7 +281,7 @@ impl MacroEvent {
     }
 }
 
-/// The action bound to a button — the Rust side of `Button.Mapping` `(uv)`.
+/// The action bound to a button: `Button.Mapping` `(uv)`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ButtonAction {
     /// Nothing bound. Variant is `u` of value 0.
@@ -368,7 +341,7 @@ impl LedMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u32)]
 pub enum ColorDepth {
-    /// 0 bits per colour — no colour control.
+    /// 0 bits per colour: no colour control.
     Monochrome = 0,
     #[default]
     Rgb888 = 1,
@@ -376,8 +349,7 @@ pub enum ColorDepth {
 }
 
 impl ColorDepth {
-    /// Largest value a single channel may take at this depth. Writes with
-    /// bits set above this must be rejected.
+    /// Largest value one channel can take at this depth.
     pub fn max_channel(self) -> u32 {
         match self {
             ColorDepth::Monochrome => 0,
@@ -426,7 +398,7 @@ impl Color {
     }
 }
 
-/// Unit tests live outside `src/`, but compile as a child module of `types`.
+/// Unit tests live in `tests/unit/`.
 #[cfg(test)]
 #[path = "../tests/unit/types.rs"]
 mod tests;

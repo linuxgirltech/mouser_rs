@@ -1,11 +1,8 @@
-//! Tests that need real hardware. All `#[ignore]`d — run them with:
+//! Tests that need real hardware, all `#[ignore]`d. Needs the dev udev rule.
 //!
 //! ```text
 //! cargo test --test hardware -- --ignored --nocapture
 //! ```
-//!
-//! They need read-write access to the hidraw nodes, which
-//! `data/udev/70-mouser-dev.rules` grants for the G502.
 
 #![cfg(feature = "udev")]
 
@@ -27,20 +24,12 @@ use libmouser::{BusType, HidrawDevice};
 /// Vendor and product of the development device.
 const G502: (u16, u16) = (0x046d, 0xc08b);
 
-/// Read a node's HID report descriptor out of sysfs.
-///
-/// `HidrawNode::syspath` points at `/sys/.../hidraw/hidrawN`, whose `device`
-/// symlink is the HID device that owns the descriptor.
+/// From sysfs: `syspath/device` is the HID device that owns the descriptor.
 fn report_descriptor(syspath: &Path) -> Option<Vec<u8>> {
     std::fs::read(syspath.join("device/report_descriptor")).ok()
 }
 
-/// True when the descriptor declares a vendor-defined collection carrying
-/// HID++ report `0x10`.
-///
-/// `06 00 ff` is Usage Page (Vendor-Defined 0xFF00) and `85 10` is
-/// Report ID (0x10). A device's boot-mouse interface has neither, which is
-/// what separates the two nodes one physical mouse presents.
+/// `06 00 ff` (vendor page 0xFF00) and `85 10` (report 0x10). The boot-mouse node has neither.
 fn speaks_hidpp(descriptor: &[u8]) -> bool {
     let has = |needle: &[u8]| descriptor.windows(needle.len()).any(|w| w == needle);
     has(&[0x06, 0x00, 0xff]) && has(&[0x85, 0x10])
@@ -133,8 +122,7 @@ fn every_node_reports_a_plausible_identity() {
 #[test]
 #[ignore = "requires the G502"]
 fn one_physical_mouse_presents_several_hidraw_nodes() {
-    // The duplicate-device problem, asserted rather than assumed: the database
-    // matches on bus/vid/pid, which cannot tell these apart. Only probing can.
+    // The database can't tell these apart; only probing can.
     let nodes = nodes_for(G502.0, G502.1);
     assert!(
         nodes.len() > 1,
@@ -174,15 +162,12 @@ fn the_mouse_answers_a_hidpp_protocol_ping() {
     let path = hidpp_node(G502.0, G502.1).expect("no HID++ node found for the G502");
     println!("pinging {}", path.display());
 
-    // Root feature (index 0x00), function 1 = getProtocolVersion, software id
-    // 0x0a in the low nibble. The final byte is echoed back, which is what
-    // distinguishes a reply from an unsolicited notification.
+    // Root feature, getProtocolVersion, swid 0x0a. The last byte comes back
+    // echoed, which marks a reply as ours.
     const PING: u8 = 0x5a;
     let request = [0x10u8, 0xff, 0x00, 0x1a, 0x00, 0x00, PING];
 
-    // `read_input_report` is a blocking `read(2)` and `HidrawDevice` exposes no
-    // timeout, so the read happens on a thread we can abandon. This is exactly
-    // the hazard `Hidpp20::request` has to solve properly.
+    // The read blocks, so it runs on a thread we can abandon.
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let result = HidrawDevice::open(&path).and_then(|mut dev| {
@@ -200,9 +185,8 @@ fn the_mouse_answers_a_hidpp_protocol_ping() {
         Err(mpsc::RecvTimeoutError::Timeout) => {
             panic!("no reply within 2s — wrong node, or the device is asleep")
         }
-        // The sender is dropped when the worker panics, which arrives as
-        // `Disconnected` immediately. Reporting it as a timeout would send
-        // you looking for a hardware fault instead of reading the panic.
+        // A panicking worker drops the sender, which shows up as Disconnected.
+        // Don't report that as a timeout.
         Err(mpsc::RecvTimeoutError::Disconnected) => {
             panic!("the worker thread panicked; its message is above")
         }
@@ -210,10 +194,8 @@ fn the_mouse_answers_a_hidpp_protocol_ping() {
 
     println!("reply: {reply:02x?}");
 
-    // The reply's report ID need not match the request's: a G502 answers a
-    // short (0x10) ping with a long (0x11) report. `Hidpp20::request` must
-    // therefore read into a 20-byte buffer and take the length from the
-    // report ID that came back, never from the one it sent.
+    // A G502 answers a short (0x10) ping with a long (0x11) report, so size the
+    // read from the reply's report ID, never the request's.
     assert!(
         matches!(reply[0], 0x10 | 0x11),
         "unexpected report id: {reply:02x?}"
@@ -247,8 +229,7 @@ fn the_mouse_answers_a_hidpp_protocol_ping() {
 #[test]
 #[ignore = "requires real hardware"]
 fn the_report_descriptor_filter_rejects_a_plain_mouse_interface() {
-    // Guards the helper the two tests above rely on: at least one node on this
-    // system must *fail* the HID++ check, or the filter is matching everything.
+    // At least one node must fail the HID++ check, or the filter matches everything.
     let nodes = enumerate().unwrap();
     let descriptors: Vec<_> = nodes
         .iter()
@@ -280,9 +261,8 @@ fn the_monitor_sees_the_mouse_come_and_go() {
             seen.push((kind, node.devnode));
         }
 
-        // Stop once both kinds have arrived, never on a count: one unplug of
-        // a device presenting several nodes already yields several Removed
-        // events, so `seen.len() >= 2` is satisfied before the replug.
+        // Stop when both kinds have arrived, not on a count: one unplug gives
+        // several Removed events.
         if saw(&seen, HotplugEvent::Removed) && saw(&seen, HotplugEvent::Added) {
             break;
         }
@@ -300,9 +280,7 @@ fn the_monitor_sees_the_mouse_come_and_go() {
         "expected an Added event, got {seen:?}"
     );
 
-    // The node numbering is not stable across a replug: the kernel assigns
-    // hidraw indices in probe order, so the device can come back on different
-    // ones. Deliberately not asserted.
+    // Node numbers can change across a replug, so they aren't asserted.
     eprintln!("{} events total", seen.len());
     assert!(
         seen.iter().any(|(k, _)| *k == HotplugEvent::Added),
@@ -311,14 +289,9 @@ fn the_monitor_sees_the_mouse_come_and_go() {
 }
 // =========================================================== Hidpp20 ======
 //
-// Everything below talks to the device. The vectors these assert against were
-// captured from a wired G502 HERO; see the comments for the raw bytes.
+// Vectors captured from a wired G502 HERO.
 
-/// Open the G502's HID++ node, ready for a conversation.
-///
-/// Finds the node by report descriptor rather than by name: the kernel
-/// assigns hidraw indices in probe order, so this mouse has been `hidraw1`
-/// and `hidraw4` across reboots of the same machine.
+/// Found by descriptor, not name: this mouse has been `hidraw1` and `hidraw4`.
 fn g502_hidpp_device() -> HidrawDevice {
     let path = hidpp_node(G502.0, G502.1).expect("no HID++ node found for the G502");
     HidrawDevice::open(&path).expect("data/udev/70-mouser-dev.rules should grant access")
@@ -330,8 +303,7 @@ fn request_round_trips_the_protocol_version() {
     let mut dev = g502_hidpp_device();
     let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
 
-    // Root feature, getProtocolVersion, with a ping byte to prove the reply
-    // is ours and not a notification that happened to arrive.
+    // The ping byte proves the reply is ours, not a stray notification.
     const PING: u8 = 0x5a;
     let request = Message::short(DEVICE_INDEX_WIRED, 0x00, 1, &[0x00, 0x00, PING]).unwrap();
 
@@ -351,9 +323,7 @@ fn request_round_trips_the_protocol_version() {
 #[test]
 #[ignore = "requires the G502"]
 fn request_accepts_a_long_reply_to_a_short_request() {
-    // Observed on every exchange with this device: a 7-byte request is
-    // answered with a 20-byte report. `request` must take the length from the
-    // reply's own report id, never from the one it sent.
+    // A 7-byte request always gets a 20-byte reply here.
     let mut dev = g502_hidpp_device();
     let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
 
@@ -373,17 +343,11 @@ fn request_accepts_a_long_reply_to_a_short_request() {
 #[test]
 #[ignore = "requires the G502"]
 fn request_surfaces_a_device_error_rather_than_timing_out() {
-    // Function 0x0f does not exist on the root feature. The device answers
+    // Function 0x0f doesn't exist on the root feature. The device answers
     //     11 ff ff 00 fa 07 ...
-    // where byte 2 is the 2.0 error marker, byte 3 the failed feature index,
-    // byte 4 the failed function|swid, and byte 5 error code 7
-    // (invalid function id).
-    //
-    // The point of this test is that an error reply does NOT look like a
-    // normal reply — the software id sits in params[0], not in `function`. A
-    // matcher that only handles normal replies discards this as a
-    // notification and then reports a timeout for a device that answered at
-    // once. A 5s guard distinguishes the two failures.
+    // byte 2 error marker, 3 failed feature index, 4 failed function|swid,
+    // 5 error code 7 (invalid function id). The swid sits in params[0], not in
+    // `function`, so a matcher that misses this waits for a timeout instead.
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut dev = g502_hidpp_device();
@@ -393,8 +357,7 @@ fn request_surfaces_a_device_error_rather_than_timing_out() {
     });
 
     match rx.recv_timeout(Duration::from_secs(5)) {
-        // `request` is expected to map an error reply to `Err`. If you chose
-        // instead to return `Ok` with `is_error()` set, flip these two arms.
+        // Flip these two arms if `request` returns `Ok` with `is_error()` instead of `Err`.
         Ok(Ok(reply)) => panic!("expected an error, got {reply:02x?}"),
         Ok(Err(message)) => println!("rejected as: {message}"),
         Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -412,8 +375,7 @@ fn feature_index_resolves_the_features_this_mouse_implements() {
     let mut dev = g502_hidpp_device();
     let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
 
-    // Indices are per-device and can move with a firmware update, so only
-    // non-zero is asserted. For reference, this G502 answered:
+    // Indices move with firmware, so only non-zero is asserted. This G502 gave:
     //   FeatureSet 1, FwVersion 3, AdjustableDpi 10, ReportRate 11,
     //   ColorLedEffects 2, OnboardProfiles 12.
     for (feature, name) in [
@@ -440,10 +402,8 @@ fn feature_index_is_none_for_a_feature_the_device_lacks() {
     let mut dev = g502_hidpp_device();
     let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
 
-    // Both answer `11 ff 00 0a 00 00 00` — index 0, meaning not implemented.
-    // 0x1b04 is real (SpecialKeysMSEButtons) and this mouse does not have it;
-    // 0xdead is not a feature at all. Neither is an error: the device
-    // answered correctly, it just does not implement them.
+    // Both answer `11 ff 00 0a 00 00 00`: index 0, not implemented. 0x1b04 is
+    // real but missing here; 0xdead isn't a feature. Neither is an error.
     for feature in [0x1b04u16, 0x0020, 0xdead] {
         assert_eq!(
             hidpp.feature_index(feature).unwrap(),
@@ -456,15 +416,9 @@ fn feature_index_is_none_for_a_feature_the_device_lacks() {
 #[test]
 #[ignore = "requires the G502"]
 fn the_root_feature_resolves_to_index_zero() {
-    // A wart worth pinning. `getFeature(0x0000)` answers index 0 version 1,
-    // while an unimplemented feature answers index 0 version 0 — so by index
-    // alone the root feature is indistinguishable from absent.
-    //
-    // The root feature is *defined* to live at index 0; it is the fixed point
-    // the rest of the protocol bootstraps from. So `feature_index` should
-    // short-circuit it rather than ask the device. This asserts that
-    // short-circuit; if you document the precondition instead of coding it,
-    // expect `Ok(None)` here and say so.
+    // getFeature(0x0000) answers index 0 version 1; a missing feature answers
+    // index 0 version 0. So `feature_index` short-circuits the root feature
+    // instead of asking.
     let mut dev = g502_hidpp_device();
     let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
 
@@ -474,17 +428,9 @@ fn the_root_feature_resolves_to_index_zero() {
 #[test]
 #[ignore = "requires the G502"]
 fn request_fails_rather_than_hanging_on_a_node_that_never_answers() {
-    // The G502's other node is the boot-mouse interface. Its report
-    // descriptor declares no report ids at all, so it cannot carry a 0x10
-    // report — but `write(2)` to it succeeds anyway and no reply ever comes.
-    //
-    // This is the test that forces the timeout. Without one, `request` sits
-    // in a blocking `read(2)` forever and this would hang the suite rather
-    // than fail it; the thread and the 5s guard turn that into a message.
-    //
-    // It is also how the hidpp20 driver rejects the wrong node at probe time,
-    // since bus/vid/pid are identical on both and the database cannot tell
-    // them apart.
+    // The other node is the boot mouse: no report IDs, so no 0x10. write(2)
+    // still succeeds and nothing ever answers. This forces the timeout, and it's
+    // how probe rejects the wrong node.
     let hidpp = hidpp_node(G502.0, G502.1).expect("no HID++ node found");
     let plain = nodes_for(G502.0, G502.1)
         .into_iter()
@@ -518,14 +464,10 @@ fn request_fails_rather_than_hanging_on_a_node_that_never_answers() {
 
 // ====================================================== Zelotes C-18 ======
 
-/// Vendor and product of the Zelotes C-18 vertical mouse — a SOAI rebadge.
+/// The Zelotes C-18, a SOAI rebadge.
 const C18: (u16, u16) = (0x12c9, 0x2003);
 
-/// A node's USB vendor and product, read from sysfs.
-///
-/// Unlike `nodes_for`, this never opens the device node, so it works on a
-/// device the udev rule does not cover yet. `syspath/device` is the HID
-/// device; two levels above it is the USB device carrying the ids.
+/// From sysfs, without opening the node, so it works before the udev rule.
 fn usb_ids(syspath: &Path) -> Option<(u16, u16)> {
     let read = |name: &str| {
         std::fs::read_to_string(syspath.join("device/../..").join(name))
@@ -535,11 +477,7 @@ fn usb_ids(syspath: &Path) -> Option<(u16, u16)> {
     Some((read("idVendor")?, read("idProduct")?))
 }
 
-/// True when the descriptor declares the C-18's configuration collection.
-///
-/// `06 00 ff` Usage Page (Vendor-Defined 0xFF00), `95 40` Report Count (64),
-/// `91 02` Output, `b1 02` Feature. The boot-mouse and keyboard interfaces
-/// have none of these.
+/// `06 00 ff` (vendor 0xFF00), `95 40` (count 64), `91 02` Output, `b1 02` Feature.
 fn speaks_c18_config(descriptor: &[u8]) -> bool {
     let has = |needle: &[u8]| descriptor.windows(needle.len()).any(|w| w == needle);
     has(&[0x06, 0x00, 0xff]) && has(&[0x95, 0x40]) && has(&[0x91, 0x02]) && has(&[0xb1, 0x02])
@@ -558,9 +496,7 @@ fn c18_descriptors() -> Vec<(PathBuf, Vec<u8>)> {
 #[test]
 #[ignore = "requires the Zelotes C-18"]
 fn the_c18_presents_three_nodes() {
-    // devices/zelotes-c18.device documents three interfaces. All three carry
-    // the same bus/vid/pid, so `DeviceMatch=` cannot separate them and
-    // probing has to.
+    // Three interfaces, same bus/vid/pid, so probing has to pick.
     let nodes = c18_descriptors();
 
     assert!(
@@ -598,10 +534,8 @@ fn exactly_one_c18_node_is_the_configuration_interface() {
 #[test]
 #[ignore = "requires the Zelotes C-18"]
 fn the_c18_does_not_speak_hidpp() {
-    // The justification for a separate driver. The C-18's vendor collection
-    // carries 64-byte reports with no report id; HID++ needs report 0x10 or
-    // 0x11 declared. Were this to pass, the device would belong on hidpp20
-    // and the `c18` driver would not need writing.
+    // Why it needs its own driver: 64-byte reports with no report ID, where
+    // HID++ needs 0x10 or 0x11.
     for (devnode, descriptor) in c18_descriptors() {
         assert!(
             !speaks_hidpp(&descriptor),
@@ -614,9 +548,7 @@ fn the_c18_does_not_speak_hidpp() {
 #[test]
 #[ignore = "requires the Zelotes C-18 and the udev rule"]
 fn the_c18_configuration_interface_can_be_opened() {
-    // Separated from the descriptor tests above, which read sysfs and need no
-    // permission. This one needs data/udev/70-mouser-dev.rules installed, so
-    // its failure means "install the rule", not "the device file is wrong".
+    // Needs the udev rule, so a failure here means "install the rule".
     let (devnode, _) = c18_descriptors()
         .into_iter()
         .find(|(_, descriptor)| speaks_c18_config(descriptor))
@@ -638,10 +570,7 @@ fn the_c18_configuration_interface_can_be_opened() {
     assert_eq!(info.bus, BusType::Usb);
 }
 
-/// Open the C-18's configuration interface, ready for a transaction.
-///
-/// Found by report descriptor, never by node name: this mouse has been
-/// `hidraw14` and `hidraw12` on the same machine.
+/// Found by descriptor, not name: this mouse has been `hidraw14` and `hidraw12`.
 fn c18_config_device() -> HidrawDevice {
     let (devnode, _) = c18_descriptors()
         .into_iter()
@@ -660,16 +589,9 @@ fn c18_config_device() -> HidrawDevice {
 #[test]
 #[ignore = "requires the Zelotes C-18, and CHANGES its active DPI stage"]
 fn the_mouse_accepts_a_dpi_stage_transaction() {
-    // The first thing this project writes to hardware. Three 8-byte Feature
-    // reports and nothing else — no payloads, no tables.
-    //
-    // There is no readback on this device, so passing only proves the writes
-    // were accepted: that the Feature-report path reaches the right
-    // interface, that the checksums are right, and that the 1-based profile
-    // numbering is right. Whether the mouse *obeyed* is something you have to
-    // feel — watch the cursor speed as it runs with --nocapture.
-    //
-    // It leaves the mouse on stage 3. Your DPI button cycles it back.
+    // Three 8-byte Feature reports, nothing else. No readback, so passing only
+    // proves the writes were accepted (path, checksums, 1-based profiles).
+    // Watch the cursor speed with --nocapture. Leaves the mouse on stage 3.
     let mut dev = c18_config_device();
     let mut c18 = C18::new(&mut dev);
 
@@ -688,13 +610,9 @@ fn the_mouse_accepts_a_dpi_stage_transaction() {
 #[test]
 #[ignore = "requires the Zelotes C-18"]
 fn a_command_to_the_wrong_interface_is_rejected() {
-    // The negative control, and the only automated evidence that the writes
-    // above genuinely reach hardware rather than being swallowed somewhere.
-    //
-    // Interfaces 0 and 1 declare no vendor 0xFF00 collection and no 8-byte
-    // Feature report, so the device stalls the control transfer — upstream
-    // saw EPIPE here. If this passed on every interface, the config writes
-    // would be going nowhere and the test above would pass regardless.
+    // Negative control: interfaces 0 and 1 have no 0xFF00 collection, so the
+    // device stalls (upstream saw EPIPE). If every interface passed, the writes
+    // above would be going nowhere.
     let wrong: Vec<PathBuf> = c18_descriptors()
         .into_iter()
         .filter(|(_, descriptor)| !speaks_c18_config(descriptor))
@@ -729,15 +647,8 @@ fn a_command_to_the_wrong_interface_is_rejected() {
 #[test]
 #[ignore = "requires real hardware"]
 fn the_report_descriptor_ioctl_agrees_with_sysfs() {
-    // Two independent paths to the same bytes: `HIDIOCGRDESCSIZE` +
-    // `HIDIOCGRDESC` through the device node, versus
-    // `device/report_descriptor` in sysfs. If they agree, both the ioctl pair
-    // and the length slicing are right — neither could be checked against the
-    // other inside the library.
-    //
-    // This is the test that would catch slicing by the whole 4096-byte array,
-    // or by `HidrawReportDescriptor::size` after the call, or forgetting to
-    // set `size` before it.
+    // ioctl vs sysfs, two paths to the same bytes. Catches slicing by the whole
+    // 4096-byte array, or by `size` after the call, or not setting `size` first.
     let mut checked = 0;
 
     for node in enumerate().expect("enumerate") {
@@ -790,8 +701,7 @@ fn descriptors_are_never_empty_and_fit_the_kernel_limit() {
 
         let descriptor = dev.report_descriptor().expect("report_descriptor");
 
-        // A HID device without a report descriptor cannot exist: the kernel
-        // needs one to have bound hid-generic in the first place.
+        // The kernel needs a descriptor to bind hid-generic at all.
         assert!(
             !descriptor.is_empty(),
             "{} returned an empty descriptor",
@@ -809,12 +719,8 @@ fn descriptors_are_never_empty_and_fit_the_kernel_limit() {
 #[test]
 #[ignore = "requires the Zelotes C-18"]
 fn the_c18_config_interface_is_identifiable_through_the_ioctl() {
-    // Closes the loop for `C18::speaks_c18`, which has to work from the
-    // ioctl rather than from sysfs — a `HidrawDevice` keeps no syspath.
-    //
-    // Until now every descriptor check in this file read sysfs, so the
-    // predicates were never exercised against the bytes the driver will
-    // actually see.
+    // `speaks_c18` works from the ioctl (no syspath), so check it against the
+    // bytes the driver actually sees.
     let dev = c18_config_device();
     let descriptor = dev.report_descriptor().expect("report_descriptor");
 
@@ -829,9 +735,7 @@ fn the_c18_config_interface_is_identifiable_through_the_ioctl() {
         "the C-18 must not look like a HID++ device"
     );
 
-    // The real predicate, cross-checked against the naive one above. The
-    // helper is a byte-subsequence search; `speaks_c18` walks item boundaries.
-    // Two independent implementations on the bytes the driver will see.
+    // The real walker against the naive byte search.
     assert!(
         C18::speaks_c18(&dev).expect("speaks_c18"),
         "C18::speaks_c18 disagrees with the byte search on the live descriptor"
@@ -856,10 +760,8 @@ fn the_g502_hidpp_node_is_identifiable_through_the_ioctl() {
         "a HID++ device must not look like a C-18"
     );
 
-    // The strongest negative control there is: this node *also* declares
-    // usage page 0xFF00, so only the report-ID set separates it from the
-    // C-18's configuration interface. If `is_unnumbered` were ever weakened
-    // into a "no report 1" check, this is where it would show up.
+    // This node also has 0xFF00, so only the report IDs separate it from the
+    // C-18's config node. Catches `is_unnumbered` weakening into "no report 1".
     assert!(
         !C18::speaks_c18(&dev).expect("speaks_c18"),
         "C18::speaks_c18 claimed the G502's HID++ node"
@@ -876,31 +778,13 @@ fn the_g502_hidpp_node_is_identifiable_through_the_ioctl() {
 
 // ============================================== Logitech MX Vertical ======
 
-/// The MX Vertical as `hid-logitech-dj` presents it behind a Unifying
-/// receiver.
-///
-/// These are the *child* HID device's ids, which is what `HIDIOCGRAWINFO`
-/// reports and what `devices/logitech-mx-vertical.device` matches. The
-/// receiver's own ids are `046d:c52b` and no device file claims them, so the
-/// receiver node resolves to `Error::UnknownDevice` and is skipped — which is
-/// the correct outcome, not a gap.
+/// The child device's IDs behind a Unifying receiver. The receiver itself
+/// (`046d:c52b`) has no device file, so it's skipped as `UnknownDevice`.
 const MX_VERTICAL: (u16, u16) = (0x046d, 0x407b);
 
-/// Which `device_index` do replies from a receiver-paired device carry?
-///
-/// A wired device answers with `0xff` ([`DEVICE_INDEX_WIRED`]); a device
-/// behind a receiver lives at one of six slots. `hid-logitech-dj` sits in
-/// between and may rewrite the index in either direction, so this is a
-/// measurement rather than an assertion of something already known.
-///
-/// It matters because [`Hidpp20::is_reply_to`] rejects a reply whose
-/// `device_index` differs from the request's. If the kernel reports the real
-/// slot while we send `0xff`, every reply looks unmatched and `request` spins
-/// through its skip budget and times out — a failure that looks like silent
-/// hardware rather than an addressing mistake.
-///
-/// Deliberately not using `Hidpp20::request`: this has to work before that
-/// function exists, and it is the thing that tells us what it must accept.
+/// Which `device_index` comes back through `hid-logitech-dj`? Wired is `0xff`.
+/// `is_reply_to` rejects a mismatched index, so a wrong guess looks like a
+/// timeout. Doesn't use `request`: this decides what `request` must accept.
 #[test]
 #[ignore = "requires an MX Vertical on a Unifying receiver"]
 fn the_mx_vertical_reveals_which_device_index_its_replies_carry() {
@@ -908,8 +792,7 @@ fn the_mx_vertical_reveals_which_device_index_its_replies_carry() {
         .expect("no HID++ node for 046d:407b — is the mouse paired and awake?");
     println!("pinging {}", path.display());
 
-    // getProtocolVersion on the root feature, as in the G502 ping. The final
-    // byte is echoed back, which is what marks a reply as ours.
+    // getProtocolVersion; the echoed last byte marks the reply as ours.
     const PING: u8 = 0x5a;
     let request = [0x10u8, DEVICE_INDEX_WIRED, 0x00, 0x1a, 0x00, 0x00, PING];
 
@@ -948,24 +831,20 @@ fn the_mx_vertical_reveals_which_device_index_its_replies_carry() {
         "unexpected report id: {reply:02x?}"
     );
 
-    // The G502 answers a short ping with a long report. No reason to expect a
-    // receiver-paired device to behave differently, but it is asserted here
-    // because `request` sizes its read from the reply's own report id.
+    // `request` sizes its read from the reply's report ID, so check it here too.
     let expected_len = if reply[0] == 0x10 { 7 } else { 20 };
     assert_eq!(reply.len(), expected_len, "report {:#04x}", reply[0]);
 
     assert_ne!(reply[2], 0x8f, "HID++ 1.0 error: {reply:02x?}");
     assert_ne!(reply[2], 0xff, "HID++ 2.0 error: {reply:02x?}");
 
-    // The echoed ping byte is the only proof this is a reply to *our* request
-    // and not an unsolicited notification that happened to arrive first.
+    // The echoed ping byte is the only proof this answers *our* request.
     assert_eq!(
         reply[6], PING,
         "the ping byte was not echoed, so this is not our reply: {reply:02x?}"
     );
 
-    // The measurement. Both answers are legitimate; which one we get decides
-    // whether `Hidpp20Driver::probe` needs receiver enumeration.
+    // Either answer is fine; it decides whether probe needs receiver enumeration.
     assert!(
         reply[1] == DEVICE_INDEX_WIRED || (0x01..=0x06).contains(&reply[1]),
         "device index {:#04x} is neither wired nor a receiver slot: {reply:02x?}",

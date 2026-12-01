@@ -1,55 +1,4 @@
-//! SOAI C18 — the vertical mouse libratbag never shipped a driver for.
-//!
-//! Sold as the Zelotes C-18, and as a Steren in Latin America. `12c9:2003`.
-//!
-//! ## Provenance
-//!
-//! The protocol was reverse engineered by Padre Adamo from USBPcap captures
-//! of the vendor software, and implemented for libratbag in a pull request
-//! that is still unmerged. Everything below is ported from there, not
-//! rediscovered:
-//!
-//! * <https://github.com/libratbag/libratbag/pull/1877> — `driver-c18.c`,
-//!   MIT licensed, © 2026 Padre Adamo. This is the source to port from.
-//! * <https://github.com/PadreAdamo/c18_reverseengineer> — `PROTOCOL.md`.
-//!   Documentation only: that repository carries no licence, so read it and
-//!   port from the MIT pull request above.
-//! * <https://github.com/libratbag/libratbag/issues/1526> — the support
-//!   request, closed in 2023 for want of a volunteer.
-//!
-//! ## Wire format
-//!
-//! Two channels, on interface 2 (usage page `0xFF00`, no report IDs):
-//!
-//! * **8-byte control commands** — `[opcode, b1, b2, 0, 0, 0, 0, checksum]`,
-//!   sent as a **Feature report**. The checksum makes all eight bytes sum to
-//!   `0xFF`.
-//! * **64-byte payloads** — LED, DPI and button tables, sent as an **Output
-//!   report**.
-//!
-//! Those two paths need *opposite* handling of the leading byte, which is the
-//! single most expensive thing to get wrong here. See [`C18::send_command`]
-//! and [`C18::write_payload`].
-//!
-//! ## Transactions
-//!
-//! Every change is wrapped:
-//!
-//! ```text
-//! 0x01 begin  →  the command or payload  →  0x02 select/commit
-//! ```
-//!
-//! The trailing `0x02` is not a handshake — it selects the active profile and
-//! doubles as the apply signal. Profile numbers on the wire are **1-based**,
-//! so a `Profile` at index 0 is `0x01`.
-//!
-//! ## No readback
-//!
-//! Nothing can be queried. There is no "get" for DPI, buttons, LEDs or
-//! anything else, so [`Driver::probe`] cannot discover the current state and
-//! must assume the factory defaults. That makes libmouser the authority on
-//! this device's configuration, which is exactly the case
-//! [`DeviceBackend::reload`]'s no-op default is written for.
+//! Ported from libratbag PR #1877 (driver-c18.c), MIT, © 2026 Padre Adamo.
 
 use std::time::Duration;
 
@@ -61,68 +10,67 @@ use crate::descriptor::ReportDescriptor;
 use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult};
 use crate::error::{Result, Error};
 use crate::hid::HidrawDevice;
+use crate::hid_usage;
 
 // ------------------------------------------------------------ capabilities ---
 
 pub const NUM_PROFILES: usize = 2;
 pub const NUM_BUTTONS: usize = 11;
-/// DPI stages, called resolutions in the D-Bus API.
+
 pub const NUM_RESOLUTIONS: usize = 5;
 pub const NUM_LEDS: usize = 1;
 
-/// Longest macro the device will store, in key events.
+
 pub const MAX_MACRO_KEYS: usize = 96;
-/// Macro slots are numbered from here.
+
 pub const MACRO_ID_BASE: u8 = 0x10;
 
-/// Report rates in Hz, ascending, as `Profile::report_rates` wants them.
 pub const REPORT_RATES: [u32; 4] = [125, 250, 500, 1000];
 
 // -------------------------------------------------------------------- wire ---
 
-/// An 8-byte control command, checksum included.
 pub const COMMAND_LEN: usize = 8;
-/// A 64-byte table payload.
+
 pub const PAYLOAD_LEN: usize = 64;
 
-/// Begin a transaction. Always `01 88 00 00 00 00 00 76`.
+/// Always sent as 01 88 00 00 00 00 00 76.
 pub const OP_BEGIN: u8 = 0x01;
-/// Select the active profile, and commit whatever preceded it.
+
+/// Selects the profile and applies everything since begin. Not a handshake.
 pub const OP_SELECT_COMMIT: u8 = 0x02;
-/// `03 <profile> <interval_ms>`.
+
 pub const OP_SET_POLLING: u8 = 0x03;
-/// `04 <profile> <stage 1..=5>`.
+
 pub const OP_SET_DPI_STAGE: u8 = 0x04;
-/// Prepare a DPI or LED table write. Shared by both.
+
+/// Used for both the DPI and the LED table.
 pub const OP_PREPARE_TABLE: u8 = 0x0c;
-/// Prepare a button table write.
+
 pub const OP_PREPARE_BUTTON_TABLE: u8 = 0x0d;
-/// Prepare a macro content upload. `b1` is the macro ID, not a profile.
+
+/// b1 is the macro ID here, not a profile.
 pub const OP_PREPARE_EXT_DATA: u8 = 0x0f;
 
-/// `b1` of [`OP_BEGIN`] — fixed, meaning unknown.
+
+/// Always 0x88. Meaning unknown.
 pub const BEGIN_ARG: u8 = 0x88;
-/// `b2` of every `OP_PREPARE_*` command.
+
 pub const PREPARE_ARG: u8 = 0x80;
 
-/// Between consecutive packets. The device drops commands sent faster.
+
+/// The device drops commands sent faster than this.
 pub const PACKET_DELAY: Duration = Duration::from_millis(20);
-/// After a macro payload, which takes longer to land than a table write.
+
+/// Macro payloads take longer to land than tables.
 pub const MACRO_SETTLE: Duration = Duration::from_millis(200);
 
 // --------------------------------------------------------------------- dpi ---
 
 pub const DPI_MIN: u32 = 200;
 pub const DPI_MAX: u32 = 10_000;
-/// The vendor software's slider granularity.
 pub const DPI_STEP: u32 = 100;
 
-/// Sensor calibration: dpi against the byte written to the DPI table.
-///
-/// Not a formula — the ratio drifts from 50 dpi per unit at the bottom to
-/// about 32 at 6400 — so values between these points are linearly
-/// interpolated and anything outside is clamped. Captured from the vendor
-/// software; the only source of truth.
+/// Captured from the vendor software. Not linear, so interpolate between points.
 pub const DPI_CALIBRATION: [(u32, u8); 16] = [
     (200, 0x04),
     (300, 0x06),
@@ -142,12 +90,7 @@ pub const DPI_CALIBRATION: [(u32, u8); 16] = [
     (10000, 0xf3),
 ];
 
-/// Factory-default DPI table per profile, from a "Restore Defaults" capture.
-///
-/// Ported from `c18_dpi_default` in libratbag PR #1877 (`driver-c18.c`,
-/// MIT, © 2026 Padre Adamo). Only the stage bytes ([`DPI_STAGE_OFFSETS`])
-/// are understood; bytes 7–9 and 40–63 are undecoded per-profile constants.
-/// Copy them, never reconstruct them.
+/// Bytes 7-9 and 40-63 are undecoded. Copy them, don't rebuild them.
 pub const DPI_DEFAULT: [[u8; PAYLOAD_LEN]; NUM_PROFILES] = [
     [
         0x0f, 0x00, 0x1e, 0x0a, 0x19, 0x19, 0x05, 0x04, 0x06, 0x10, 0x64, 0x64, 0x01, 0xc0, 0xf0, 0x03,
@@ -163,10 +106,7 @@ pub const DPI_DEFAULT: [[u8; PAYLOAD_LEN]; NUM_PROFILES] = [
     ],
 ];
 
-/// Factory-default button table, shared by both profiles.
-///
-/// Ported from `c18_button_default_table`, same source. Button 11 sits
-/// between slots 6 and 7; bytes 28–31 and 48–63 are a fixed trailer.
+/// Bytes 28-31 and 48-63 are a fixed trailer.
 pub const BUTTON_DEFAULT: [u8; PAYLOAD_LEN] = [
     0x01, 0x00, 0xf0, 0x00, 0x01, 0x00, 0xf1, 0x00, 0x01, 0x00, 0xf2, 0x00, 0x01, 0x00, 0xf4, 0x00,
     0x01, 0x00, 0xf3, 0x00, 0x07, 0x00, 0x03, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -174,42 +114,29 @@ pub const BUTTON_DEFAULT: [u8; PAYLOAD_LEN] = [
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x01, 0x00, 0x04, 0x00, 0x02, 0x00,
 ];
 
-/// Where each DPI stage's x and y bytes sit in the 64-byte DPI table.
-///
-/// X and Y are written separately but the sensor cannot actually run them
-/// apart — per-axis DPI is unsupported, tested on real hardware — so both
-/// offsets always take the same value. [`crate::types::ResolutionCaps`] must
-/// therefore leave `separate_xy` unset.
+/// X and Y always get the same value. The sensor can't do per-axis DPI (tested on hardware).
 pub const DPI_STAGE_OFFSETS: [(usize, usize); NUM_RESOLUTIONS] =
     [(20, 28), (21, 29), (22, 30), (23, 31), (24, 32)];
 
-/// The fixed 8-colour palette every multi-colour effect capture used.
-///
-/// Ported from `c18_effect_tail_default` in libratbag PR #1877
-/// (`driver-c18.c`, MIT, © 2026 Padre Adamo).
+
 pub const LED_EFFECT_TAIL: [u8; 24] = [
     0x31, 0x00, 0x00, 0x00, 0x31, 0x00, 0x00, 0x00, 0x31, 0x31, 0x31, 0x00,
     0x31, 0x00, 0x31, 0x00, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31,
 ];
 
-/// LED mode, tier/speed and flag bytes in the config packet. Upstream finds
-/// these by searching for the `19 19 05` marker before them, but that marker
-/// is always at byte 4 of every config packet we send, so a constant suffices.
+/// Upstream searches for the 19 19 05 marker, but it's always at byte 4.
 const LED_MODE_AT: usize = 7;
-/// Start of the 8 RGB triplets.
+
 const LED_TAIL_AT: usize = 40;
 
-/// Byte offset of each button's 4-byte slot, by 0-based button index.
-/// Button 11 (index 10) sits out of order, between 6 and 7.
+
+/// Button 11 sits between 6 and 7.
 const BUTTON_SLOT_OFFSETS: [usize; NUM_BUTTONS] = [0, 4, 8, 12, 16, 20, 32, 36, 40, 44, 24];
 
-/// Interface 2's usage page. Vendor-defined pages are 0xFF00..=0xFFFF; this
-/// device uses the first. Its keyboard interface uses 0xFF01, so compare
-/// exactly rather than testing the range.
+
+/// Compare exactly: the keyboard interface's vendor page is 0xff01.
 const CONFIG_USAGE_PAGE: u16 = 0xff00;
 
-/// Special actions with a native encoding. Ported from `c18_special_actions`
-/// (`driver-c18.c`, MIT, © 2026 Padre Adamo).
 const SPECIAL_ACTIONS: [(RawAction, SpecialAction); 7] = [
     (RawAction { kind: 0x0007, value: 0x0001 }, SpecialAction::ResolutionUp),
     (RawAction { kind: 0x0007, value: 0x0002 }, SpecialAction::ResolutionDown),
@@ -223,18 +150,12 @@ const SPECIAL_ACTIONS: [(RawAction, SpecialAction); 7] = [
 
 // ----------------------------------------------------------------- helpers ---
 
-/// The checksum byte closing an 8-byte command.
-///
-/// `0xFF - sum(bytes)`, so that all eight bytes of the finished command sum
-/// to `0xFF` — which is the cheaper way to check one by eye in a hex dump.
+
 fn checksum(bytes: &[u8; COMMAND_LEN - 1]) -> u8 {
     let sum = bytes.iter().copied().fold(0u8, u8::wrapping_add);
     0xFF - sum
 }
-/// The byte the DPI table wants for `dpi`.
-///
-/// Interpolate between the two bracketing [`DPI_CALIBRATION`] entries,
-/// clamping to [`DPI_MIN`]/[`DPI_MAX`] outside the table.
+
 fn dpi_to_byte(dpi: u32) -> u8 {
     let dpi = dpi.clamp(DPI_MIN, DPI_MAX);
     for pair in DPI_CALIBRATION.windows(2) {
@@ -248,11 +169,6 @@ fn dpi_to_byte(dpi: u32) -> u8 {
     DPI_CALIBRATION[DPI_CALIBRATION.len() - 1].1
 }
 
-/// The dpi a table byte stands for.
-///
-/// Only an estimate: the device has no readback, so this exists to turn the
-/// defaults we wrote into something presentable. Nearest calibration point is
-/// enough — do not round-trip it against [`dpi_to_byte`] and expect equality.
 fn dpi_from_byte(byte: u8) -> u32 {
     DPI_CALIBRATION
         .iter()
@@ -261,13 +177,7 @@ fn dpi_from_byte(byte: u8) -> u32 {
         .expect("DPI_CALIBRATION is never empty")
 }
 
-/// The polling interval in milliseconds for a report rate in Hz.
-///
-/// `1000 / hz`, giving 1, 2, 4 or 8. [`Error::invalid`] for a rate outside
-/// [`REPORT_RATES`] — the device ignores a bad interval silently, so it has
-/// to be caught here.
-///
-/// [`Error::invalid`]: crate::Error::invalid
+/// The device silently ignores a bad interval, so reject it here.
 fn polling_interval(hz: u32) -> Result<u8> {
     let report_rates = self::REPORT_RATES;
     if !report_rates.contains(&hz) {
@@ -276,12 +186,7 @@ fn polling_interval(hz: u32) -> Result<u8> {
     Ok((1000 / hz) as u8)
 }
 
-/// A profile index as the wire numbers it: 1-based.
-///
-/// [`Error::NoSuchIndex`] beyond [`NUM_PROFILES`]; the device has no bounds
-/// checking and writing to profile 3 corrupts something unidentified.
-///
-/// [`Error::NoSuchIndex`]: crate::Error::NoSuchIndex
+/// 1-based on the wire. The device doesn't bounds-check; profile 3 corrupts something.
 fn wire_profile(index: u32) -> Result<u8> {
     let profiles = self::NUM_PROFILES as u32;
     if index >= profiles {
@@ -299,7 +204,6 @@ fn brightness_tier(brightness: u32) -> (u8, u8) {
     }
 }
 
-/// Effects speed from a duration. 0 means "unset"
 fn effect_speed(ms: u32, fast: u8, mid: u8, slow: u8) -> u8 {
     match ms {
         1..400 => fast,
@@ -308,15 +212,12 @@ fn effect_speed(ms: u32, fast: u8, mid: u8, slow: u8) -> u8 {
     }
 }
 
-/// Fill all eight color triplets with one color
 fn fill_tail(config: &mut [u8; PAYLOAD_LEN], rgb: [u8; 3]) {
     for triplet in config[LED_TAIL_AT..].chunks_exact_mut(3) {
         triplet.copy_from_slice(&rgb);
     }
 }
 
-/// Write `led` into the LED bytes of `config`, leaving everything else
-/// DPI stages included, untouched
 fn patched_led(config: &mut [u8; PAYLOAD_LEN], led: &Led) {
     let (tier, on) = brightness_tier(led.brightness);
     // Each channel is on or off; the device has one level per tier
@@ -343,7 +244,7 @@ fn patched_led(config: &mut [u8; PAYLOAD_LEN], led: &Led) {
 }
 
 //--------------------------------------------------------------- raw action --
-/// One button slot as stored: `[type LE][value LE]`.
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RawAction {
     kind: u16,
@@ -364,10 +265,19 @@ fn write_slot(table: &mut [u8; PAYLOAD_LEN], button: usize, raw: RawAction) {
     table[o + 2..o + 4].copy_from_slice(&raw.value.to_le_bytes());
 }
 
-
 fn decode_action(raw: RawAction) -> ButtonAction {
     match (raw.kind, raw.value) {
         (0x0000, 0x0000) => ButtonAction::None,
+        (0x0000, v) => u8::try_from(v)
+            .ok()
+            .and_then(hid_usage::keycode_from_keyboard)
+            .map(ButtonAction::Key)
+            .unwrap_or(ButtonAction::Unknown),
+        (0x0003, v) => u16::try_from(v)
+            .ok()
+            .and_then(hid_usage::keycode_from_consumer)
+            .map(ButtonAction::Key)
+            .unwrap_or(ButtonAction::Unknown),
         (0x0001, v @ 0x00f0..=0x00f4) => ButtonAction::Button(u32::from(v - 0x00ef)),
         _ => SPECIAL_ACTIONS
             .iter()
@@ -389,16 +299,20 @@ fn encode_action(action: &ButtonAction) -> Result<RawAction> {
             .find(|(_, s)| s == special)
             .map(|&(raw, _)| raw)
             .ok_or(Error::Unsupported("that special action on the C18")),
-        ButtonAction::Key(_) | ButtonAction::Macro(_) => {
-            Err(Error::Unsupported("C18 key and macro bindings (not ported yet)"))
-        }
+        ButtonAction::Key(k) => hid_usage::keyboard_from_keycode(*k)
+                                    .map(|usage| RawAction { kind: 0x0000, value: u16::from(usage) })
+                                    .or_else(|| {
+                                         hid_usage::consumer_from_keycode(*k)
+                                            .map(|usage| RawAction { kind: 0x0003, value: u16::from(usage) })
+                                    })
+                                    .ok_or(Error::Unsupported("that key on the C18")),
+        ButtonAction::Macro(_) => Err(Error::Unsupported("C18 macro bindings (not ported yet)")),
         ButtonAction::Unknown => Err(Error::invalid("Mapping", "cannot write an unknown action")),
     }
 }
 
 // ----------------------------------------------------------------- command ---
 
-/// One 8-byte control command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Command {
     pub opcode: u8,
@@ -411,12 +325,10 @@ impl Command {
         Self { opcode, b1, b2 }
     }
 
-    /// Begin a transaction.
     pub const fn begin() -> Self {
         Self::new(OP_BEGIN, BEGIN_ARG, 0x00)
     }
 
-    /// Serialise, filling bytes 3..=6 with zero and appending [`checksum`].
     pub fn to_bytes(&self) -> [u8; COMMAND_LEN] {
         let head = [self.opcode, self.b1, self.b2, 0, 0, 0, 0];
         let mut bytes = [0u8; COMMAND_LEN];
@@ -428,7 +340,6 @@ impl Command {
 
 // ------------------------------------------------------------ conversation ---
 
-/// A configuration conversation with one C18.
 pub struct C18<'a> {
     pub hidraw: &'a mut HidrawDevice,
 }
@@ -438,27 +349,13 @@ impl<'a> C18<'a> {
         Self { hidraw }
     }
 
-    /// Does this node speak the C18 configuration protocol?
-    ///
-    /// All three of the device's nodes share its bus/vid/pid, so the database
-    /// cannot tell them apart and this is the only discriminator. Upstream
-    /// tests `usage_page(0) == 0xff00 && !has_report(1)`; writing to the wrong
-    /// interface earns an `EPIPE`/stall.
+    /// All three nodes share vid/pid. Writing to the wrong one gets EPIPE.
     pub fn speaks_c18(hidraw: &HidrawDevice) -> Result<bool> {
         let descriptor = ReportDescriptor::parse(&hidraw.report_descriptor()?)?;
         Ok(descriptor.has_usage_page(CONFIG_USAGE_PAGE) && descriptor.is_unnumbered())
     }
 
-    /// Send an 8-byte control command as a Feature report, then wait
-    /// [`PACKET_DELAY`].
-    ///
-    /// The Feature report is genuinely unnumbered, so **byte 0 is the opcode
-    /// and must reach the device unchanged**. Prepending a `0x00`
-    /// report-number byte — the usual hidraw convention — gets an immediate
-    /// `EPIPE`/stall instead. [`HidrawDevice::set_feature_report`] is already
-    /// right for this: it copies the slice verbatim and never rewrites byte 0.
-    ///
-    /// Contrast [`C18::write_payload`], which needs the opposite.
+    /// Feature report, unnumbered: byte 0 is the opcode. A leading 0x00 gets EPIPE.
     pub fn send_command(&mut self, command: Command) -> Result<()> {
         let bytes = command.to_bytes();
         let written = self.hidraw.set_feature_report(&bytes)?;
@@ -469,16 +366,7 @@ impl<'a> C18<'a> {
         Ok(())
     }
 
-    /// Write a 64-byte payload as an Output report, then wait
-    /// [`PACKET_DELAY`].
-    ///
-    /// Send **65** bytes: a dummy `0x00`, then the payload. The kernel's
-    /// hidraw `write()` path strips byte 0 as a report-number placeholder
-    /// *only when it is literally `0x00`*, and passes anything else straight
-    /// through. So a payload that genuinely begins with `0x00` — a macro
-    /// header, a zero ack — silently loses its first byte unless the dummy is
-    /// there to be eaten instead. Payloads starting with a non-zero byte work
-    /// either way, which is what made this so slow to find upstream.
+    /// hidraw strips byte 0 only if it's 0x00, so without the dummy a payload starting with 0x00 loses a byte.
     pub fn write_payload(&mut self, payload: &[u8; PAYLOAD_LEN]) -> Result<()> {
         // 65 bytes: a dummy 0x00 for the kernel to strip, then the real payload
         let mut report = [0u8; PAYLOAD_LEN + 1];
@@ -491,23 +379,15 @@ impl<'a> C18<'a> {
         Ok(())
     }
 
-    /// `OP_BEGIN`, opening a transaction.
     pub fn begin(&mut self) -> Result<()> {
         self.send_command(Command::begin())
     }
 
-    /// `OP_SELECT_COMMIT`, which both selects `index` and applies everything
-    /// since [`C18::begin`].
     pub fn select_and_commit(&mut self, index: u32) -> Result<()> {
         let profile = wire_profile(index)?;
         self.send_command(Command::new(OP_SELECT_COMMIT, profile, 0x00))
     }
 
-    /// Prepare, prime and write a 64-byte table.
-    ///
-    /// Three packets: the `prepare` command, a 64-byte primer (`ff ff 00..`),
-    /// then the real payload. Shared by the DPI and LED tables, which is why
-    /// they both use [`OP_PREPARE_TABLE`].
     pub fn write_table(
         &mut self,
         prepare: u8,
@@ -528,9 +408,6 @@ impl<'a> C18<'a> {
 
 // ------------------------------------------------------------------ driver ---
 
-/// Not registered in [`DriverRegistry::with_builtin`] until `probe` works.
-///
-/// [`DriverRegistry::with_builtin`]: crate::driver::DriverRegistry::with_builtin
 pub struct C18Driver;
 
 impl Driver for C18Driver {
@@ -538,17 +415,8 @@ impl Driver for C18Driver {
         "c18"
     }
 
-    /// Build the device from the known defaults.
-    ///
-    /// Unlike a HID++ probe there is nothing to interrogate — see the module
-    /// docs on readback. So this reports [`C18::speaks_c18`] failures as
-    /// `Error::ProbeFailed`, then synthesises two profiles of
-    /// [`NUM_RESOLUTIONS`] resolutions, [`NUM_BUTTONS`] buttons and
-    /// [`NUM_LEDS`] LED from the factory tables, and hands the backend the
-    /// table bytes to mutate.
-    ///
-    /// Upstream retries the first exchange ten times at 300 ms. Worth keeping:
-    /// the device is not ready the instant its node appears.
+    /// No readback, so the device is built from the factory tables.
+    /// Upstream retries 10 times at 300 ms: the node isn't ready the moment it appears.
     fn probe(&self, ctx: ProbeContext<'_>) -> Result<ProbeResult> {
         if !C18::speaks_c18(ctx.hidraw)? {
             return Err(Error::ProbeFailed { driver: self.id().to_owned(), message: "not the configuration interface".to_owned() });
@@ -602,12 +470,7 @@ impl Driver for C18Driver {
     }
 }
 
-/// Per-device state: the table bytes as last written.
-///
-/// These are the authority, because the device will not read them back. The
-/// backend edits them from the [`Device`] and rewrites whole tables.
-///
-/// [`Device`]: crate::device::Device
+/// The device can't be read back, so these bytes are the only record of its state.
 pub struct C18Backend {
     pub config_table: [[u8; PAYLOAD_LEN]; NUM_PROFILES],
     pub button_table: [[u8; PAYLOAD_LEN]; NUM_PROFILES],
@@ -625,11 +488,7 @@ impl C18Backend {
 }
 
 impl DeviceBackend for C18Backend {
-    /// Rewrite whichever tables changed, each in its own transaction.
-    ///
-    /// Only dirty profiles, and within them only dirty tables — a full
-    /// rewrite is several seconds of 20 ms waits. This is what the per-item
-    /// `is_dirty` flags on `Resolution`, `Button` and `Led` are for.
+    /// Only dirty tables: a full rewrite takes seconds of 20 ms waits.
     fn commit(
         &mut self,
         device: &mut crate::device::Device,
@@ -687,10 +546,6 @@ impl DeviceBackend for C18Backend {
         Ok(())
     }
 
-    /// Switch profile immediately rather than at commit.
-    ///
-    /// `OP_SELECT_COMMIT` does exactly this on its own, so there is no reason
-    /// to make the caller wait for a commit.
     fn set_active_profile(
         &mut self,
         device: &mut crate::device::Device,
@@ -703,15 +558,9 @@ impl DeviceBackend for C18Backend {
         c18.begin()?;
         c18.select_and_commit(index)?;
         device.set_active_profile(index)
-
     }
-
-    // `reload` keeps the trait's no-op default: there is nothing to re-read.
 }
 
-/// Unit tests live in `tests/unit/`, compiled in as a child module so they
-/// can reach the private helpers. Two levels up: this file is in
-/// `src/driver/`.
 #[cfg(test)]
 #[path = "../../tests/unit/c18.rs"]
 mod tests;

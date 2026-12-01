@@ -1,14 +1,8 @@
 # DEVELOPMENT ONLY - do not ship this file.
 #
-# Your /dev/hidraw* nodes are root-only (crw-------), so poking at the G502
-# from a test binary means sudo every time. This hands your login session
-# write access to one specific device instead.
-#
-# Understand what you are trading: write access to a hidraw node is the
-# ability to send arbitrary HID reports to that device, and on a device that
-# also presents a keyboard collection that can mean synthesising keystrokes.
-# Scope it to the one device you are working on, never to char-hidraw as a
-# whole, and remove it when you are done.
+# Gives the login session write access to specific devices, so tests don't
+# need sudo. Write access to hidraw can mean sending keystrokes if the device
+# has a keyboard collection, so keep it scoped and remove it when done.
 #
 #   sudo install -m 644 data/udev/70-mouser-dev.rules /etc/udev/rules.d/
 #   sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=hidraw
@@ -16,39 +10,14 @@
 # Logitech G502 HERO (046d:c08b).
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046d", ATTRS{idProduct}=="c08b", TAG+="uaccess"
 
-# Zelotes C-18 (12c9:2003), a SOAI-badged vertical mouse. Three hidraw nodes;
-# interface 2 is the configuration one. This grant covers all three, because
-# ATTRS matching walks up to the USB device and cannot select an interface —
-# and narrowing it would not help anyway, since interface 1 is the one that
-# declares a keyboard collection.
+# Zelotes C-18 (12c9:2003). Covers all three nodes; ATTRS can't pick an interface.
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="12c9", ATTRS{idProduct}=="2003", TAG+="uaccess"
 
-# Logitech Unifying Receiver (046d:c52b), for the MX Vertical paired to it.
-#
-# Note the product id: this is the *receiver's*, not the mouse's. `ATTRS`
-# matching walks up the sysfs parent chain to the USB device, and with a
-# dongle that is the receiver — the mouse has no USB presence of its own. The
-# `usb:046d:407b` in `devices/logitech-mx-vertical.device` is the id
-# `hid-logitech-dj` gives the child HID device, which is what HIDIOCGRAWINFO
-# reports and therefore what `DeviceMatch` sees. udev never sees it, so a rule
-# written against 407b matches nothing and fails silently as "no writable node".
-#
-# This grant is broader than the two above, and knowingly so: a receiver can
-# have up to six devices paired to it, so write access to its node is write
-# access to every one of them. If you ever pair a keyboard to this receiver,
-# revisit this line.
+# Logitech Unifying Receiver (046d:c52b), for the paired MX Vertical.
+# Match the receiver's ID: 407b only exists inside hid-logitech-dj, so udev
+# never sees it. This grants every device paired to the receiver.
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046d", ATTRS{idProduct}=="c52b", TAG+="uaccess"
 
-# Keychron M5 8K (3434:d048), a vertical mouse. Five hidraw nodes; the one on
-# usage page 0xFFC1 is the configuration channel.
-#
-# On a machine with a Keychron keyboard this grant is often already in place
-# — QMK/VIA rules commonly tag the whole 3434 vendor — but relying on another
-# project's rule file would make the tests pass or fail depending on what
-# else is installed. This states it explicitly.
-#
-# As with the C-18, the grant covers all five nodes: ATTRS matching walks up
-# to the USB device and cannot select an interface. One of those nodes
-# declares a keyboard collection, so this does hand the session the ability
-# to synthesise keystrokes. Development only.
+# Keychron M5 8K (3434:d048). Covers all five nodes, including a keyboard one.
+# QMK/VIA rules often grant this already; stated here so tests don't depend on it.
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3434", ATTRS{idProduct}=="d048", TAG+="uaccess"
