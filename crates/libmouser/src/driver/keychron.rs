@@ -26,6 +26,8 @@
 //! Only the 8K dialect is implemented. The 4K and Nordic ones use a different
 //! transport (report 0, 64-byte buffers, a checksum).
 
+use std::time::{Duration, Instant};
+
 use crate::descriptor::ReportDescriptor;
 use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult};
 use crate::error::{Error, Result};
@@ -65,24 +67,24 @@ impl Channel {
     /// The report ID a command on this channel is written to.
     pub const fn out_report(self) -> u8 {
         match self {
-            Channel::Long => return REPORT_LONG_OUT,
-            Channel::Short => return REPORT_SHORT_OUT,
+            Channel::Long => REPORT_LONG_OUT,
+            Channel::Short => REPORT_SHORT_OUT,
         }
     }
 
     /// Query replies only. ACKs always arrive on [`REPORT_SHORT_IN`].
     pub const fn in_report(self) -> u8 {
         match self {
-            Channel::Long => return REPORT_LONG_IN,
-            Channel::Short => return REPORT_SHORT_IN,
+            Channel::Long => REPORT_LONG_IN,
+            Channel::Short => REPORT_SHORT_IN,
         }
     }
 
     /// Payload length, excluding the report ID byte.
     pub const fn payload_len(self) -> usize {
         match self {
-            Channel::Long => return LONG_LEN,
-            Channel::Short => return SHORT_LEN,
+            Channel::Long => LONG_LEN,
+            Channel::Short => SHORT_LEN,
         }
     }
 }
@@ -198,6 +200,15 @@ pub const DPI_MIN: u32 = 50;
 pub const DPI_MAX: u32 = 26_000;
 pub const DPI_STEP: u32 = 50;
 
+/// Wired replies take a few ms, but a setter may write flash first. Only paid
+/// when no reply is coming, so err long.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Runaway guard; the deadline is the real bound. The config node carries only
+/// B4/B6, and hidraw queues at most 64 reports per open fd, so a backlog of
+/// stale replies can't outgrow this.
+const MAX_SKIPPED_REPORTS: usize = 64;
+
 // ------------------------------------------------------------------ dialect ---
 
 /// Only `EightK` has been seen. `FourK` and `EightKNordic` use report 0, 64-byte
@@ -303,6 +314,7 @@ impl BaseInfo {
         if bytes.len() < INFO_SENSOR + 1 {
             return Err(Error::invalid("base info", format!("{} bytes, need {}", bytes.len(), INFO_SENSOR + 1)));
         }
+
         let active_profile = bytes[INFO_ACTIVE_PROFILE];
         let polling_wired = bytes[INFO_POLLING_WIRED] >> 4;
         let polling_wireless = bytes[INFO_POLLING_WIRELESS] >> 4;
@@ -311,7 +323,16 @@ impl BaseInfo {
         let lift_off = sensor & LIFT_OFF_MASK;
         let sensor_flags = sensor >> SENSOR_FLAGS_SHIFT; 
         let dpi: [u16; NUM_RESOLUTIONS] = core::array::from_fn(|i| le_u16(bytes, INFO_DPI_TABLE + 2 * i));
-        Ok(Self { active_profile, polling_wired, polling_wireless, active_dpi, dpi, lift_off, sensor_flags })
+        
+        Ok(Self { 
+            active_profile, 
+            polling_wired, 
+            polling_wireless, 
+            active_dpi, 
+            dpi, 
+            lift_off, 
+            sensor_flags 
+        })
     }
 }
 
@@ -330,13 +351,21 @@ impl Descriptor {
         if bytes.len() < DESC_FW_MAJOR + 1 {
             return Err(Error::invalid("descriptor", format!("{} bytes, need {}", bytes.len(), DESC_FW_MAJOR + 1)));
         }
+
         let protocol = le_u16(bytes, DESC_PROTOCOL);
         let vendor = le_u16(bytes, DESC_VENDOR);
         let product = le_u16(bytes, DESC_PRODUCT);
         let firmware_major = bytes[DESC_FW_MAJOR];
         let firmware_minor = bytes[DESC_FW_MINOR_PATCH] >> 4;
         let firmware_patch = bytes[DESC_FW_MINOR_PATCH] & 0x0f;
-        Ok(Self { protocol, vendor, product, firmware: (firmware_major, firmware_minor, firmware_patch) })
+        
+        Ok(Self { 
+            protocol, 
+            vendor, 
+            product, 
+            firmware: 
+                (firmware_major, firmware_minor, firmware_patch) 
+        })
     }
 }
 
@@ -362,21 +391,74 @@ impl<'a> Keychron<'a> {
     /// five nodes accept writes and never answer.
     /// Needs [`HidrawDevice::read_input_report_timeout`].
     pub fn request(&mut self, request: &Request) -> Result<Vec<u8>> {
-        todo!()
+        self.dialect.check_supported()?;
+        let mut frame = vec![request.channel.out_report()];
+        frame.extend_from_slice(&request.to_bytes());
+        let written = self.hidraw.write_output_report(&frame)?;
+        if written != frame.len() {
+            return Err(Error::Commit(format!("opcode {:#04x}: wrote {written} of {} bytes", request.opcode, frame.len())))
+        }
+        let deadline = Instant::now() + REQUEST_TIMEOUT;
+        let mut buf = [0u8; LONG_LEN + 1];
+        for _ in 0..MAX_SKIPPED_REPORTS {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let n = self.hidraw.read_input_report_timeout(&mut buf, remaining)?;
+            let report = &buf[..n];
+            let Some((&id, payload)) = report.split_first() else { continue };
+            if id != request.channel.in_report() {
+                continue;
+            }
+            if !is_reply_to(payload, request) {
+                continue;
+            };
+            return Ok(payload.to_vec());
+        }
+        Err(Error::Other(format!("no valid reply after skipping {MAX_SKIPPED_REPORTS} reports for opcode {:#04x}", request.opcode)))
     }
 
     /// ACKs arrive on [`REPORT_SHORT_IN`] whatever the channel. A non-zero status
     /// becomes `Error::Commit` with the opcode and status.
     pub fn send(&mut self, request: &Request) -> Result<()> {
-        todo!()
+        self.dialect.check_supported()?;
+        let mut frame = vec![request.channel.out_report()];
+        frame.extend_from_slice(&request.to_bytes());
+        let written = self.hidraw.write_output_report(&frame)?;
+        if written != frame.len() {
+            return Err(Error::Commit(format!("opcode {:#04x}: wrote {written} of {} bytes", request.opcode, frame.len())));
+        }
+        let deadline = Instant::now() + REQUEST_TIMEOUT;
+        let mut buf = [0u8; LONG_LEN + 1];
+        for _ in 0..MAX_SKIPPED_REPORTS {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let n = self.hidraw.read_input_report_timeout(&mut buf, remaining)?;
+            let report = &buf[..n];
+            let Some((&id, payload)) = report.split_first() else { continue };
+            if id != REPORT_SHORT_IN {
+                continue;
+            }
+            let [ACK_MARKER, status, opcode, ..] = payload else { continue };
+            if *opcode != request.opcode {
+                continue;
+            } else if *status == ACK_OK {
+                return Ok(());
+            } else {
+                return Err(Error::Commit(format!("opcode {:#04x} rejected, status {:#04x}", opcode, status)));
+            }
+        }
+        Err(Error::Commit(format!("no valid reply after skipping {MAX_SKIPPED_REPORTS} reports for opcode {:#04x}", request.opcode)))
     }
 
     pub fn descriptor(&mut self) -> Result<Descriptor> {
-        todo!()
+        let request = Request::new(Channel::Short, OP_GET_DESCRIPTOR, &[])?;
+        let payload = self.request(&request)?;
+        Descriptor::parse(&payload)
     }
 
+    // Using a reference to a vector for request. Capture shows `00`   
     pub fn base_info(&mut self) -> Result<BaseInfo> {
-        todo!()
+        let request = Request::new(Channel::Long, OP_GET_BASE_INFO, &[])?;
+        let payload = self.request(&request)?;
+        BaseInfo::parse(&payload)
     }
 
     /// No per-level setter, so every level goes out. Re-read first: the mouse's own

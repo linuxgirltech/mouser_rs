@@ -4,7 +4,15 @@
 //! firmware 1.0.4, wired) by tapping the configurator's WebHID traffic. Where
 //! a field was found by diffing two captures, both are here.
 
+use std::fs::File;
+use std::io::ErrorKind;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixDatagram;
+use std::time::Duration;
+
 use super::*;
+use crate::hid::HidInfo;
+use crate::types::BusType;
 
 /// Base info on profile 1, 2000 Hz, stage 3 of 5 at 2400, lift-off 2.0 mm.
 /// Only the decoded prefix; the rest of the report was zero.
@@ -431,5 +439,488 @@ fn the_patch_is_the_low_nibble_only() {
         desc.firmware,
         (1, 1, 4),
         "an unmasked patch reads the minor's nibble too and gives 20"
+    );
+}
+// ---------------------------------------------------------- request / send ---
+//
+// A datagram socketpair stands in for the hidraw node. One datagram is one
+// report, like a hidraw read, and it goes both ways, so the test can play the
+// mouse: queue its replies up front, then read back what the driver wrote.
+
+/// The driver's end wrapped as a hidraw node, and the mouse's end.
+fn fake_mouse() -> (HidrawDevice, UnixDatagram) {
+    let (ours, mouse) = UnixDatagram::pair().expect("socketpair");
+    mouse
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .expect("read timeout");
+    let node = HidrawDevice::from_parts(
+        File::from(OwnedFd::from(ours)),
+        "/dev/hidraw-fake-keychron",
+        HidInfo {
+            bus: BusType::Usb,
+            vendor: 0x3434,
+            product: 0xd048,
+            name: "not a real device".to_string(),
+            phys: "test".to_string(),
+        },
+    );
+    (node, mouse)
+}
+
+/// What a hidraw read returns: report ID, then the payload zero-padded.
+fn frame(report_id: u8, payload: &[u8], payload_len: usize) -> Vec<u8> {
+    let mut report = vec![report_id];
+    report.extend_from_slice(payload);
+    report.resize(payload_len + 1, 0);
+    report
+}
+
+/// Queue a report for the driver to read.
+fn reply(mouse: &UnixDatagram, report: &[u8]) {
+    mouse.send(report).expect("queue reply");
+}
+
+/// The next report the driver wrote.
+fn sent(mouse: &UnixDatagram) -> Vec<u8> {
+    let mut buf = [0u8; 128];
+    let n = mouse.recv(&mut buf).expect("the driver wrote nothing");
+    buf[..n].to_vec()
+}
+
+fn assert_nothing_sent(mouse: &UnixDatagram) {
+    mouse.set_nonblocking(true).expect("nonblocking");
+    let mut buf = [0u8; 128];
+    match mouse.recv(&mut buf) {
+        Err(err) if err.kind() == ErrorKind::WouldBlock => {}
+        other => panic!("expected nothing on the wire, got {other:?}"),
+    }
+}
+
+/// `TX B5: 02 00 ..`: report ID, opcode, zeros, 21 bytes in all.
+#[test]
+fn a_short_request_goes_out_on_b5() {
+    let (mut node, mouse) = fake_mouse();
+    reply(&mouse, &frame(0xb6, &DESCRIPTOR_REPLY, SHORT_LEN));
+
+    let request = Request::new(Channel::Short, OP_GET_DESCRIPTOR, &[]).unwrap();
+    Keychron::new(&mut node, Dialect::EightK)
+        .request(&request)
+        .expect("the reply was queued");
+
+    let mut expected = vec![0u8; 21];
+    expected[0] = 0xb5;
+    expected[1] = 0x02;
+    assert_eq!(sent(&mouse), expected);
+}
+
+/// `TX B3: 06 00 ..`, 64 bytes in all.
+#[test]
+fn a_long_request_goes_out_on_b3() {
+    let (mut node, mouse) = fake_mouse();
+    reply(&mouse, &frame(0xb4, &BASE_INFO_2000HZ, LONG_LEN));
+
+    let request = Request::new(Channel::Long, OP_GET_BASE_INFO, &[0x00]).unwrap();
+    Keychron::new(&mut node, Dialect::EightK)
+        .request(&request)
+        .expect("the reply was queued");
+
+    let mut expected = vec![0u8; 64];
+    expected[0] = 0xb3;
+    expected[1] = 0x06;
+    assert_eq!(sent(&mouse), expected);
+}
+
+/// The parsers expect the opcode at byte 0, so the report ID has to go.
+#[test]
+fn a_reply_comes_back_without_its_report_id() {
+    let (mut node, mouse) = fake_mouse();
+    reply(&mouse, &frame(0xb6, &DESCRIPTOR_REPLY, SHORT_LEN));
+
+    let request = Request::new(Channel::Short, OP_GET_DESCRIPTOR, &[]).unwrap();
+    let payload = Keychron::new(&mut node, Dialect::EightK)
+        .request(&request)
+        .expect("the reply was queued");
+
+    assert!(
+        payload.starts_with(&DESCRIPTOR_REPLY),
+        "expected 02 04 00 34 .., got {payload:02x?}"
+    );
+    assert_eq!(
+        Descriptor::parse(&payload).expect("parse").firmware,
+        (1, 0, 4)
+    );
+}
+
+/// Replies lag by an exchange: the previous command's ACK can show up first.
+#[test]
+fn a_stale_reply_on_the_same_report_is_skipped() {
+    let (mut node, mouse) = fake_mouse();
+    reply(&mouse, &frame(0xb6, &ACK_SET_DPI, SHORT_LEN));
+    reply(&mouse, &frame(0xb6, &DESCRIPTOR_REPLY, SHORT_LEN));
+
+    let request = Request::new(Channel::Short, OP_GET_DESCRIPTOR, &[]).unwrap();
+    let payload = Keychron::new(&mut node, Dialect::EightK)
+        .request(&request)
+        .expect("the descriptor came second");
+
+    assert_eq!(payload[..2], [0x02, 0x04]);
+}
+
+/// Synthetic decoy: `06` on B6 has the right opcode on the wrong report.
+/// Without a report ID check it matches, and the DPI table reads as `ff`s.
+#[test]
+fn a_matching_opcode_on_the_wrong_report_is_skipped() {
+    let (mut node, mouse) = fake_mouse();
+    reply(&mouse, &frame(0xb6, &[0x06, 0xff, 0xff, 0xff, 0xff], SHORT_LEN));
+    reply(&mouse, &frame(0xb4, &BASE_INFO_2000HZ, LONG_LEN));
+
+    let request = Request::new(Channel::Long, OP_GET_BASE_INFO, &[0x00]).unwrap();
+    let payload = Keychron::new(&mut node, Dialect::EightK)
+        .request(&request)
+        .expect("base info came second, on B4");
+
+    assert!(
+        payload.starts_with(&BASE_INFO_2000HZ),
+        "took the B6 decoy: {payload:02x?}"
+    );
+}
+
+/// Synthetic: button 9's reply is made up; only button 8's was captured.
+#[test]
+fn another_buttons_reply_is_skipped() {
+    let (mut node, mouse) = fake_mouse();
+    reply(&mouse, &frame(0xb4, &[0x62, 0x09, 0x00, 0x01, 0x01], LONG_LEN));
+    reply(&mouse, &frame(0xb4, &BUTTON_8_REPLY, LONG_LEN));
+
+    let request = Request::new(Channel::Long, OP_GET_BUTTON, &[0x08]).unwrap();
+    let payload = Keychron::new(&mut node, Dialect::EightK)
+        .request(&request)
+        .expect("button 8 came second");
+
+    assert!(payload.starts_with(&BUTTON_8_REPLY), "got {payload:02x?}");
+}
+
+/// Four of the five nodes take writes and never answer. That's a timeout,
+/// not a hang and not a generic error. Slow: waits out the real deadline.
+#[test]
+fn silence_is_a_timeout() {
+    let (mut node, _mouse) = fake_mouse();
+
+    let request = Request::new(Channel::Short, OP_GET_DESCRIPTOR, &[]).unwrap();
+    let err = Keychron::new(&mut node, Dialect::EightK)
+        .request(&request)
+        .expect_err("nothing was queued");
+
+    assert!(matches!(err, Error::Timeout { .. }), "got {err:?}");
+}
+
+#[test]
+fn an_unsupported_dialect_requests_nothing() {
+    let (mut node, mouse) = fake_mouse();
+
+    let request = Request::new(Channel::Short, OP_GET_DESCRIPTOR, &[]).unwrap();
+    let err = Keychron::new(&mut node, Dialect::FourK)
+        .request(&request)
+        .expect_err("4K isn't supported");
+
+    assert!(matches!(err, Error::Unsupported(_)), "got {err:?}");
+    assert_nothing_sent(&mouse);
+}
+
+/// `TX B5: 0e 01 05`, `RX B6: e4 00 0e`.
+#[test]
+fn an_ack_completes_a_send() {
+    let (mut node, mouse) = fake_mouse();
+    reply(&mouse, &frame(0xb6, &[0xe4, 0x00, 0x0e], SHORT_LEN));
+
+    let request = Request::new(Channel::Short, OP_SET_PROFILE, &[0x01, 0x05]).unwrap();
+    Keychron::new(&mut node, Dialect::EightK)
+        .send(&request)
+        .expect("acked");
+
+    let mut expected = vec![0xb5];
+    expected.extend_from_slice(&SET_PROFILE_2);
+    assert_eq!(sent(&mouse), expected);
+}
+
+/// `TX B3: 52 08 00 01 10`, `RX B6: e4 00 52`. Long out, short ACK.
+#[test]
+fn a_long_command_is_acked_on_b6() {
+    let (mut node, mouse) = fake_mouse();
+    reply(&mouse, &frame(0xb6, &[0xe4, 0x00, 0x52], SHORT_LEN));
+
+    let request =
+        Request::new(Channel::Long, OP_SET_BUTTON, &[0x08, 0x00, 0x01, 0x10]).unwrap();
+    Keychron::new(&mut node, Dialect::EightK)
+        .send(&request)
+        .expect("acked on B6, not B4");
+
+    let wire = sent(&mouse);
+    assert_eq!(wire.len(), 64);
+    assert_eq!(wire[..6], [0xb3, 0x52, 0x08, 0x00, 0x01, 0x10]);
+}
+
+/// Synthetic status: only `00` has been seen. Looping on `is_ack_for` alone
+/// skips this and times out, so a rejected write reads as a dead device.
+#[test]
+fn a_nack_is_a_commit_error_not_a_timeout() {
+    let (mut node, mouse) = fake_mouse();
+    reply(&mouse, &frame(0xb6, &[0xe4, 0x01, 0x40], SHORT_LEN));
+
+    let request = Request::new(Channel::Short, OP_SET_DPI, &SET_DPI_2450[1..]).unwrap();
+    let err = Keychron::new(&mut node, Dialect::EightK)
+        .send(&request)
+        .expect_err("status 01");
+
+    let Error::Commit(message) = &err else {
+        panic!("expected Error::Commit, got {err:?}");
+    };
+    assert!(
+        message.contains("0x40") && message.contains("0x01"),
+        "name the opcode and the status: {message:?}"
+    );
+}
+
+/// The previous command's ACK, then ours. Synthetic status: the stale one is a
+/// NACK, so taking it fails loudly. An OK would pass with no opcode check at all.
+#[test]
+fn an_ack_for_another_opcode_is_skipped() {
+    let (mut node, mouse) = fake_mouse();
+    reply(&mouse, &frame(0xb6, &[0xe4, 0x01, 0x41], SHORT_LEN));
+    reply(&mouse, &frame(0xb6, &ACK_SET_DPI, SHORT_LEN));
+
+    let request = Request::new(Channel::Short, OP_SET_DPI, &SET_DPI_2450[1..]).unwrap();
+    Keychron::new(&mut node, Dialect::EightK)
+        .send(&request)
+        .expect("our ACK came second");
+}
+
+/// Synthetic: a NACK-shaped report on B4. ACKs only come on B6, so this one
+/// isn't an answer; taking it would fail a write that succeeded.
+#[test]
+fn an_ack_shaped_report_on_b4_is_skipped() {
+    let (mut node, mouse) = fake_mouse();
+    reply(&mouse, &frame(0xb4, &[0xe4, 0x01, 0x40], LONG_LEN));
+    reply(&mouse, &frame(0xb6, &ACK_SET_DPI, SHORT_LEN));
+
+    let request = Request::new(Channel::Short, OP_SET_DPI, &SET_DPI_2450[1..]).unwrap();
+    Keychron::new(&mut node, Dialect::EightK)
+        .send(&request)
+        .expect("the B6 ACK is the real one");
+}
+
+#[test]
+fn an_unsupported_dialect_sends_nothing() {
+    let (mut node, mouse) = fake_mouse();
+
+    let request = Request::new(Channel::Short, OP_SET_PROFILE, &[0x01, 0x05]).unwrap();
+    let err = Keychron::new(&mut node, Dialect::EightKNordic)
+        .send(&request)
+        .expect_err("Nordic isn't supported");
+
+    assert!(matches!(err, Error::Unsupported(_)), "got {err:?}");
+    assert_nothing_sent(&mouse);
+}
+
+// ------------------------------------------------------- readers / setters ---
+//
+// The bytes the driver should write, built with `frame` and literal payload
+// lengths (20 short, 63 long) so the expected side never leans on our constants.
+
+fn expect_invalid(err: &Error) {
+    assert!(matches!(err, Error::InvalidValue { .. }), "got {err:?}");
+}
+
+/// `TX B5: 02 00 ..`, `RX B6: 02 04 00 34 34 48 d0 04 01 10 04`.
+#[test]
+fn descriptor_asks_on_b5_and_decodes_the_reply() {
+    let (mut node, mouse) = fake_mouse();
+    reply(&mouse, &frame(0xb6, &DESCRIPTOR_REPLY, SHORT_LEN));
+
+    let desc = Keychron::new(&mut node, Dialect::EightK)
+        .descriptor()
+        .expect("the reply was queued");
+
+    assert_eq!(sent(&mouse), frame(0xb5, &[0x02], 20));
+    assert_eq!((desc.vendor, desc.product), (0x3434, 0xd048));
+    assert_eq!(desc.firmware, (1, 0, 4));
+}
+
+/// `TX B3: 06 00 ..`, `RX B4: 06 00 32 32 ..`. Long channel both ways.
+#[test]
+fn base_info_asks_on_b3_and_decodes_the_reply() {
+    let (mut node, mouse) = fake_mouse();
+    reply(&mouse, &frame(0xb4, &BASE_INFO_2000HZ, LONG_LEN));
+
+    let info = Keychron::new(&mut node, Dialect::EightK)
+        .base_info()
+        .expect("the reply was queued");
+
+    assert_eq!(sent(&mouse), frame(0xb3, &[0x06], 63));
+    assert_eq!(info.active_dpi, 2);
+    assert_eq!(info.dpi, [1400, 1800, 2400, 3200, 5000]);
+    assert_eq!(REPORT_RATES[usize::from(info.polling_wired)], 2000);
+}
+
+/// `TX B5: 40 02 02 02 78 05 08 07 92 09 80 0c 88 13 05`, `RX B6: e4 00 40`.
+/// Only the ACK is queued: `set_dpi` writes what it's given and reads nothing
+/// first. Re-reading base info is the caller's job.
+#[test]
+fn set_dpi_sends_the_captured_packet() {
+    let (mut node, mouse) = fake_mouse();
+    reply(&mouse, &frame(0xb6, &[0xe4, 0x00, 0x40], SHORT_LEN));
+
+    Keychron::new(&mut node, Dialect::EightK)
+        .set_dpi(&[1400, 1800, 2450, 3200, 5000], 2)
+        .expect("acked");
+
+    let mut expected = vec![0xb5];
+    expected.extend_from_slice(&SET_DPI_2450);
+    assert_eq!(sent(&mouse), expected);
+}
+
+#[test]
+fn set_dpi_rejects_more_levels_than_the_device_has() {
+    let (mut node, mouse) = fake_mouse();
+
+    let err = Keychron::new(&mut node, Dialect::EightK)
+        .set_dpi(&[400, 800, 1600, 3200, 6400, 12800], 0)
+        .expect_err("six levels, five slots");
+
+    expect_invalid(&err);
+    assert_nothing_sent(&mouse);
+}
+
+/// The active index has to land on a level that's actually being written.
+#[test]
+fn set_dpi_rejects_an_active_level_past_the_table() {
+    for (levels, active) in [
+        (&[1400u16, 1800, 2400, 3200, 5000][..], 5u8),
+        (&[800, 1600][..], 2),
+        (&[][..], 0),
+    ] {
+        let (mut node, mouse) = fake_mouse();
+
+        let err = Keychron::new(&mut node, Dialect::EightK)
+            .set_dpi(levels, active)
+            .expect_err("active index past the levels");
+
+        expect_invalid(&err);
+        assert_nothing_sent(&mouse);
+    }
+}
+
+/// Bounds and step come from the configurator's slider, not the device. Drop
+/// this test if you'd rather let the mouse be the judge.
+#[test]
+fn set_dpi_rejects_values_off_the_slider() {
+    for bad in [0u16, 25, 26_050, 2_425] {
+        let (mut node, mouse) = fake_mouse();
+
+        let err = Keychron::new(&mut node, Dialect::EightK)
+            .set_dpi(&[1400, 1800, bad, 3200, 5000], 2)
+            .expect_err("off the slider");
+
+        expect_invalid(&err);
+        assert_nothing_sent(&mouse);
+    }
+}
+
+/// `TX B5: 41 02 02 00 01 02 03 04 05 06`, `RX B6: e4 00 41`.
+#[test]
+fn set_report_rate_sends_the_captured_packet() {
+    let (mut node, mouse) = fake_mouse();
+    reply(&mouse, &frame(0xb6, &[0xe4, 0x00, 0x41], SHORT_LEN));
+
+    Keychron::new(&mut node, Dialect::EightK)
+        .set_report_rate(2)
+        .expect("acked");
+
+    let mut expected = vec![0xb5];
+    expected.extend_from_slice(&SET_POLLING_1000);
+    assert_eq!(sent(&mouse), expected);
+}
+
+/// Six rates, so index 6 is past the end.
+#[test]
+fn set_report_rate_rejects_an_index_past_the_table() {
+    let (mut node, mouse) = fake_mouse();
+
+    let err = Keychron::new(&mut node, Dialect::EightK)
+        .set_report_rate(6)
+        .expect_err("no seventh rate");
+
+    expect_invalid(&err);
+    assert_nothing_sent(&mouse);
+}
+
+/// `TX B5: 0e 01 05`, `RX B6: e4 00 0e`.
+#[test]
+fn set_active_profile_sends_the_captured_packet() {
+    let (mut node, mouse) = fake_mouse();
+    reply(&mouse, &frame(0xb6, &[0xe4, 0x00, 0x0e], SHORT_LEN));
+
+    Keychron::new(&mut node, Dialect::EightK)
+        .set_active_profile(1)
+        .expect("acked");
+
+    let mut expected = vec![0xb5];
+    expected.extend_from_slice(&SET_PROFILE_2);
+    assert_eq!(sent(&mouse), expected);
+}
+
+#[test]
+fn set_active_profile_rejects_a_sixth_profile() {
+    let (mut node, mouse) = fake_mouse();
+
+    let err = Keychron::new(&mut node, Dialect::EightK)
+        .set_active_profile(5)
+        .expect_err("profiles are 0..5");
+
+    expect_invalid(&err);
+    assert_nothing_sent(&mouse);
+}
+
+/// Synthetic status. A setter that writes without waiting for the ACK would
+/// return `Ok` here.
+#[test]
+fn a_rejected_profile_switch_is_a_commit_error() {
+    let (mut node, mouse) = fake_mouse();
+    reply(&mouse, &frame(0xb6, &[0xe4, 0x01, 0x0e], SHORT_LEN));
+
+    let err = Keychron::new(&mut node, Dialect::EightK)
+        .set_active_profile(1)
+        .expect_err("status 01");
+
+    assert!(matches!(err, Error::Commit(_)), "got {err:?}");
+}
+
+/// `TX B3: 62 08 ..`, `RX B4: 62 08 00 01 10`: kind 1, code 0x10 (Forward).
+#[test]
+fn button_asks_on_b3_and_returns_kind_and_code() {
+    let (mut node, mouse) = fake_mouse();
+    reply(&mouse, &frame(0xb4, &BUTTON_8_REPLY, LONG_LEN));
+
+    let mapping = Keychron::new(&mut node, Dialect::EightK)
+        .button(0x08)
+        .expect("the reply was queued");
+
+    assert_eq!(sent(&mouse), frame(0xb3, &[0x62, 0x08], 63));
+    assert_eq!(mapping, (0x01, 0x10));
+}
+
+/// `TX B3: 52 08 00 01 10`, `RX B6: e4 00 52`.
+#[test]
+fn set_button_sends_the_captured_packet() {
+    let (mut node, mouse) = fake_mouse();
+    reply(&mouse, &frame(0xb6, &[0xe4, 0x00, 0x52], SHORT_LEN));
+
+    Keychron::new(&mut node, Dialect::EightK)
+        .set_button(0x08, 0x01, 0x10)
+        .expect("acked");
+
+    assert_eq!(
+        sent(&mouse),
+        frame(0xb3, &[0x52, 0x08, 0x00, 0x01, 0x10], 63)
     );
 }
