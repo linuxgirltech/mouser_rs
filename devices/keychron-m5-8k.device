@@ -22,21 +22,28 @@
 #   0xB5 out / 0xB6 in   20-byte payload   identity, setters
 #
 # Opcode in byte 0, no checksum. Query replies on 0xB4. ACKs always on 0xB6,
-# as `E4 <status> <opcode>`, 0x00 = OK. Replies can lag one exchange, so match
-# on the echoed opcode (and index), not arrival order.
+# as `E4 <status> <opcode>`, 0x00 = OK. The device answers in order; the
+# configurator pipelines requests, so replies only look one exchange behind.
+# Still match on the echoed opcode (and index): a late reply lands in the next
+# exchange, and 0xB6 also carries unasked `E2` notifications (below).
 #
-# Opcodes (2026-11-29, fw 1.0.4):
+# Opcodes (2026-11-29 and 2026-12-05, fw 1.0.4):
 #
 #   ch    op    meaning
 #   0xB5  0x02  get device descriptor
 #   0xB3  0x04  get firmware version + product name (ASCII)
 #   0xB3  0x06  get base info (layout below)
+#   0xB5  0x0a  unknown; `0a 02` -> `0a 00 78`
 #   0xB5  0x0b  unknown; `0b 02` -> `0b 00 09 03`
 #   0xB5  0x0e  set active profile:  0e <index> <count>
-#   0xB3  0x61  unknown; `61 00` -> `61 01 61 01 04`
+#   0xB5  0x0f  Reset button:        0f 00 00 01 (buttons back to kind 0)
+#   0xB3  0x61  unknown; sent bare. `61 02 61 01 04 00 00 68 01 10` with
+#               buttons 1 and 8 remapped, zeros after a reset. Maybe a list
+#               of remapped buttons, `0x60 | index` first. Unconfirmed.
 #   0xB3  0x62  get button mapping:  62 <index>
 #   0xB5  0x40  set DPI table
 #   0xB5  0x41  set polling rate
+#   0xB5  0x42  set lift-off and sensor toggles
 #   0xB3  0x52  set button mapping
 #
 # Exchanges, verbatim:
@@ -46,18 +53,27 @@
 #                           protocol 4, vid 0x3434, pid 0xd048, fw 1.0.4
 #                           (fw = [8] "." [7]>>4&15 "." [7]&15)
 #
-#   get base info    TX B3: 06 00 ...
+#   get base info    TX B3: 06 00 ...     (bare even on profile 2)
 #                    RX B4: 06 00 32 32 02 78 05 08 07 60 09 80 0c 88 13
 #                           1e 05 03 78 e3
 #
 #   set DPI          TX B5: 40 02 02 02 78 05 08 07 92 09 80 0c 88 13 05
 #                    RX B6: e4 00 40
 #
+#   3 DPI stages     TX B5: 40 02 02 02 78 05 08 07 60 09 80 0c 88 13 03
+#                    base info then read 1400 1800 2400 2400 2400, [16] = 03:
+#                    unused slots become copies of the last used one
+#
 #   set polling      TX B5: 41 02 02 00 01 02 03 04 05 06
 #                    RX B6: e4 00 41
+#                    same tail for every index 0-5
 #
 #   set sys features TX B5: 42 01 01 01 01 00 01 00 02
 #                    RX B6: e4 00 42
+#                    42 <lift-off> <ripple> <angle snap> <motion sync> 00 01 00 <x>
+#                    lift-off 01 = 1.0 mm, 02 = 2.0 mm, 03 = 0.7 mm
+#                    toggles 01 = on, 02 = off
+#                    <x> changed 01 -> 02 once, unlabelled
 #
 #   set profile      TX B5: 0e 01 05
 #                    RX B6: e4 00 0e
@@ -68,21 +84,40 @@
 #   set button 8     TX B3: 52 08 00 01 10 ...
 #                    RX B6: e4 00 52
 #
+#   DPI button press RX B6: e2 00 00 02 64 <active dpi> 03 05   (unasked)
+#
+# Buttons: 62 <index> 00 <kind> <data, up to 3>. Every index 0x00-0x0f
+# answers. 0x03 is the back side button, 0x04 the front one. Data bytes a
+# write doesn't cover keep their old value.
+#
+#   kind 0  factory default; data ignored, kept across a reset
+#   kind 1  mouse: HID button mask (02 right, 04 middle, 08 back, 10 forward),
+#           then what look like wheel and tilt (02 / fe)
+#   kind 2  keyboard: <modifier> <keycode>     ("g" = 00 0a)
+#   kind 8  shortcut: <page> <usage..>         (brightness up = 0c 6f)
+#   kind 3, 5, 9 seen but unlabelled: `ea`, `01`/`02`, nothing
+#
 # Base info (0x06), each field found by diffing captures:
 #
 #   [0]      0x06, echoed
 #   [1]      active profile, 0-based
-#   [2]      polling, high nibble = rate index
+#   [2]      polling, high nibble = rate index; low nibble has always
+#            matched [4] (hypothesis)
 #   [3]      same, other transport (wired / 2.4G)
 #   [4]      active DPI index, 0-based
 #   [5..14]  five DPI values, u16 LE
-#   [15]     bits 0..1 lift-off index, bits 2.. sensor flags
-#   [16..19] not decoded, always `05 03 78 e3`
+#   [15]     bits 0..1 lift-off index, bit 2 ripple control, bit 3 angle
+#            snap, bit 4 motion sync (set = on)
+#   [16]     number of DPI stages
+#   [17..18] not decoded, always `03 78`
+#   [19]     not decoded; `e3` on 2026-11-29, `e4` on 2026-12-05
+#   [43..49] `00 01 02 03 04 05 06`, same as the 0x41 tail; [50] `05`
 #
 # 5 profiles, each with its own rate, DPI table and lift-off. Up to 5 DPI
 # levels, plain u16 LE, 50..26000 step 50, no calibration. Rates by index:
-# 125, 500, 1000, 2000, 4000, 8000 Hz. Lift-off 0.7 / 1.0 / 2.0 mm. Sensor
-# toggles, scroll direction and click lock all go in the 0x42 packet. No LEDs.
+# 125, 500, 1000, 2000, 4000, 8000 Hz. Lift-off 1.0 / 2.0 / 0.7 mm at wire
+# values 1 / 2 / 3. Three sensor toggles in the 0x42 packet; earlier notes
+# put scroll direction and click lock there too, so <x> may be one. No LEDs.
 
 [Device]
 Name=Keychron M5 8K

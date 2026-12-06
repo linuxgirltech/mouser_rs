@@ -17,8 +17,11 @@
 //! Opcode in byte 0, args after, zero-padded. No checksum, no leading-byte trick.
 //!
 //! Query data comes back on the channel's own in-report. ACKs always come back
-//! on `0xB6`, even for long-channel commands. Replies can lag by a whole
-//! exchange, so match on the echoed opcode (and index), never arrival order.
+//! on `0xB6`, even for long-channel commands. The device answers in order; the
+//! configurator only looks a reply behind because it sends the next request
+//! before reading. Match on the echoed opcode (and index) anyway: a reply that
+//! missed its deadline arrives during the next exchange, and `0xB6` also
+//! carries [`NOTIFY_MARKER`] reports nobody asked for.
 //!
 //! Unlike the C18 this device can be read back, so probe reads real state and
 //! `reload` works. The configurator re-reads base info after every write.
@@ -97,13 +100,17 @@ pub const OP_GET_VERSION: u8 = 0x04;
 /// Get the active profile's whole configuration. See [`BaseInfo`].
 pub const OP_GET_BASE_INFO: u8 = 0x06;
 
-/// Get one button: `62 <index>`. Reply: `62 <index> 00 <kind> <code>`.
+/// Get one button: `62 <index>`. Reply: `62 <index> 00 <kind> <data, up to 3>`.
+/// See the `BUTTON_KIND_*` constants.
 pub const OP_GET_BUTTON: u8 = 0x62;
 
-/// Set one button's mapping: `52 <index> 00 <kind> <code>`.
+/// Set one button's mapping: `52 <index> 00 <kind> <data..>`. Data bytes not
+/// written keep their old value: `52 08 00 09` read back as `62 08 00 09 00 fe`.
 pub const OP_SET_BUTTON: u8 = 0x52;
 
-/// Seen at connect as `61 00`, answers `61 01 61 01 04`. Unknown.
+/// Sent bare at connect. Answered `61 02 61 01 04 00 00 68 01 10` with two
+/// buttons remapped, all zeros after a reset. Possibly a count, then 5-byte
+/// records led by `0x60 | index` (`61` = button 1, `68` = button 8). Unconfirmed.
 pub const OP_UNKNOWN_61: u8 = 0x61;
 
 /// Get the device descriptor. See [`Descriptor`].
@@ -112,16 +119,30 @@ pub const OP_GET_DESCRIPTOR: u8 = 0x02;
 /// Seen at connect as `0b 02`, answers `0b 00 09 03`. Unknown.
 pub const OP_UNKNOWN_0B: u8 = 0x0b;
 
+/// Seen once as `0a 02`, answers `0a 00 78`. Unknown; see [`INFO_UNDECODED`].
+pub const OP_UNKNOWN_0A: u8 = 0x0a;
+
+/// The configurator's Reset button: `0f 00 00 01`, ACKed. Afterwards every
+/// button reads kind [`BUTTON_KIND_DEFAULT`] with its data intact. DPI, rate,
+/// lift-off and the active stage were untouched.
+pub const OP_RESET: u8 = 0x0f;
+
 /// Set the active profile: `0e <index> <count>`.
 pub const OP_SET_PROFILE: u8 = 0x0e;
 
 /// Set the whole DPI table: `40 <active> <active> <active> <5×u16le> <count>`.
+/// All five slots go out even when `count` is lower; the device then stores
+/// the unused ones as copies of the last used level.
 pub const OP_SET_DPI: u8 = 0x40;
 
-/// Set the polling rate: `41 <index> <index> <rate table>`.
+/// Set the polling rate: `41 <index> <index> 00 01 02 03 04 05 06`. The tail
+/// was the same for every index tried (0-5).
 pub const OP_SET_POLLING_RATE: u8 = 0x41;
 
-/// Lift-off, sensor toggles, scroll direction: `42 <lod> <lod_level> <sensor×4> <scroll_dir> ..`.
+/// `42 <lift-off> <ripple> <angle snap> <motion sync> 00 01 00 <x>`. Lift-off
+/// is a [`LIFT_OFF_DISTANCES_UM`] index; toggles are [`SYS_FEATURE_ON`] or
+/// [`SYS_FEATURE_OFF`]. `<x>` went `01` then `02` once, unlabelled; bytes 5-7
+/// never changed. No base info byte for `<x>` has been found.
 pub const OP_SET_SYS_FEATURES: u8 = 0x42;
 
 /// Byte 0 of an acknowledgement, on [`REPORT_SHORT_IN`].
@@ -129,14 +150,25 @@ pub const ACK_MARKER: u8 = 0xe4;
 /// Only `0x00` has been seen; anything else counts as a failure.
 pub const ACK_OK: u8 = 0x00;
 
+/// Byte 0 of a report on [`REPORT_SHORT_IN`] that nobody asked for. Each press
+/// of the mouse's DPI button sent `e2 00 00 02 64 <active dpi> 03 05`. `64` may
+/// be battery percent; the rest isn't decoded.
+pub const NOTIFY_MARKER: u8 = 0xe2;
+
 // -------------------------------------------------- base info field offsets ---
 //
 // Reference capture (profile 1, 2000 Hz, stage 3 of 5 at 2400, lift-off 2.0 mm):
 //   06 00 32 32 02 78 05 08 07 60 09 80 0c 88 13 1e 05 03 78 e3
+//
+// The reply carries data past byte 20. On 2026-12-05 bytes 43..=49 were
+// `00 01 02 03 04 05 06`, the same as the OP_SET_POLLING_RATE tail, and byte
+// 50 was `05`. None of it is decoded.
 
 /// Active profile, 0-based.
 pub const INFO_ACTIVE_PROFILE: usize = 1;
-/// Polling state for the wired transport. High nibble is the rate index.
+/// Polling state for the wired transport. High nibble is the rate index. The
+/// low nibble has matched the active DPI index in every capture (`32` at
+/// index 2, `33` at index 3); a hypothesis, not decoded.
 pub const INFO_POLLING_WIRED: usize = 2;
 /// Polling state for the 2.4G transport, same encoding.
 pub const INFO_POLLING_WIRELESS: usize = 3;
@@ -144,16 +176,20 @@ pub const INFO_POLLING_WIRELESS: usize = 3;
 pub const INFO_ACTIVE_DPI: usize = 4;
 /// First byte of [`NUM_RESOLUTIONS`] little-endian `u16` DPI values.
 pub const INFO_DPI_TABLE: usize = 5;
-/// Bits 0..=1 are the lift-off index; bits 2.. are the sensor flags.
+/// Bits 0..=1 are the lift-off index; bits 2..=4 are the sensor flags.
 pub const INFO_SENSOR: usize = 15;
+/// Number of DPI stages: `05`, or `03` after a three-stage write.
+pub const INFO_DPI_COUNT: usize = 16;
 
 /// Mask for the lift-off index within [`INFO_SENSOR`].
 pub const LIFT_OFF_MASK: u8 = 0b0000_0011;
 /// Shift for the sensor flags within [`INFO_SENSOR`].
 pub const SENSOR_FLAGS_SHIFT: u32 = 2;
 
-/// Bytes 16-19, always `05 03 78 e3` so far. Not decoded; a different value is news.
-pub const INFO_UNDECODED_TAIL: [u8; 4] = [0x05, 0x03, 0x78, 0xe3];
+/// Bytes 17-18, `03 78` in every capture. Not decoded. `0a 02` answers
+/// `0a 00 78`, which may be the same `78`.
+pub const INFO_UNDECODED: [u8; 2] = [0x03, 0x78];
+// Byte 19 was `e3` on 2026-11-29 and `e4` on 2026-12-05. Not decoded.
 
 // -------------------------------------------------- descriptor field offsets ---
 //
@@ -175,25 +211,54 @@ pub const DESC_FW_MAJOR: usize = 8;
 /// Profiles, each with its own polling rate, DPI table and lift-off distance.
 pub const NUM_PROFILES: usize = 5;
 
-/// The most stages. The configurator lets you pick fewer; only 5 seen.
+/// The most stages. Fewer go out as a smaller count in [`OP_SET_DPI`]; the
+/// stage count reads back at [`INFO_DPI_COUNT`].
 pub const NUM_RESOLUTIONS: usize = 5;
 
 /// No lighting on the M5.
 pub const NUM_LEDS: usize = 0;
 
-/// Only the indices the configurator queried. The diagram shows nine buttons;
-/// walk [`OP_GET_BUTTON`] to find the real set.
-pub const OBSERVED_BUTTON_INDICES: [u8; 5] = [0x01, 0x08, 0x09, 0x0a, 0x0b];
+/// Indices the configurator read or wrote. Walking [`OP_GET_BUTTON`] doesn't
+/// find the real set: every index `0x00..=0x0f` answers. Known: `03` is the
+/// back side button, `04` the front one.
+pub const OBSERVED_BUTTON_INDICES: [u8; 8] = [0x01, 0x02, 0x03, 0x04, 0x08, 0x09, 0x0a, 0x0b];
+
+/// Factory default. The data bytes are ignored and survive a reset.
+pub const BUTTON_KIND_DEFAULT: u8 = 0x00;
+/// Data byte 0 is a HID button bitmask (`02` right, `04` middle, `08` back,
+/// `10` forward); bytes 1 and 2 look like wheel and tilt, `02`/`fe`.
+pub const BUTTON_KIND_MOUSE: u8 = 0x01;
+/// `<modifier> <keycode>`: "keyboard key g" wrote `02 00 0a`.
+pub const BUTTON_KIND_KEY: u8 = 0x02;
+/// `<usage page> <usage..>`: brightness up wrote `08 0c 6f`. Seen with page
+/// `07` as `07 08 19`, which reads as Super+V.
+pub const BUTTON_KIND_SHORTCUT: u8 = 0x08;
+// Unlabelled, guesses only: 3 (`ea`, consumer Volume Down?), 5 (`01`/`02`,
+// DPI function; pressing it sent `e2` notifications), 9 (no data, disable?).
+
+
+/// `62 <index> 00 <kind> <data, 3>`
+pub const BUTTON_KIND: usize = 3;
+pub const BUTTON_DATA: usize = 4;
+pub const BUTTON_DATA_LEN: usize = 3;
 
 /// Indexed by wire value. Goes to 8000 Hz, so nothing shared should assume 1000 is the max.
 pub const REPORT_RATES: [u32; 6] = [125, 500, 1000, 2000, 4000, 8000];
 
-/// Indexed by wire value. Index 0 is inferred, not captured.
-pub const LIFT_OFF_DISTANCES_UM: [u32; 3] = [700, 1000, 2000];
+/// Indexed by wire value, one entry per value [`LIFT_OFF_MASK`] can hold, so
+/// a decoded index can't run off the end. Not in size order: 0.7 mm is `3`
+/// (2026-12-05). `0` has never been seen.
+pub const LIFT_OFF_DISTANCES_UM: [Option<u32>; 4] = [None, Some(1000), Some(2000), Some(700)];
 
-/// Four slots, three toggles (ripple control, angle snap, motion sync). Which slot
-/// is which is unknown; toggle them one at a time to find out.
-pub const NUM_SENSOR_SLOTS: usize = 4;
+/// Bits of [`BaseInfo::sensor_flags`] (already shifted down). Set means on.
+/// In [`OP_SET_SYS_FEATURES`] the same toggles are bytes 2, 3 and 4.
+pub const SENSOR_RIPPLE_CONTROL: u8 = 0b001;
+pub const SENSOR_ANGLE_SNAP: u8 = 0b010;
+pub const SENSOR_MOTION_SYNC: u8 = 0b100;
+
+/// Toggle values in [`OP_SET_SYS_FEATURES`]. Not 0/1.
+pub const SYS_FEATURE_ON: u8 = 0x01;
+pub const SYS_FEATURE_OFF: u8 = 0x02;
 
 /// From the configurator's slider, not tested against the device.
 pub const DPI_MIN: u32 = 50;
@@ -371,6 +436,26 @@ impl Descriptor {
 
 // ------------------------------------------------------------ conversation ---
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RawButton {
+    pub kind: u8,
+    pub data: [u8; BUTTON_DATA_LEN],
+}
+
+impl RawButton {
+    pub fn parse(bytes: &[u8]) -> Result<Self> {
+        let needed = BUTTON_DATA + BUTTON_DATA_LEN;
+        if bytes.len() < needed {
+            return Err(Error::invalid("button", format!("{} bytes, need {}", bytes.len(), needed)));
+        }
+
+        let kind = bytes[BUTTON_KIND];
+        let data = core::array::from_fn(|i| bytes[BUTTON_DATA + i]);
+
+        Ok(Self { kind, data })
+    }
+}
+
 /// A configuration conversation with one Keychron mouse.
 pub struct Keychron<'a> {
     pub hidraw: &'a mut HidrawDevice,
@@ -477,12 +562,14 @@ impl<'a> Keychron<'a> {
         todo!()
     }
 
-    /// Read one button's mapping as `(kind, code)`.
-    pub fn button(&mut self, index: u8) -> Result<(u8, u8)> {
-        todo!()
+    /// Read one button code as a RawButton
+    pub fn button(&mut self, index: u8) -> Result<RawButton> {
+        let request = Request::new(Channel::Long, OP_GET_BUTTON, &[index])?;
+        let payload = self.request(&request)?;
+        RawButton::parse(&payload)
     }
 
-    pub fn set_button(&mut self, index: u8, kind: u8, code: u8) -> Result<()> {
+    pub fn set_button(&mut self, index: u8, raw: RawButton) -> Result<()> {
         todo!()
     }
 }
@@ -499,6 +586,7 @@ impl Driver for KeychronDriver {
 
     /// Reads real state, unlike c18. Only the active profile can be read, so reading
     /// all five means visibly switching the user's profile. Decide on purpose.
+    /// (The configurator sends `06` bare even on profile 2. `06 <n>` is untried.)
     fn probe(&self, ctx: ProbeContext<'_>) -> Result<ProbeResult> {
         todo!()
     }

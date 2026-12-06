@@ -12,6 +12,9 @@ use std::time::Duration;
 
 use libmouser::descriptor::ReportDescriptor;
 use libmouser::driver::c18::{C18, Command, NUM_RESOLUTIONS, OP_SET_DPI_STAGE};
+use libmouser::driver::keychron::{
+    BaseInfo, Channel, Dialect, Keychron, OP_GET_BASE_INFO, OP_GET_BUTTON, Request,
+};
 use libmouser::driver::hidpp20::{
     DEVICE_INDEX_WIRED, FEATURE_ADJUSTABLE_DPI, FEATURE_COLOR_LED_EFFECTS,
     FEATURE_DEVICE_FW_VERSION, FEATURE_FEATURE_SET, FEATURE_ONBOARD_PROFILES, FEATURE_REPORT_RATE,
@@ -858,5 +861,100 @@ fn the_mx_vertical_reveals_which_device_index_its_replies_carry() {
              `is_reply_to` must be given the real one",
             reply[1]
         );
+    }
+}
+
+// ========================================================== Keychron ======
+//
+// Read-only: nothing here writes a setting. Close the configurator first, or
+// its requests and ours share the node and confuse each other's replies.
+
+const M5_8K: (u16, u16) = (0x3434, 0xd048);
+
+/// `06 c1 ff` (page 0xFFC1) and `85 b3`. Four other nodes share the vid/pid.
+fn speaks_keychron(descriptor: &[u8]) -> bool {
+    let has = |needle: &[u8]| descriptor.windows(needle.len()).any(|w| w == needle);
+    has(&[0x06, 0xc1, 0xff]) && has(&[0x85, 0xb3])
+}
+
+fn m5_8k_device() -> HidrawDevice {
+    let path = enumerate()
+        .expect("enumerate should work on a live system")
+        .into_iter()
+        .find(|node| {
+            let Ok(dev) = HidrawDevice::open(&node.devnode) else {
+                return false;
+            };
+            let info = dev.info();
+            (info.vendor, info.product) == M5_8K
+                && dev.report_descriptor().is_ok_and(|d| speaks_keychron(&d))
+        })
+        .map(|node| node.devnode)
+        .expect("no M5 8K config node (page 0xffc1, report 0xb3)");
+    println!("config node: {}", path.display());
+    HidrawDevice::open(&path).expect("data/udev/70-mouser-dev.rules should grant access")
+}
+
+#[test]
+#[ignore = "requires the M5 8K"]
+fn keychron_descriptor_reads_back() {
+    let mut dev = m5_8k_device();
+    let desc = Keychron::new(&mut dev, Dialect::EightK)
+        .descriptor()
+        .expect("descriptor");
+    println!("{desc:?}");
+
+    assert_eq!((desc.vendor, desc.product), M5_8K);
+    assert_eq!(desc.firmware, (1, 0, 4), "new firmware is news; recapture");
+}
+
+/// Settings move, so this checks shape, not values.
+#[test]
+#[ignore = "requires the M5 8K"]
+fn keychron_base_info_reads_back() {
+    let mut dev = m5_8k_device();
+    let mut mouse = Keychron::new(&mut dev, Dialect::EightK);
+
+    let raw = mouse
+        .request(&Request::new(Channel::Long, OP_GET_BASE_INFO, &[]).unwrap())
+        .expect("raw base info");
+    println!("raw: {:02x?}", &raw[..53]);
+    let info = BaseInfo::parse(&raw).expect("parse");
+    println!("{info:?}");
+
+    assert!(info.active_profile < 5);
+    assert!(info.polling_wired < 6 && info.polling_wireless < 6);
+    assert!(usize::from(info.active_dpi) < usize::from(raw[16]));
+    for dpi in info.dpi {
+        assert!((50..=26_000).contains(&dpi) && dpi % 50 == 0, "{dpi}");
+    }
+    assert!(
+        (1..=3).contains(&info.lift_off),
+        "only 1, 2 and 3 have been seen; got {}",
+        info.lift_off
+    );
+    // Hypothesis from two captures: the polling byte's low nibble repeats the
+    // active DPI index. A failure here is news, not a driver bug.
+    assert_eq!(raw[2] & 0x0f, info.active_dpi, "low nibble vs active DPI");
+}
+
+/// Indices 0x00..=0x0f. The configurator only ever touched eight of them;
+/// this shows what the rest answer, or that they don't.
+#[test]
+#[ignore = "requires the M5 8K"]
+fn keychron_button_walk() {
+    const SEEN: [u8; 8] = [0x01, 0x02, 0x03, 0x04, 0x08, 0x09, 0x0a, 0x0b];
+    let mut dev = m5_8k_device();
+    let mut mouse = Keychron::new(&mut dev, Dialect::EightK);
+
+    for index in 0x00..=0x0f {
+        let request = Request::new(Channel::Long, OP_GET_BUTTON, &[index]).unwrap();
+        match mouse.request(&request) {
+            Ok(reply) => println!("{index:#04x}: {:02x?}", &reply[..8]),
+            Err(err) => {
+                println!("{index:#04x}: {err}");
+                assert!(!SEEN.contains(&index), "{index:#04x} answered the configurator");
+            }
+        }
     }
 }

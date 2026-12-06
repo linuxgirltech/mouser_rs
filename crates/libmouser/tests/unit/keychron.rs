@@ -39,6 +39,45 @@ const BASE_INFO_PROFILE_2: [u8; 20] = [
     0x15, 0x05, 0x03, 0x78, 0xe3,
 ];
 
+// 2026-12-05, labelled with kcMark. Active stage 4 (index 3) throughout.
+
+/// All three sensor toggles on, lift-off 2.0 mm. Byte 19 is `e4` now.
+const BASE_INFO_DEC05: [u8; 20] = [
+    0x06, 0x00, 0x33, 0x33, 0x03, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0x88, 0x13,
+    0x1e, 0x05, 0x03, 0x78, 0xe4,
+];
+
+/// "lod -> 0.7 mm": byte 15 `1e` to `1f`.
+const BASE_INFO_LOD_07MM: [u8; 20] = [
+    0x06, 0x00, 0x33, 0x33, 0x03, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0x88, 0x13,
+    0x1f, 0x05, 0x03, 0x78, 0xe4,
+];
+
+/// "ripple -> off": byte 15 `1e` to `1a`.
+const BASE_INFO_RIPPLE_OFF: [u8; 20] = [
+    0x06, 0x00, 0x33, 0x33, 0x03, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0x88, 0x13,
+    0x1a, 0x05, 0x03, 0x78, 0xe4,
+];
+
+/// "angle snap -> off": byte 15 `1e` to `16`.
+const BASE_INFO_ANGLE_SNAP_OFF: [u8; 20] = [
+    0x06, 0x00, 0x33, 0x33, 0x03, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0x88, 0x13,
+    0x16, 0x05, 0x03, 0x78, 0xe4,
+];
+
+/// "motion sync -> off": byte 15 `1e` to `0e`.
+const BASE_INFO_MOTION_SYNC_OFF: [u8; 20] = [
+    0x06, 0x00, 0x33, 0x33, 0x03, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0x88, 0x13,
+    0x0e, 0x05, 0x03, 0x78, 0xe4,
+];
+
+/// After `40 02 02 02 78 05 08 07 60 09 80 0c 88 13 03` (first session that
+/// day, unlabelled but unambiguous: the only `40` with count 3).
+const BASE_INFO_3_STAGES: [u8; 20] = [
+    0x06, 0x00, 0x32, 0x32, 0x02, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x60, 0x09, 0x60, 0x09,
+    0x1e, 0x03, 0x03, 0x78, 0xe4,
+];
+
 /// `OP_GET_DESCRIPTOR` reply, on `REPORT_SHORT_IN`.
 const DESCRIPTOR_REPLY: [u8; 11] = [
     0x02, 0x04, 0x00, 0x34, 0x34, 0x48, 0xd0, 0x04, 0x01, 0x10, 0x04,
@@ -362,10 +401,10 @@ fn only_the_sensor_byte_changes_when_lift_off_changes() {
     assert_eq!(differing, vec![INFO_SENSOR]);
 
     let near = BaseInfo::parse(&BASE_INFO_LOD_1MM).expect("parse");
-    assert_eq!(LIFT_OFF_DISTANCES_UM[usize::from(near.lift_off)], 1000);
+    assert_eq!(LIFT_OFF_DISTANCES_UM[usize::from(near.lift_off)], Some(1000));
 
     let far = BaseInfo::parse(&BASE_INFO_2000HZ).expect("parse");
-    assert_eq!(LIFT_OFF_DISTANCES_UM[usize::from(far.lift_off)], 2000);
+    assert_eq!(LIFT_OFF_DISTANCES_UM[usize::from(far.lift_off)], Some(2000));
 
     // The sensor flags ride in the same byte and must survive the change.
     assert_eq!(near.sensor_flags, far.sensor_flags);
@@ -392,9 +431,72 @@ fn a_truncated_base_info_is_an_error_not_zeros() {
 }
 
 /// Recorded, not decoded. A different value later is news, not a regression.
+/// Byte 19 already moved (`e3` to `e4`), so it isn't pinned here.
 #[test]
-fn the_undecoded_tail_is_what_was_observed() {
-    assert_eq!(&BASE_INFO_2000HZ[16..20], &INFO_UNDECODED_TAIL);
+fn the_undecoded_bytes_are_what_was_observed() {
+    assert_eq!(INFO_UNDECODED, [0x03, 0x78]);
+    assert_eq!(BASE_INFO_2000HZ[17..19], [0x03, 0x78]);
+    assert_eq!(BASE_INFO_DEC05[17..19], [0x03, 0x78]);
+}
+
+/// 0.7 mm is wire value 3, not 0. The old `[700, 1000, 2000]` table put it at
+/// 0 and would have indexed past the end on this capture.
+#[test]
+fn lift_off_0_7mm_is_wire_value_three() {
+    let differing: Vec<usize> = (0..BASE_INFO_DEC05.len())
+        .filter(|&i| BASE_INFO_DEC05[i] != BASE_INFO_LOD_07MM[i])
+        .collect();
+    assert_eq!(differing, vec![15]);
+
+    let info = BaseInfo::parse(&BASE_INFO_LOD_07MM).expect("parse");
+    assert_eq!(info.lift_off, 3);
+    assert_eq!(LIFT_OFF_DISTANCES_UM[3], Some(700));
+}
+
+/// One entry for every value two bits can hold, so no decoded index panics.
+#[test]
+fn every_lift_off_wire_value_has_an_entry() {
+    assert_eq!(LIFT_OFF_DISTANCES_UM.len(), 4);
+    assert_eq!(LIFT_OFF_DISTANCES_UM[0], None, "0 has never been seen");
+}
+
+/// Each toggle switched off on its own, from all three on (`1e`).
+#[test]
+fn each_sensor_toggle_is_one_bit_of_byte_15() {
+    let on = BaseInfo::parse(&BASE_INFO_DEC05).expect("parse");
+    assert_eq!(on.sensor_flags, 0b111);
+
+    for (bytes, flags, cleared, name) in [
+        (BASE_INFO_RIPPLE_OFF, 0b110, SENSOR_RIPPLE_CONTROL, "ripple control"),
+        (BASE_INFO_ANGLE_SNAP_OFF, 0b101, SENSOR_ANGLE_SNAP, "angle snap"),
+        (BASE_INFO_MOTION_SYNC_OFF, 0b011, SENSOR_MOTION_SYNC, "motion sync"),
+    ] {
+        let info = BaseInfo::parse(&bytes).expect("parse");
+        assert_eq!(info.sensor_flags, flags, "{name} off");
+        assert_eq!(info.sensor_flags & cleared, 0, "{name}'s constant names the wrong bit");
+        assert_eq!(info.lift_off, 2, "{name} moved the lift-off bits");
+    }
+}
+
+/// Three stages written: byte 16 drops to 3 and the device fills the unused
+/// slots with the last used level, whatever was sent for them.
+#[test]
+fn byte_16_is_the_stage_count() {
+    assert_eq!(BASE_INFO_2000HZ[16], 0x05);
+    assert_eq!(BASE_INFO_3_STAGES[16], 0x03);
+    assert_eq!(INFO_DPI_COUNT, 16);
+
+    let info = BaseInfo::parse(&BASE_INFO_3_STAGES).expect("parse");
+    assert_eq!(info.dpi, [1400, 1800, 2400, 2400, 2400]);
+}
+
+/// Hypothesis, two values so far. If a capture breaks this, fix the doc on
+/// `INFO_POLLING_WIRED`, not the parser.
+#[test]
+fn the_polling_low_nibble_has_matched_the_active_stage() {
+    for bytes in [BASE_INFO_2000HZ, BASE_INFO_PROFILE_2, BASE_INFO_DEC05] {
+        assert_eq!(bytes[2] & 0x0f, bytes[4], "{bytes:02x?}");
+    }
 }
 
 // --------------------------------------------------------------- descriptor ---
@@ -895,9 +997,9 @@ fn a_rejected_profile_switch_is_a_commit_error() {
     assert!(matches!(err, Error::Commit(_)), "got {err:?}");
 }
 
-/// `TX B3: 62 08 ..`, `RX B4: 62 08 00 01 10`: kind 1, code 0x10 (Forward).
+/// `TX B3: 62 08 ..`, `RX B4: 62 08 00 01 10`: kind 1, data `10 00 00` (Forward).
 #[test]
-fn button_asks_on_b3_and_returns_kind_and_code() {
+fn button_asks_on_b3_and_returns_kind_and_data() {
     let (mut node, mouse) = fake_mouse();
     reply(&mouse, &frame(0xb4, &BUTTON_8_REPLY, LONG_LEN));
 
@@ -906,7 +1008,60 @@ fn button_asks_on_b3_and_returns_kind_and_code() {
         .expect("the reply was queued");
 
     assert_eq!(sent(&mouse), frame(0xb3, &[0x62, 0x08], 63));
-    assert_eq!(mapping, (0x01, 0x10));
+    assert_eq!(mapping, RawButton { kind: 0x01, data: [0x10, 0x00, 0x00] });
+}
+
+/// "back front - shortcut key (brightness up)", 2026-12-05: `62 03 00 08 0c 6f`.
+/// All three data bytes come back, not just the first.
+#[test]
+fn button_returns_every_data_byte() {
+    let (mut node, mouse) = fake_mouse();
+    reply(&mouse, &frame(0xb4, &[0x62, 0x03, 0x00, 0x08, 0x0c, 0x6f], LONG_LEN));
+
+    let raw = Keychron::new(&mut node, Dialect::EightK)
+        .button(0x03)
+        .expect("the reply was queued");
+
+    assert_eq!(raw, RawButton { kind: 0x08, data: [0x0c, 0x6f, 0x00] });
+}
+
+/// 2026-12-05: `52 08 00 09` over `00 fe` read back `62 08 00 09 00 fe`. Kind 9
+/// takes no data, so `00 fe` is left over. `button()` reports the wire as is;
+/// deciding which bytes a kind uses is the decoder's job.
+#[test]
+fn button_keeps_leftover_data_bytes() {
+    let (mut node, mouse) = fake_mouse();
+    reply(&mouse, &frame(0xb4, &[0x62, 0x08, 0x00, 0x09, 0x00, 0xfe], LONG_LEN));
+
+    let raw = Keychron::new(&mut node, Dialect::EightK)
+        .button(0x08)
+        .expect("the reply was queued");
+
+    assert_eq!(raw, RawButton { kind: 0x09, data: [0x00, 0xfe, 0x00] });
+}
+
+/// "back front - shortcut key (brightness up)", 2026-12-05, cut at the last data
+/// byte. The trailing `00` is the device's padding, as captured.
+const BUTTON_3_SHORTCUT: [u8; 7] = [0x62, 0x03, 0x00, 0x08, 0x0c, 0x6f, 0x00];
+
+/// The fake mouse always pads to 63, so `button()` can't reach this branch.
+/// A short slice must not index past the end or come back half-zeroed.
+#[test]
+fn a_truncated_button_reply_is_an_error() {
+    for len in 0..7 {
+        let err = RawButton::parse(&BUTTON_3_SHORTCUT[..len])
+            .expect_err(&format!("{len} bytes can't hold kind and three data bytes, but parsed"));
+        assert!(matches!(err, Error::InvalidValue { .. }), "{len} bytes: got {err:?}");
+    }
+}
+
+/// Seven bytes is exactly enough. Catches a `<=` in the length check.
+#[test]
+fn a_seven_byte_button_reply_parses() {
+    assert_eq!(
+        RawButton::parse(&BUTTON_3_SHORTCUT).expect("seven bytes"),
+        RawButton { kind: 0x08, data: [0x0c, 0x6f, 0x00] }
+    );
 }
 
 /// `TX B3: 52 08 00 01 10`, `RX B6: e4 00 52`.
@@ -916,7 +1071,7 @@ fn set_button_sends_the_captured_packet() {
     reply(&mouse, &frame(0xb6, &[0xe4, 0x00, 0x52], SHORT_LEN));
 
     Keychron::new(&mut node, Dialect::EightK)
-        .set_button(0x08, 0x01, 0x10)
+        .set_button(0x08, RawButton { kind: 0x01, data: [0x10, 0x00, 0x00] })
         .expect("acked");
 
     assert_eq!(
