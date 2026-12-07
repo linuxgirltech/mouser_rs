@@ -928,6 +928,30 @@ fn set_dpi_rejects_values_off_the_slider() {
     }
 }
 
+/// Synthetic. Unused slots repeat the last level: after a three-stage write
+/// (2026-11-29) base info read back `1400 1800 2400 2400 2400`, so sending that
+/// makes the wire match what the mouse stores. The configurator sent the old
+/// values instead (`.. 60 09 80 0c 88 13 03`); a driver would have to read
+/// first to do that. Pad with zeros instead and this vector changes.
+#[test]
+fn set_dpi_pads_unused_slots_with_the_last_level() {
+    let (mut node, mouse) = fake_mouse();
+    reply(&mouse, &frame(0xb6, &[0xe4, 0x00, 0x40], SHORT_LEN));
+
+    Keychron::new(&mut node, Dialect::EightK)
+        .set_dpi(&[1400, 1800, 2400], 2)
+        .expect("acked");
+
+    assert_eq!(
+        sent(&mouse),
+        frame(
+            0xb5,
+            &[0x40, 0x02, 0x02, 0x02, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x60, 0x09, 0x60, 0x09, 0x03],
+            20
+        )
+    );
+}
+
 /// `TX B5: 41 02 02 00 01 02 03 04 05 06`, `RX B6: e4 00 41`.
 #[test]
 fn set_report_rate_sends_the_captured_packet() {
@@ -1077,5 +1101,164 @@ fn set_button_sends_the_captured_packet() {
     assert_eq!(
         sent(&mouse),
         frame(0xb3, &[0x52, 0x08, 0x00, 0x01, 0x10], 63)
+    );
+}
+
+/// `0x00..=0x0f` all answered on 2026-12-05; nothing past that was tried.
+#[test]
+fn set_button_rejects_an_index_past_the_last_slot() {
+    for index in [0x10, 0x11, 0xff] {
+        let (mut node, mouse) = fake_mouse();
+
+        let err = Keychron::new(&mut node, Dialect::EightK)
+            .set_button(index, RawButton { kind: 0x01, data: [0x10, 0x00, 0x00] })
+            .expect_err("past slot 0x0f");
+
+        expect_invalid(&err);
+        assert_nothing_sent(&mouse);
+    }
+}
+
+/// Synthetic: `0x0f` is the last slot and must go out, which catches a `>`
+/// for `>=`. Three non-zero data bytes (`02`/`fe` as seen after kind 1) so
+/// a dropped byte can't hide in the padding, as it could in `52 08 00 01 10`.
+#[test]
+fn set_button_sends_the_last_slot_with_every_data_byte() {
+    let (mut node, mouse) = fake_mouse();
+    reply(&mouse, &frame(0xb6, &[0xe4, 0x00, 0x52], SHORT_LEN));
+
+    Keychron::new(&mut node, Dialect::EightK)
+        .set_button(0x0f, RawButton { kind: 0x01, data: [0x10, 0x02, 0xfe] })
+        .expect("acked");
+
+    assert_eq!(
+        sent(&mouse),
+        frame(0xb3, &[0x52, 0x0f, 0x00, 0x01, 0x10, 0x02, 0xfe], 63)
+    );
+}
+
+// ------------------------------------------------------------ dialect table ---
+//
+// Literals from the captures, never from the constants the table is built
+// from. M5 8K: captures/keychron-m5-8k/. M6: captures/keychron-m6/, 2026-12-07.
+
+#[test]
+fn the_8k_table_is_the_report_transport_on_b3_to_b6() {
+    let spec = Dialect::EightK.spec().expect("captured");
+
+    assert_eq!(spec.transport, Transport::Reports { ack_report: 0xb6 });
+    assert_eq!(spec.long, ChannelSpec { out_report: 0xb3, in_report: 0xb4, payload_len: 63 });
+    assert_eq!(spec.short, ChannelSpec { out_report: 0xb5, in_report: 0xb6, payload_len: 20 });
+}
+
+/// `FSET 51 07 ..` then `FGET 51 51 07 ..`: one report each way.
+#[test]
+fn the_1k_table_is_feature_reports_51_and_52() {
+    let spec = Dialect::OneK.spec().expect("captured");
+
+    assert_eq!(spec.transport, Transport::Feature);
+    assert_eq!(spec.long, ChannelSpec { out_report: 0x52, in_report: 0x52, payload_len: 64 });
+    assert_eq!(spec.short, ChannelSpec { out_report: 0x51, in_report: 0x51, payload_len: 20 });
+}
+
+/// The 8K asks `02` (short) and `06` (long); the M6 asks `06` and `07`, both
+/// short. `06` means different things on the two.
+#[test]
+fn descriptor_and_base_info_opcodes_differ_by_dialect() {
+    let eight_k = Dialect::EightK.spec().expect("captured");
+    let one_k = Dialect::OneK.spec().expect("captured");
+
+    assert_eq!(eight_k.get_descriptor, (Channel::Short, 0x02));
+    assert_eq!(eight_k.get_base_info, (Channel::Long, 0x06));
+    assert_eq!(one_k.get_descriptor, (Channel::Short, 0x06));
+    assert_eq!(one_k.get_base_info, (Channel::Short, 0x07));
+}
+
+#[test]
+fn channel_picks_the_matching_spec() {
+    let spec = Dialect::OneK.spec().expect("captured");
+
+    assert_eq!(spec.channel(Channel::Long).out_report, 0x52);
+    assert_eq!(spec.channel(Channel::Short).out_report, 0x51);
+}
+
+/// `41 02 02 00 01 02 03 04 05 06` on the 8K, `41 00 00 00 01 02` on the M6.
+/// `42 01 01 01 01 00 01 00 02` and `42 01 01 02 01 00 02`.
+#[test]
+fn the_setter_tails_are_as_captured() {
+    let eight_k = Dialect::EightK.spec().expect("captured");
+    let one_k = Dialect::OneK.spec().expect("captured");
+
+    assert_eq!(eight_k.polling_tail, &[0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06]);
+    assert_eq!(one_k.polling_tail, &[0x00, 0x01, 0x02]);
+    assert_eq!(eight_k.sys_features_tail, &[0x00, 0x01, 0x00, 0x02]);
+    assert_eq!(one_k.sys_features_tail, &[0x00, 0x02]);
+}
+
+/// 8000 Hz on the 8K; 1000 Hz on the M6, full speed's ceiling.
+#[test]
+fn rate_count_stops_at_each_dialects_top_rate() {
+    let eight_k = Dialect::EightK.spec().expect("captured");
+    let one_k = Dialect::OneK.spec().expect("captured");
+
+    assert_eq!(REPORT_RATES[eight_k.rate_count - 1], 8000);
+    assert_eq!(REPORT_RATES[one_k.rate_count - 1], 1000);
+}
+
+#[test]
+fn uncaptured_dialects_have_no_table() {
+    assert_eq!(Dialect::FourK.spec(), None);
+    assert_eq!(Dialect::EightKNordic.spec(), None);
+}
+
+// ------------------------------------------------- 1K vectors, shared parsers ---
+//
+// The point of the split: these parsers don't know which dialect they're in.
+
+/// M6 connect, `FGET 51 51 07 00 22 22 02 ..`, report ID dropped.
+const BASE_INFO_1K: [u8; 20] = [
+    0x07, 0x00, 0x22, 0x22, 0x02, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0x88, 0x13,
+    0x75, 0x05, 0x08, 0x00, 0x00,
+];
+
+/// Bits 5-6 of byte 15 (`0x60`) aren't decoded and land in `sensor_flags` as
+/// `0b11_000`. The three known toggles are still bits 0-2.
+#[test]
+fn base_info_parses_the_1k_reply() {
+    let info = BaseInfo::parse(&BASE_INFO_1K).expect("20 bytes");
+
+    assert_eq!(
+        info,
+        BaseInfo {
+            active_profile: 0,
+            polling_wired: 2,
+            polling_wireless: 2,
+            active_dpi: 2,
+            dpi: [1400, 1800, 2400, 3200, 5000],
+            lift_off: 1,
+            sensor_flags: 0b11_101,
+        }
+    );
+}
+
+/// `FGET 51 51 06 01 00 34 34 3f d0 07 01 00 64 01`, report ID dropped.
+#[test]
+fn descriptor_parses_the_1k_reply() {
+    let reply = [0x06, 0x01, 0x00, 0x34, 0x34, 0x3f, 0xd0, 0x07, 0x01, 0x00, 0x64, 0x01];
+
+    assert_eq!(
+        Descriptor::parse(&reply).expect("12 bytes"),
+        Descriptor { protocol: 1, vendor: 0x3434, product: 0xd03f, firmware: (1, 0, 7) }
+    );
+}
+
+/// "front button to F1": `FGET 52 52 62 03 00 02 00 3a`, report ID dropped.
+#[test]
+fn raw_button_parses_the_1k_reply() {
+    let reply = [0x62, 0x03, 0x00, 0x02, 0x00, 0x3a, 0x00];
+
+    assert_eq!(
+        RawButton::parse(&reply).expect("7 bytes"),
+        RawButton { kind: 0x02, data: [0x00, 0x3a, 0x00] }
     );
 }

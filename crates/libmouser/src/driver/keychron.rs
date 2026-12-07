@@ -32,6 +32,7 @@
 use std::time::{Duration, Instant};
 
 use crate::descriptor::ReportDescriptor;
+use crate::driver::c18::NUM_BUTTONS;
 use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult};
 use crate::error::{Error, Result};
 use crate::hid::HidrawDevice;
@@ -278,12 +279,14 @@ const MAX_SKIPPED_REPORTS: usize = 64;
 
 // ------------------------------------------------------------------ dialect ---
 
-/// Only `EightK` has been seen. `FourK` and `EightKNordic` use report 0, 64-byte
-/// buffers and a checksum, so they aren't near misses.
+/// `EightK` and `OneK` have been seen; see [`DialectSpec`] for how they differ.
+/// `FourK` and `EightKNordic` use report 0, 64-byte buffers and a checksum, so
+/// they aren't near misses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dialect {
     /// Report `0xB3`/`0xB5`, no checksum. The M5 8K. The only one supported.
     EightK,
+    /// Feature reports `0x51`/`0x52`. The M6 (`3434:d03f`), captured 2026-12-07.
     OneK,
     FourK,
     EightKNordic,
@@ -296,7 +299,124 @@ impl Dialect {
             Dialect::OneK => Err(Error::Unsupported("the 8k dialect this driver implements; it speaks 1K")),
             Dialect::FourK => Err(Error::Unsupported("the 8K dialect this driver implements; it speaks 4K - report id 0, 64-byte buffers, trailing checksum")),
             Dialect::EightKNordic => Err(Error::Unsupported("the 8K dialect this driver implements; it speaks 8K-Nordic - report id 0, 64-byte buffers, trailing checksum")),
-            Dialect::EightK => Ok(()) 
+            Dialect::EightK => Ok(())
+        }
+    }
+}
+
+// ------------------------------------------------------------ dialect table ---
+//
+// What differs between dialects, as data. The commands above (`40 41 42 52 61
+// 62`), the base info and descriptor layouts and `62 <index> 00 <kind> <data>`
+// are shared. M6 capture: captures/keychron-m6/.
+
+/// The 1K config node's usage page. The M5 8K has a `0x8c` node too (its 2.4G
+/// bridge, `B1`/`B2` only), so also require feature report [`REPORT_1K_SHORT`].
+pub const CONFIG_USAGE_PAGE_1K: u16 = 0x008c;
+
+/// 1K: 20-byte feature report, both directions.
+pub const REPORT_1K_SHORT: u8 = 0x51;
+/// 1K: 64-byte feature report, both directions. Button commands.
+pub const REPORT_1K_LONG: u8 = 0x52;
+/// Payload bytes in [`REPORT_1K_LONG`], excluding the report ID. One more than
+/// the 8K's [`LONG_LEN`].
+pub const LONG_LEN_1K: usize = 64;
+/// Payload bytes in [`REPORT_1K_SHORT`], excluding the report ID.
+pub const SHORT_LEN_1K: usize = 20;
+
+/// 1K descriptor: `06 01 00 34 34 3f d0 07 01 00 64 01`. Same layout as the
+/// 8K's [`OP_GET_DESCRIPTOR`] reply; protocol 1 where the 8K says 4.
+pub const OP_GET_DESCRIPTOR_1K: u8 = 0x06;
+/// 1K base info, on the short report. Same layout as [`OP_GET_BASE_INFO`]
+/// through byte 16; 20 bytes, so nothing past it.
+pub const OP_GET_BASE_INFO_1K: u8 = 0x07;
+/// 1K: `36` answers `36 09 03`, the payload the 8K's `0b 02` answers. Unknown.
+pub const OP_UNKNOWN_36_1K: u8 = 0x36;
+/// 1K factory reset: `43 08`. The configurator then sent `0b aa`, which took
+/// ~460 ms to answer, and waited 3 s before reading again.
+pub const OP_FACTORY_RESET_1K: u8 = 0x43;
+
+/// How a dialect moves a command and its answer. Which variant decides what
+/// `request()` and `send()` do; the fields are what they need to do it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transport {
+    /// Output report out, input report back, queued on the fd alongside
+    /// anything else the device sends. Setters are ACKed on `ack_report`.
+    Reports { ack_report: u8 },
+    /// SET_FEATURE, then GET_FEATURE on the same report. Answers in the call,
+    /// nothing queued. A setter's answer is the report ID alone: no status, so
+    /// read back to confirm.
+    Feature,
+}
+
+/// One channel's report IDs and payload length. Equal IDs on a feature
+/// transport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChannelSpec {
+    pub out_report: u8,
+    pub in_report: u8,
+    /// Excluding the report ID.
+    pub payload_len: usize,
+}
+
+/// Everything that differs between two dialects that share a command set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DialectSpec {
+    pub transport: Transport,
+    pub long: ChannelSpec,
+    pub short: ChannelSpec,
+    pub get_descriptor: (Channel, u8),
+    pub get_base_info: (Channel, u8),
+    /// How many leading [`REPORT_RATES`] entries this dialect accepts.
+    pub rate_count: usize,
+    /// After the two rate indices in [`OP_SET_POLLING_RATE`], as captured.
+    /// Looks like the accepted indices, but the 8K's has seven for six rates.
+    pub polling_tail: &'static [u8],
+    /// After the four sensor bytes in [`OP_SET_SYS_FEATURES`], as captured.
+    pub sys_features_tail: &'static [u8],
+}
+
+impl DialectSpec {
+    pub const fn channel(&self, channel: Channel) -> ChannelSpec {
+        match channel {
+            Channel::Long => self.long,
+            Channel::Short => self.short,
+        }
+    }
+}
+
+/// M5 8K, 2026-11-29 and 2026-12-05.
+pub const EIGHT_K: DialectSpec = DialectSpec {
+    transport: Transport::Reports { ack_report: REPORT_SHORT_IN },
+    long: ChannelSpec { out_report: REPORT_LONG_OUT, in_report: REPORT_LONG_IN, payload_len: LONG_LEN },
+    short: ChannelSpec { out_report: REPORT_SHORT_OUT, in_report: REPORT_SHORT_IN, payload_len: SHORT_LEN },
+    get_descriptor: (Channel::Short, OP_GET_DESCRIPTOR),
+    get_base_info: (Channel::Long, OP_GET_BASE_INFO),
+    rate_count: 6,
+    polling_tail: &[0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06],
+    // `<x>` was `02` in the latest capture, `01` once before.
+    sys_features_tail: &[0x00, 0x01, 0x00, 0x02],
+};
+
+/// M6, 2026-12-07. Full-speed USB, so 1000 Hz is the ceiling.
+pub const ONE_K: DialectSpec = DialectSpec {
+    transport: Transport::Feature,
+    long: ChannelSpec { out_report: REPORT_1K_LONG, in_report: REPORT_1K_LONG, payload_len: LONG_LEN_1K },
+    short: ChannelSpec { out_report: REPORT_1K_SHORT, in_report: REPORT_1K_SHORT, payload_len: SHORT_LEN_1K },
+    get_descriptor: (Channel::Short, OP_GET_DESCRIPTOR_1K),
+    get_base_info: (Channel::Short, OP_GET_BASE_INFO_1K),
+    rate_count: 3,
+    polling_tail: &[0x00, 0x01, 0x02],
+    sys_features_tail: &[0x00, 0x02],
+};
+
+impl Dialect {
+    /// `None` for the dialects no capture covers yet.
+    pub const fn spec(self) -> Option<&'static DialectSpec> {
+        match self {
+            Dialect::EightK => Some(&EIGHT_K),
+            Dialect::OneK => Some(&ONE_K),
+            Dialect::FourK | Dialect::EightKNordic => None,
         }
     }
 }
@@ -548,20 +668,58 @@ impl<'a> Keychron<'a> {
         BaseInfo::parse(&payload)
     }
 
-    /// No per-level setter, so every level goes out. Re-read first: the mouse's own
-    /// buttons change DPI behind our back. Plain `u16` LE, no calibration.
+    /// No per-level setter, so every level goes out. Callers should re-read first.
+    /// Plain `u16` LE, no calibration.
     pub fn set_dpi(&mut self, levels: &[u16], active: u8) -> Result<()> {
-        todo!()
+        if levels.len() > NUM_RESOLUTIONS {
+            return Err(Error::invalid("dpi", format!("levels length {} doesn't line up with {NUM_RESOLUTIONS}", levels.len())));
+        }
+        if usize::from(active) >= levels.len() {
+            return Err(Error::invalid("active DPI level", format!("{active} is past the last of {} levels", levels.len())));
+        };
+        for (i, &level) in levels.iter().enumerate() {
+            let dpi = u32::from(level);
+            if !(DPI_MIN..=DPI_MAX).contains(&dpi) {
+                return Err(Error::invalid("dpi", format!("stage {i}: {dpi} is outside {DPI_MIN}..={DPI_MAX}")));
+            }
+            if dpi % DPI_STEP != 0 {
+                return Err(Error::invalid("dpi", format!("stage {i}: {dpi} is not a multiple of {DPI_STEP}")));
+            }
+        }
+        let mut args = Vec::with_capacity(14);
+        args.extend_from_slice(&[active; 3]);
+        let last = levels.last().copied().expect("validated non-empty");
+        for slot in 0..NUM_RESOLUTIONS {
+            let value = levels.get(slot).copied().unwrap_or(last);
+            args.extend_from_slice(&value.to_le_bytes());
+        }
+        args.push(levels.len() as u8);
+        let request = Request::new(Channel::Short, OP_SET_DPI, &args)?;
+        self.send(&request)
     }
 
     /// `index` is into [`REPORT_RATES`], not a rate in Hz.
     pub fn set_report_rate(&mut self, index: u8) -> Result<()> {
-        todo!()
+        // TODO: per-dialect bound
+        if usize::from(index) >= REPORT_RATES.len() {
+            return Err(Error::invalid("report rate", format!("{index:#04x}: out of bound of {}", REPORT_RATES.len())));
+        }
+        let mut args = Vec::with_capacity(9);
+        args.extend_from_slice(&[index; 2]);
+        args.extend_from_slice(EIGHT_K.polling_tail);
+        let request = Request::new(Channel::Short, OP_SET_POLLING_RATE, &args)?;
+        self.send(&request)
     }
 
     /// Switch profile. The wire carries the count alongside the index.
     pub fn set_active_profile(&mut self, index: u8) -> Result<()> {
-        todo!()
+        if usize::from(index) >= NUM_PROFILES {
+            return Err(Error::invalid("active profile", format!("{index:#04x} out of bounds {}", NUM_PROFILES)));
+        }
+        let count = NUM_PROFILES as u8;
+        let args = [index, count];
+        let request = Request::new(Channel::Short, OP_SET_PROFILE, &args)?;
+        self.send(&request)
     }
 
     /// Read one button code as a RawButton
@@ -572,7 +730,13 @@ impl<'a> Keychron<'a> {
     }
 
     pub fn set_button(&mut self, index: u8, raw: RawButton) -> Result<()> {
-        todo!()
+        if index >= NUM_BUTTON_SLOTS {
+            return Err(Error::invalid("button index", format!("{index:#04x} is past the last slot, {:#04x}", NUM_BUTTON_SLOTS - 1)));
+        }
+
+        let args = [index, 0x00, raw.kind, raw.data[0], raw.data[1], raw.data[2]];
+        let request = Request::new(Channel::Long, OP_SET_BUTTON, &args)?;
+        self.send(&request)
     }
 }
 
