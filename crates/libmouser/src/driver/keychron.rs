@@ -242,6 +242,8 @@ pub const BUTTON_KIND: usize = 3;
 pub const BUTTON_DATA: usize = 4;
 pub const BUTTON_DATA_LEN: usize = 3;
 
+pub const NUM_BUTTON_SLOTS: u8 = 16;
+
 /// Indexed by wire value. Goes to 8000 Hz, so nothing shared should assume 1000 is the max.
 pub const REPORT_RATES: [u32; 6] = [125, 500, 1000, 2000, 4000, 8000];
 
