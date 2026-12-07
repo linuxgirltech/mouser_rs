@@ -32,7 +32,6 @@
 use std::time::{Duration, Instant};
 
 use crate::descriptor::ReportDescriptor;
-use crate::driver::c18::NUM_BUTTONS;
 use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult};
 use crate::error::{Error, Result};
 use crate::hid::HidrawDevice;
