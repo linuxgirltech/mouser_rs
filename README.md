@@ -7,22 +7,6 @@ devices.
 - **`libmouser`** — device model, `.device` database, hidraw access, drivers.
 - **`mouserd`** — exposes it over D-Bus.
 
-## Status
-
-**Skeleton.** It compiles and is clippy-clean; it does nothing. Every
-behavioural body is `todo!()`. No driver is implemented, so `mouserd` finds no
-devices — and `run()` is itself `todo!()`, so it exits by panicking.
-
-What is filled in, because getting it wrong costs more than writing it:
-
-- D-Bus wire values and property types (`types.rs`, the `#[interface]` impls)
-- struct shapes and trait signatures
-- the kernel ABI reference for the hidraw ioctls (`hid.rs` module docs)
-- the HID++ 2.0 framing rules (`driver/hidpp20.rs` module docs)
-- packaging: D-Bus policy, systemd unit, dev udev rule
-- `.device` entries for the hardware in `devices/`
-
-Deliberately *not* filled in: all of it is yours.
 
 ## Layout
 
