@@ -873,12 +873,8 @@ fn the_mx_vertical_reveals_which_device_index_its_replies_carry() {
 
 const M5_8K: (u16, u16) = (0x3434, 0xd048);
 
-/// `06 c1 ff` (page 0xFFC1) and `85 b3`. Four other nodes share the vid/pid.
-fn speaks_keychron(descriptor: &[u8]) -> bool {
-    let has = |needle: &[u8]| descriptor.windows(needle.len()).any(|w| w == needle);
-    has(&[0x06, 0xc1, 0xff]) && has(&[0x85, 0xb3])
-}
-
+/// Picks with the driver's own `speaks_keychron`, so every test below also
+/// checks it against the real five nodes. Four of them share the vid/pid.
 fn m5_8k_device() -> HidrawDevice {
     let path = enumerate()
         .expect("enumerate should work on a live system")
@@ -888,13 +884,52 @@ fn m5_8k_device() -> HidrawDevice {
                 return false;
             };
             let info = dev.info();
-            (info.vendor, info.product) == M5_8K
-                && dev.report_descriptor().is_ok_and(|d| speaks_keychron(&d))
+            if (info.vendor, info.product) != M5_8K {
+                return false;
+            }
+            match Keychron::speaks_keychron(&dev) {
+                Ok(claimed) => {
+                    println!("{}: claimed {claimed}", node.devnode.display());
+                    claimed
+                }
+                // Printed, not panicked: a bad node shouldn't hide the right one.
+                Err(err) => {
+                    println!("{}: {err}", node.devnode.display());
+                    false
+                }
+            }
         })
         .map(|node| node.devnode)
         .expect("no M5 8K config node (page 0xffc1, report 0xb3)");
     println!("config node: {}", path.display());
     HidrawDevice::open(&path).expect("data/udev/70-mouser-dev.rules should grant access")
+}
+
+/// The live version of the unit test: of every node with the M5 8K's vid/pid,
+/// `speaks_keychron` says yes to exactly one, and errors on none.
+#[test]
+#[ignore = "requires the M5 8K"]
+fn keychron_speaks_keychron_claims_one_node() {
+    let mut claimed = Vec::new();
+    let mut seen = 0;
+    for node in enumerate().expect("enumerate") {
+        let Ok(dev) = HidrawDevice::open(&node.devnode) else {
+            continue;
+        };
+        let info = dev.info();
+        if (info.vendor, info.product) != M5_8K {
+            continue;
+        }
+        seen += 1;
+        let yes = Keychron::speaks_keychron(&dev)
+            .unwrap_or_else(|err| panic!("{}: {err}", node.devnode.display()));
+        println!("{}: {yes}", node.devnode.display());
+        if yes {
+            claimed.push(node.devnode);
+        }
+    }
+    assert_eq!(seen, 5, "the M5 8K wired has five nodes");
+    assert_eq!(claimed.len(), 1, "claimed {claimed:?}");
 }
 
 #[test]

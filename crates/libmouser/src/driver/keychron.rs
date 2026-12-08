@@ -590,7 +590,14 @@ impl<'a> Keychron<'a> {
 
     /// Five nodes share the vid/pid, so this picks: exact page plus report `0xB3`.
     pub fn speaks_keychron(hidraw: &HidrawDevice) -> Result<bool> {
-        todo!()
+        let descriptor = ReportDescriptor::parse(&hidraw.report_descriptor()?)?;
+        Ok(Self::is_config_descriptor(&descriptor))
+    }
+
+    /// The decision half of [`Keychron::speaks_keychron`], apart from the ioctl
+    /// so tests can feed it captured descriptors.
+    pub fn is_config_descriptor(descriptor: &ReportDescriptor) -> bool {
+        descriptor.has_usage_page(CONFIG_USAGE_PAGE) && descriptor.has_report(REPORT_LONG_OUT)
     }
 
     /// Skips replies to other requests, with a bound and a deadline: four of the

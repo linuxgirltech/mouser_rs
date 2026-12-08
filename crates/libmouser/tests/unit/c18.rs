@@ -462,7 +462,6 @@ fn write_table_sends_neither_primer_nor_table_when_the_prepare_fails() {
 
 /// What probe should build: two profiles (first active), 1000 Hz, five
 /// resolutions (first active), eleven buttons, one LED. Nothing dirty.
-
 fn clean_device() -> Device {
     let mut device = Device::new(ModelId::new(BusType::Usb, 0x12c9, 0x2003), "SOAI C18", "c18");
     for profile_index in 0..2u32 {
