@@ -13,8 +13,8 @@ use std::time::Duration;
 use libmouser::descriptor::ReportDescriptor;
 use libmouser::driver::c18::{C18, Command, NUM_RESOLUTIONS, OP_SET_DPI_STAGE};
 use libmouser::driver::keychron::{
-    BaseInfo, Channel, DPI_MAX, DPI_STEP, Dialect, INFO_DPI_COUNT, Keychron, OP_GET_BASE_INFO,
-    OP_GET_BUTTON, Request,
+    BaseInfo, Channel, DPI_MAX, DPI_STEP, Dialect, INFO_DPI_COUNT, Keychron, KeychronDriver,
+    OP_GET_BASE_INFO, OP_GET_BUTTON, REPORT_RATES, Request,
 };
 use libmouser::driver::hidpp20::{
     DEVICE_INDEX_WIRED, FEATURE_ADJUSTABLE_DPI, FEATURE_COLOR_LED_EFFECTS,
@@ -23,7 +23,8 @@ use libmouser::driver::hidpp20::{
 };
 use libmouser::enumerate::{HotplugEvent, Monitor, enumerate};
 use libmouser::hid::HID_MAX_DESCRIPTOR_SIZE;
-use libmouser::{BusType, HidrawDevice};
+use libmouser::driver::ProbeContext;
+use libmouser::{BusType, DeviceDb, Driver, Error, HidrawDevice};
 
 /// Vendor and product of the development device.
 const G502: (u16, u16) = (0x046d, 0xc08b);
@@ -1076,4 +1077,59 @@ fn keychron_set_dpi_round_trips() {
     assert_eq!(restored_count, count, "stage count after restore");
     assert_eq!(&restored.dpi[..count], original.as_slice(), "levels after restore");
     assert_eq!(restored.active_dpi, active, "active stage after restore");
+}
+
+/// Probes every node with the M5 8K's vid/pid, as the daemon will: one is
+/// claimed, the rest are `ProbeFailed`. Then checks the claimed device against
+/// base info read separately. Read-only.
+#[test]
+#[ignore = "requires the M5 8K"]
+fn keychron_probe_claims_the_config_node_and_reads_it() {
+    let db = DeviceDb::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
+        .expect("device database");
+    let entry = db
+        .find(BusType::Usb, M5_8K.0, M5_8K.1)
+        .expect("devices/keychron-m5-8k.device");
+
+    let mut claimed = Vec::new();
+    for node in enumerate().expect("enumerate") {
+        let Ok(mut dev) = HidrawDevice::open(&node.devnode) else {
+            continue;
+        };
+        if (dev.info().vendor, dev.info().product) != M5_8K {
+            continue;
+        }
+        match KeychronDriver.probe(ProbeContext { entry, hidraw: &mut dev }) {
+            Ok(result) => claimed.push((node.devnode, result.device)),
+            Err(err @ Error::ProbeFailed { .. }) => println!("{}: {err}", node.devnode.display()),
+            Err(err) => panic!("{}: {err}", node.devnode.display()),
+        }
+    }
+    assert_eq!(claimed.len(), 1, "claimed {:?}", claimed.iter().map(|c| &c.0).collect::<Vec<_>>());
+    let (path, device) = claimed.pop().unwrap();
+    println!("claimed {}", path.display());
+
+    let (info, count) = keychron_dpi(&mut HidrawDevice::open(&path).expect("reopen"));
+
+    assert_eq!(device.name, "Keychron M5 8K");
+    assert_eq!(device.driver, "keychron");
+    assert_eq!(device.devnode.as_deref(), Some(path.as_path()));
+    assert_eq!(device.profiles.len(), 5);
+
+    let active: Vec<_> = device.profiles.iter().filter(|p| p.is_active).collect();
+    assert_eq!(active.len(), 1, "one active profile");
+    let profile = active[0];
+    assert_eq!(profile.index, u32::from(info.active_profile));
+    assert_eq!(profile.report_rate, REPORT_RATES[usize::from(info.polling_wired)]);
+
+    let dpis: Vec<u32> = profile.resolutions.iter().map(|r| r.dpi.x()).collect();
+    let expected: Vec<u32> = info.dpi[..count].iter().map(|&d| u32::from(d)).collect();
+    assert_eq!(dpis, expected, "resolutions vs base info");
+    let active_res: Vec<u32> = profile.resolutions.iter().filter(|r| r.is_active).map(|r| r.index).collect();
+    assert_eq!(active_res, vec![u32::from(info.active_dpi)]);
+
+    assert_eq!(profile.buttons.len(), 8);
+    for button in &profile.buttons {
+        println!("button {}: {:?}", button.index, button.action);
+    }
 }

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::hid::HidInfo;
-use crate::types::BusType;
+use crate::types::{ActionType, BusType, Dpi};
 
 /// Base info on profile 1, 2000 Hz, stage 3 of 5 at 2400, lift-off 2.0 mm.
 /// Only the decoded prefix; the rest of the report was zero.
@@ -1353,4 +1353,258 @@ fn raw_button_parses_the_1k_reply() {
         RawButton::parse(&reply).expect("7 bytes"),
         RawButton { kind: 0x02, data: [0x00, 0x3a, 0x00] }
     );
+}
+
+// -------------------------------------------------------------- decode_button ---
+
+fn raw(kind: u8, data: [u8; BUTTON_DATA_LEN]) -> RawButton {
+    RawButton { kind, data }
+}
+
+/// Kind 1's first data byte is a HID button mask, one bit per button, so bit
+/// n is libratbag button n + 1. `02`..`10` are labelled in the M5 8K captures;
+/// `01` (left) follows from the pattern.
+#[test]
+fn a_mouse_kind_single_bit_is_buttons_1_to_5() {
+    let cases = [(0x01, 1), (0x02, 2), (0x04, 3), (0x08, 4), (0x10, 5)];
+    for (mask, button) in cases {
+        assert_eq!(
+            decode_button(raw(0x01, [mask, 0x00, 0x00])),
+            ButtonAction::Button(button),
+            "mask {mask:#04x}"
+        );
+    }
+}
+
+/// `RX B4: 62 08 00 01 10`, labelled Forward.
+#[test]
+fn the_captured_forward_reply_decodes_to_button_5() {
+    let reply = RawButton::parse(&[0x62, 0x08, 0x00, 0x01, 0x10, 0x00, 0x00]).expect("parse");
+    assert_eq!(decode_button(reply), ButtonAction::Button(5));
+}
+
+/// Synthetic. No bit, or two at once, isn't one button.
+#[test]
+fn a_mouse_kind_without_exactly_one_button_bit_is_unknown() {
+    for mask in [0x00, 0x03, 0x18] {
+        assert_eq!(
+            decode_button(raw(0x01, [mask, 0x00, 0x00])),
+            ButtonAction::Unknown,
+            "mask {mask:#04x}"
+        );
+    }
+}
+
+/// `02 00 0a` was "keyboard key g" on the M5 8K; `00 3a` F1 and `00 48` Pause
+/// on the M6. evdev: KEY_G 34, KEY_F1 59, KEY_PAUSE 119.
+#[test]
+fn a_key_kind_without_a_modifier_is_that_key() {
+    let cases = [(0x0a, 34), (0x3a, 59), (0x48, 119)];
+    for (usage, keycode) in cases {
+        assert_eq!(
+            decode_button(raw(0x02, [0x00, usage, 0x00])),
+            ButtonAction::Key(keycode),
+            "usage {usage:#04x}"
+        );
+    }
+}
+
+/// Synthetic: Shift+G. `ButtonAction::Key` holds one keycode, so a modifier
+/// can't ride along. Not a macro yet either.
+#[test]
+fn a_key_kind_with_a_modifier_is_unknown_for_now() {
+    assert_eq!(decode_button(raw(0x02, [0x02, 0x0a, 0x00])), ButtonAction::Unknown);
+}
+
+/// `03 e9` / `03 ea`, labelled volume up / down on the M6. evdev:
+/// KEY_VOLUMEUP 115, KEY_VOLUMEDOWN 114.
+#[test]
+fn a_consumer_kind_is_the_consumer_key() {
+    assert_eq!(decode_button(raw(0x03, [0xe9, 0x00, 0x00])), ButtonAction::Key(115));
+    assert_eq!(decode_button(raw(0x03, [0xea, 0x00, 0x00])), ButtonAction::Key(114));
+}
+
+/// The live M5 8K read kind 0 on every slot (2026-12-08) with leftovers like
+/// `0c 6f` from earlier remaps. Decoding that data would show stale bindings.
+#[test]
+fn the_default_kind_is_unknown_whatever_its_data() {
+    for data in [[0x01, 0x00, 0x00], [0x0c, 0x6f, 0x00], [0x00, 0x00, 0x00]] {
+        assert_eq!(decode_button(raw(0x00, data)), ButtonAction::Unknown, "{data:02x?}");
+    }
+}
+
+/// Kind 9 was seen with no data and no label; `7f` was never seen.
+#[test]
+fn unlabelled_kinds_are_unknown() {
+    assert_eq!(decode_button(raw(0x09, [0x00; 3])), ButtonAction::Unknown);
+    assert_eq!(decode_button(raw(0x7f, [0x01, 0x00, 0x00])), ButtonAction::Unknown);
+}
+
+// ------------------------------------------------------------------ profiles ---
+
+fn info(bytes: &[u8]) -> BaseInfo {
+    BaseInfo::parse(bytes).expect("captured base info parses")
+}
+
+/// One per `OBSERVED_BUTTON_INDICES` slot: right, middle, "g", F1, volume up,
+/// a kind-0 leftover, forward, an unlabelled kind.
+fn eight_buttons() -> Vec<RawButton> {
+    vec![
+        raw(0x01, [0x02, 0x00, 0x00]),
+        raw(0x01, [0x04, 0x00, 0x00]),
+        raw(0x02, [0x00, 0x0a, 0x00]),
+        raw(0x02, [0x00, 0x3a, 0x00]),
+        raw(0x03, [0xe9, 0x00, 0x00]),
+        raw(0x00, [0x0c, 0x6f, 0x00]),
+        raw(0x01, [0x10, 0x00, 0x00]),
+        raw(0x09, [0x00, 0x00, 0x00]),
+    ]
+}
+
+fn active(profiles: &[Profile]) -> &Profile {
+    let active: Vec<&Profile> = profiles.iter().filter(|p| p.is_active).collect();
+    assert_eq!(active.len(), 1, "exactly one active profile");
+    active[0]
+}
+
+/// The policy: five profiles, the active one filled, four disabled and empty.
+#[test]
+fn probe_exposes_five_profiles_with_only_the_active_one_filled() {
+    let profiles = profiles(&info(&BASE_INFO_2000HZ), 5, &eight_buttons()).expect("profiles");
+
+    assert_eq!(profiles.len(), 5);
+    for (i, profile) in profiles.iter().enumerate() {
+        assert_eq!(profile.index, i as u32, "profiles are in index order");
+        if i == 0 {
+            assert!(profile.is_active && !profile.disabled, "profile 0 is the active one");
+            assert!(!profile.resolutions.is_empty() && !profile.buttons.is_empty());
+        } else {
+            assert!(!profile.is_active && profile.disabled, "profile {i}");
+            assert!(profile.resolutions.is_empty(), "profile {i}: nothing was read");
+            assert!(profile.buttons.is_empty(), "profile {i}: nothing was read");
+        }
+    }
+}
+
+/// Byte 1 of `BASE_INFO_PROFILE_2` is `01`, so the second profile is filled.
+#[test]
+fn the_filled_profile_is_the_one_base_info_names() {
+    let profiles = profiles(&info(&BASE_INFO_PROFILE_2), 5, &eight_buttons()).expect("profiles");
+
+    assert_eq!(active(&profiles).index, 1);
+    assert!(profiles[0].disabled && !profiles[0].is_active);
+    assert!(!profiles[1].disabled);
+}
+
+/// Five stages at 1400 1800 2400 3200 5000, stage 3 (index 2) active.
+#[test]
+fn the_active_profile_has_one_resolution_per_stage() {
+    let profiles = profiles(&info(&BASE_INFO_2000HZ), 5, &eight_buttons()).expect("profiles");
+    let profile = active(&profiles);
+
+    let dpis: Vec<Dpi> = profile.resolutions.iter().map(|r| r.dpi).collect();
+    assert_eq!(
+        dpis,
+        [1400, 1800, 2400, 3200, 5000].map(Dpi::Single).to_vec()
+    );
+    for (i, res) in profile.resolutions.iter().enumerate() {
+        assert_eq!(res.index, i as u32);
+        assert_eq!(res.is_active, i == 2, "resolution {i}");
+        assert_eq!(res.is_default, i == 2, "the stage the mouse is on, resolution {i}");
+    }
+}
+
+/// `[16] = 03`: slots 3 and 4 hold copies of 2400 but aren't stages.
+#[test]
+fn only_the_stages_in_use_become_resolutions() {
+    let profiles = profiles(&info(&BASE_INFO_3_STAGES), 3, &eight_buttons()).expect("profiles");
+
+    let dpis: Vec<Dpi> = active(&profiles).resolutions.iter().map(|r| r.dpi).collect();
+    assert_eq!(dpis, [1400, 1800, 2400].map(Dpi::Single).to_vec());
+}
+
+/// Every resolution offers the full 50..=26000 range in steps of 50.
+#[test]
+fn each_resolution_offers_every_settable_dpi() {
+    let profiles = profiles(&info(&BASE_INFO_2000HZ), 5, &eight_buttons()).expect("profiles");
+
+    for res in &active(&profiles).resolutions {
+        assert_eq!(res.dpis.len(), 520);
+        assert_eq!(res.dpis.first(), Some(&50));
+        assert_eq!(res.dpis.last(), Some(&26_000));
+        assert!(res.dpis.windows(2).all(|w| w[1] - w[0] == 50));
+    }
+}
+
+/// Wired rate index: `3_` is 2000 Hz, `2_` is 1000 Hz.
+#[test]
+fn the_report_rate_is_the_wired_index_in_hz() {
+    let at_2000 = profiles(&info(&BASE_INFO_2000HZ), 5, &eight_buttons()).expect("profiles");
+    let at_1000 = profiles(&info(&BASE_INFO_1000HZ), 5, &eight_buttons()).expect("profiles");
+
+    assert_eq!(active(&at_2000).report_rate, 2000);
+    assert_eq!(active(&at_1000).report_rate, 1000);
+    assert_eq!(active(&at_2000).report_rates, vec![125, 500, 1000, 2000, 4000, 8000]);
+}
+
+/// Byte 15: `1e` has angle snap on, `16` (labelled "angle snap -> off") off.
+#[test]
+fn angle_snapping_comes_from_the_sensor_byte() {
+    let on = profiles(&info(&BASE_INFO_DEC05), 5, &eight_buttons()).expect("profiles");
+    let off = profiles(&info(&BASE_INFO_ANGLE_SNAP_OFF), 5, &eight_buttons()).expect("profiles");
+
+    assert_eq!(active(&on).angle_snapping, 1);
+    assert_eq!(active(&off).angle_snapping, 0);
+}
+
+/// Buttons in `OBSERVED_BUTTON_INDICES` order, decoded, each accepting what
+/// commit will be able to write back: buttons and keys.
+#[test]
+fn the_active_profile_has_one_button_per_observed_index() {
+    let profiles = profiles(&info(&BASE_INFO_2000HZ), 5, &eight_buttons()).expect("profiles");
+    let buttons = &active(&profiles).buttons;
+
+    let actions: Vec<ButtonAction> = buttons.iter().map(|b| b.action.clone()).collect();
+    assert_eq!(
+        actions,
+        vec![
+            ButtonAction::Button(2),
+            ButtonAction::Button(3),
+            ButtonAction::Key(34),
+            ButtonAction::Key(59),
+            ButtonAction::Key(115),
+            ButtonAction::Unknown,
+            ButtonAction::Button(5),
+            ButtonAction::Unknown,
+        ]
+    );
+    for (i, button) in buttons.iter().enumerate() {
+        assert_eq!(button.index, i as u32);
+        assert_eq!(
+            button.action_types,
+            vec![ActionType::Button as u32, ActionType::Key as u32],
+            "button {i}"
+        );
+    }
+}
+
+/// Synthetic: values a healthy mouse never sends. An index past a table
+/// would panic later, so probe refuses up front.
+#[test]
+fn profiles_rejects_what_the_tables_cant_hold() {
+    let good = info(&BASE_INFO_2000HZ);
+    let buttons = eight_buttons();
+
+    let cases: [(&str, BaseInfo, usize, &[RawButton]); 6] = [
+        ("sixth profile", BaseInfo { active_profile: 5, ..good.clone() }, 5, &buttons),
+        ("seventh rate", BaseInfo { polling_wired: 6, ..good.clone() }, 5, &buttons),
+        ("no stages", good.clone(), 0, &buttons),
+        ("six stages", good.clone(), 6, &buttons),
+        ("active stage past the count", BaseInfo { active_dpi: 3, ..good.clone() }, 3, &buttons),
+        ("seven buttons", good, 5, &buttons[..7]),
+    ];
+    for (name, info, count, buttons) in cases {
+        let err = profiles(&info, count, buttons).expect_err(name);
+        assert!(matches!(err, Error::InvalidValue { .. }), "{name}: got {err:?}");
+    }
 }

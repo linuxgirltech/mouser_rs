@@ -32,6 +32,9 @@
 use std::time::{Duration, Instant};
 
 use crate::descriptor::ReportDescriptor;
+use crate::device::Profile;
+use crate::{ActionType, Button, Device, Dpi, ModelId, Resolution, hid_usage};
+use crate::types::ButtonAction;
 use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult};
 use crate::error::{Error, Result};
 use crate::hid::HidrawDevice;
@@ -233,8 +236,10 @@ pub const BUTTON_KIND_KEY: u8 = 0x02;
 /// `<usage page> <usage..>`: brightness up wrote `08 0c 6f`. Seen with page
 /// `07` as `07 08 19`, which reads as Super+V.
 pub const BUTTON_KIND_SHORTCUT: u8 = 0x08;
-// Unlabelled, guesses only: 3 (`ea`, consumer Volume Down?), 5 (`01`/`02`,
-// DPI function; pressing it sent `e2` notifications), 9 (no data, disable?).
+/// One Consumer-page usage: `e9` volume up, `ea` down. Labelled on the M6.
+pub const BUTTON_KIND_CONSUMER: u8 = 0x03;
+// Still guesses: 5 (`01`/`02`/`03`; the M6 labels `02` next DPI, `03`
+// previous, but not whether they wrap), 9 (no data, disable?).
 
 
 /// `62 <index> 00 <kind> <data, 3>`
@@ -577,6 +582,69 @@ impl RawButton {
     }
 }
 
+/// What a button code means. Anything not decoded yet is `Unknown`, including
+/// kind 0: its data is whatever was last written, not the factory default.
+pub fn decode_button(raw: RawButton) -> ButtonAction {
+    match (raw.kind, raw.data) {
+        (BUTTON_KIND_MOUSE, [mask, _, _]) if mask.count_ones() == 1 => ButtonAction::Button(mask.trailing_zeros() + 1),
+        (BUTTON_KIND_KEY, [0x00, usage, _]) => hid_usage::keycode_from_keyboard(usage)
+                                                .map(ButtonAction::Key)
+                                                .unwrap_or(ButtonAction::Unknown),
+        (BUTTON_KIND_CONSUMER, [usage, _, _]) => hid_usage::keycode_from_consumer(u16::from(usage))
+                                                .map(ButtonAction::Key)
+                                                .unwrap_or(ButtonAction::Unknown),
+        _ => ButtonAction::Unknown,
+    }
+}
+
+/// The five profiles probe exposes. Only the active one can be read, so it
+/// alone is filled; the other four are disabled and empty until a switch and
+/// reload. `buttons` is in [`OBSERVED_BUTTON_INDICES`] order. Pure, so tests
+/// can feed captured replies.
+pub fn profiles(info: &BaseInfo, dpi_count: usize, buttons: &[RawButton]) -> Result<Vec<Profile>> {
+    if usize::from(info.active_profile) >= NUM_PROFILES {
+        return Err(Error::invalid("active profile", format!("{} is greater than {NUM_PROFILES}", info.active_profile)));
+    } 
+    if usize::from(info.polling_wired) >= REPORT_RATES.len() {
+        return Err(Error::invalid("polling wired", format!("{} is past the last of {} rates", info.polling_wired, REPORT_RATES.len())));
+    } 
+    if dpi_count > NUM_RESOLUTIONS {
+        return Err(Error::invalid("dpi count", format!("{dpi_count} is not in {NUM_RESOLUTIONS}")));
+    } 
+    if usize::from(info.active_dpi) >= dpi_count {
+        return Err(Error::invalid("active dpi", format!("{} is not in {dpi_count}", info.active_dpi)));
+    } 
+    if buttons.len() != OBSERVED_BUTTON_INDICES.len() {
+        return Err(Error::invalid("button", format!("button count {} doesn't match {}", buttons.len(), OBSERVED_BUTTON_INDICES.len())))
+    }
+    let mut profile = Profile::new(u32::from(info.active_profile));
+    profile.is_active = true;
+    profile.report_rate = REPORT_RATES[usize::from(info.polling_wired)];
+    profile.report_rates = REPORT_RATES.to_vec();
+    profile.angle_snapping = if info.sensor_flags & SENSOR_ANGLE_SNAP != 0 { 1 } else { 0 };
+    let mut profiles = Vec::new();
+    for p in 0..NUM_PROFILES {
+        let mut placeholder = Profile::new(p as u32);
+        placeholder.disabled = true;
+        profiles.push(placeholder);
+    }
+    let dpis: Vec<u32> = (DPI_MIN..=DPI_MAX).step_by(DPI_STEP as usize).collect();
+    for i in 0..dpi_count {
+        let mut res = Resolution::new(i as u32, Dpi::Single(u32::from(info.dpi[i])), dpis.clone());
+        res.is_active = i == usize::from(info.active_dpi);
+        res.is_default = i == usize::from(info.active_dpi);
+        profile.resolutions.push(res);
+    }
+    let action_types = [ActionType::Button, ActionType::Key].map(|t| t as u32).to_vec();
+    for (i, &raw) in buttons.iter().enumerate() {
+        let mut button = Button::new(i as u32, action_types.clone());
+        button.action = decode_button(raw);
+        profile.buttons.push(button);
+    }
+    profiles[usize::from(info.active_profile)] = profile;
+    Ok(profiles)
+}
+
 /// A configuration conversation with one Keychron mouse.
 pub struct Keychron<'a> {
     pub hidraw: &'a mut HidrawDevice,
@@ -760,7 +828,31 @@ impl Driver for KeychronDriver {
     /// all five means visibly switching the user's profile. Decide on purpose.
     /// (The configurator sends `06` bare even on profile 2. `06 <n>` is untried.)
     fn probe(&self, ctx: ProbeContext<'_>) -> Result<ProbeResult> {
-        todo!()
+        if !Keychron::speaks_keychron(ctx.hidraw)? {
+            return Err(Error::ProbeFailed { driver: self.id().to_owned(), message: "not the configuration interface".to_owned() });
+        }
+
+        // TODO: Add per-dialect 
+        let mut mouse = Keychron::new(ctx.hidraw, Dialect::EightK);
+        let request = Request::new(Channel::Long, OP_GET_BASE_INFO, &[])?;
+        let raw = mouse.request(&request)?;
+        let base_info = BaseInfo::parse(&raw)?;
+        let stage_count = usize::from(raw[INFO_DPI_COUNT]);
+        let buttons = OBSERVED_BUTTON_INDICES.iter().map(|&i| mouse.button(i)).collect::<Result<Vec<_>>>()?;
+        let all_profiles = self::profiles(&base_info, stage_count, &buttons)?;
+
+        let info = ctx.hidraw.info();
+        let mut device = Device::new(
+            ModelId::new(info.bus, info.vendor, info.product),
+            ctx.entry.name.clone(),
+            self.id()
+        );
+        device.device_type = ctx.entry.device_type;
+        device.devnode = Some(ctx.hidraw.path().to_path_buf());
+        device.profiles = all_profiles;
+        
+        let backend = KeychronBackend { dialect: Dialect::EightK, base_info };
+        Ok(ProbeResult { device, backend: Box::new(backend) })
     }
 }
 
