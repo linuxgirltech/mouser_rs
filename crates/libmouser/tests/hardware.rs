@@ -13,7 +13,8 @@ use std::time::Duration;
 use libmouser::descriptor::ReportDescriptor;
 use libmouser::driver::c18::{C18, Command, NUM_RESOLUTIONS, OP_SET_DPI_STAGE};
 use libmouser::driver::keychron::{
-    BaseInfo, Channel, Dialect, Keychron, OP_GET_BASE_INFO, OP_GET_BUTTON, Request,
+    BaseInfo, Channel, DPI_MAX, DPI_STEP, Dialect, INFO_DPI_COUNT, Keychron, OP_GET_BASE_INFO,
+    OP_GET_BUTTON, Request,
 };
 use libmouser::driver::hidpp20::{
     DEVICE_INDEX_WIRED, FEATURE_ADJUSTABLE_DPI, FEATURE_COLOR_LED_EFFECTS,
@@ -866,8 +867,9 @@ fn the_mx_vertical_reveals_which_device_index_its_replies_carry() {
 
 // ========================================================== Keychron ======
 //
-// Read-only: nothing here writes a setting. Close the configurator first, or
-// its requests and ours share the node and confuse each other's replies.
+// Only keychron_set_dpi_round_trips writes, and it puts back what it changed.
+// Close the configurator first, or its requests and ours share the node and
+// confuse each other's replies.
 
 const M5_8K: (u16, u16) = (0x3434, 0xd048);
 
@@ -957,4 +959,86 @@ fn keychron_button_walk() {
             }
         }
     }
+}
+
+/// Base info, plus the stage count at `[16]`, which `BaseInfo` doesn't keep.
+fn keychron_dpi(dev: &mut HidrawDevice) -> (BaseInfo, usize) {
+    let raw = Keychron::new(dev, Dialect::EightK)
+        .request(&Request::new(Channel::Long, OP_GET_BASE_INFO, &[]).unwrap())
+        .expect("base info");
+    let info = BaseInfo::parse(&raw).expect("parse");
+    (info, usize::from(raw[INFO_DPI_COUNT]))
+}
+
+/// Sends the original table back when dropped, so a failed assertion doesn't
+/// leave the mouse on test values. Owns the node so it outlives the panic.
+struct RestoreDpi {
+    dev: HidrawDevice,
+    levels: Vec<u16>,
+    active: u8,
+}
+
+impl Drop for RestoreDpi {
+    fn drop(&mut self) {
+        match Keychron::new(&mut self.dev, Dialect::EightK).set_dpi(&self.levels, self.active) {
+            Ok(()) => println!("restored {:?}, active {}", self.levels, self.active),
+            // Panicking while already unwinding aborts and hides the first failure.
+            Err(err) => eprintln!(
+                "RESTORE FAILED, set {:?} active {} by hand: {err}",
+                self.levels, self.active
+            ),
+        }
+    }
+}
+
+/// Moves one non-active stage by one step, reads it back, restores, reads
+/// again. Run it alone: every open fd sees every reply, so a concurrent test's
+/// base info read can take ours.
+///
+/// ```text
+/// cargo test --test hardware keychron_set_dpi_round_trips -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "requires the M5 8K; writes DPI, then restores it"]
+fn keychron_set_dpi_round_trips() {
+    let mut dev = m5_8k_device();
+    let (before, count) = keychron_dpi(&mut dev);
+    let original = before.dpi[..count].to_vec();
+    let active = before.active_dpi;
+    println!("before: {original:?}, active {active}");
+
+    // Not the active stage, if there's another, so the cursor speed holds.
+    let target = (0..count)
+        .rev()
+        .find(|&i| i != usize::from(active))
+        .unwrap_or(0);
+    let mut changed = original.clone();
+    let step = DPI_STEP as u16;
+    changed[target] = if u32::from(changed[target]) + DPI_STEP <= DPI_MAX {
+        changed[target] + step
+    } else {
+        changed[target] - step
+    };
+    println!("sending: {changed:?}, active {active}");
+
+    let mut guard = RestoreDpi { dev, levels: original.clone(), active };
+    Keychron::new(&mut guard.dev, Dialect::EightK)
+        .set_dpi(&changed, active)
+        .expect("set_dpi acked");
+
+    let (after, after_count) = keychron_dpi(&mut guard.dev);
+    println!("after:  {:?}, active {}", after.dpi, after.active_dpi);
+    assert_eq!(after_count, count, "stage count");
+    assert_eq!(&after.dpi[..count], changed.as_slice(), "levels");
+    assert_eq!(after.active_dpi, active, "active stage");
+    // We padded with copies of the last level; check they were stored as sent.
+    for (slot, &dpi) in after.dpi.iter().enumerate().skip(count) {
+        assert_eq!(dpi, changed[count - 1], "unused slot {slot}");
+    }
+
+    drop(guard);
+    let (restored, restored_count) = keychron_dpi(&mut m5_8k_device());
+    assert_eq!(restored_count, count, "stage count after restore");
+    assert_eq!(&restored.dpi[..count], original.as_slice(), "levels after restore");
+    assert_eq!(restored.active_dpi, active, "active stage after restore");
 }
