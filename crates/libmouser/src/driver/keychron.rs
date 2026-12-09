@@ -607,10 +607,9 @@ pub fn encode_button(action: &ButtonAction) -> Result<RawButton> {
             let cons = hid_usage::consumer_from_keycode(*k);
             match (kb, cons) {
                 (Some(u), _) if u <= 0x65 => Ok(RawButton { kind: BUTTON_KIND_KEY, data: [0x00, u, 0x00] }),
-                (_, Some(u)) => u8::try_from(u)
-                                    .map(|byte| RawButton { kind: BUTTON_KIND_CONSUMER, data: [byte, 0x00, 0x00]})
-                                    .map_err(|_| Error::invalid("key", format!("consumer usage {u:#06x} doesn't fit one byte"))),
-                (Some(u), None) => Ok(RawButton { kind: BUTTON_KIND_KEY, data: [0x00, u, 0x00] }),
+                (_, Some(u)) if u8::try_from(u).is_ok() => Ok(RawButton { kind: BUTTON_KIND_CONSUMER, data: [u as u8, 0x00, 0x00] }),
+                (Some(u), _) => Ok(RawButton{ kind: BUTTON_KIND_KEY, data: [0x00, u, 0x00] }), 
+                (None, Some(u)) => Err(Error::invalid("key", format!("keycode {k}: consumer usage {u:#06x} doesn't fit one byte"))),
                 (None, None) => Err(Error::invalid("key", format!("keycode {k} isn't in either usage table"))),
             }
         },
@@ -833,6 +832,17 @@ impl<'a> Keychron<'a> {
         let request = Request::new(Channel::Long, OP_SET_BUTTON, &args)?;
         self.send(&request)
     }
+
+    pub fn read_profiles(&mut self) -> Result<(BaseInfo, Vec<Profile>)> {
+        let request = Request::new(Channel::Long, OP_GET_BASE_INFO, &[])?;
+        let raw = self.request(&request)?;
+        let base_info = BaseInfo::parse(&raw)?;
+        let stage_count = usize::from(raw[INFO_DPI_COUNT]);
+        let buttons = OBSERVED_BUTTON_INDICES.iter().map(|&i| self.button(i)).collect::<Result<Vec<_>>>()?;
+        let all_profiles = self::profiles(&base_info, stage_count, &buttons)?;
+
+        Ok((base_info, all_profiles))
+    }
 }
 
 // ------------------------------------------------------------------- driver ---
@@ -855,12 +865,7 @@ impl Driver for KeychronDriver {
 
         // TODO: Add per-dialect bound
         let mut mouse = Keychron::new(ctx.hidraw, Dialect::EightK);
-        let request = Request::new(Channel::Long, OP_GET_BASE_INFO, &[])?;
-        let raw = mouse.request(&request)?;
-        let base_info = BaseInfo::parse(&raw)?;
-        let stage_count = usize::from(raw[INFO_DPI_COUNT]);
-        let buttons = OBSERVED_BUTTON_INDICES.iter().map(|&i| mouse.button(i)).collect::<Result<Vec<_>>>()?;
-        let all_profiles = self::profiles(&base_info, stage_count, &buttons)?;
+        let (base_info, profiles) = mouse.read_profiles()?;
 
         let info = ctx.hidraw.info();
         let mut device = Device::new(
@@ -870,7 +875,7 @@ impl Driver for KeychronDriver {
         );
         device.device_type = ctx.entry.device_type;
         device.devnode = Some(ctx.hidraw.path().to_path_buf());
-        device.profiles = all_profiles;
+        device.profiles = profiles;
 
         let backend = KeychronBackend { dialect: Dialect::EightK, base_info };
         Ok(ProbeResult { device, backend: Box::new(backend) })
@@ -899,7 +904,11 @@ impl DeviceBackend for KeychronBackend {
         device: &mut crate::device::Device,
         hidraw: &mut HidrawDevice,
     ) -> Result<()> {
-        todo!()
+        let mut mouse = Keychron::new(hidraw, self.dialect);
+        let (base_info, new_profiles ) = mouse.read_profiles()?;
+        device.profiles = new_profiles;
+        self.base_info = base_info;
+        Ok(())
     }
 
     /// Immediate; `OP_SET_PROFILE` needs no commit.
@@ -909,7 +918,9 @@ impl DeviceBackend for KeychronBackend {
         hidraw: &mut HidrawDevice,
         index: u32,
     ) -> Result<()> {
-        todo!()
+        let i = u8::try_from(index).map_err(|_| Error::NoSuchIndex { kind: "profile", index })?;
+        Keychron::new(hidraw, self.dialect).set_active_profile(i)?;
+        self.reload(device, hidraw)
     }
 }
 

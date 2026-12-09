@@ -1079,24 +1079,37 @@ fn keychron_set_dpi_round_trips() {
     assert_eq!(restored.active_dpi, active, "active stage after restore");
 }
 
-/// Probes every node with the M5 8K's vid/pid, as the daemon will: one is
-/// claimed, the rest are `ProbeFailed`. Then checks the claimed device against
-/// base info read separately. Read-only.
+/// The M5 8K's 2.4G dongle. Its config node is byte-identical to the wired one.
+const ULTRA_LINK_8K: (u16, u16) = (0x3434, 0xd028);
+
+/// Probes every node with the M5 8K's vid/pid, wired or through the Ultra-Link,
+/// as the daemon will: one is claimed, the rest are `ProbeFailed`. Then checks
+/// the claimed device against base info read separately. Read-only.
 #[test]
-#[ignore = "requires the M5 8K"]
+#[ignore = "requires the M5 8K, by cable or through the Ultra-Link 8K"]
 fn keychron_probe_claims_the_config_node_and_reads_it() {
     let db = DeviceDb::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
         .expect("device database");
-    let entry = db
-        .find(BusType::Usb, M5_8K.0, M5_8K.1)
-        .expect("devices/keychron-m5-8k.device");
+    let nodes = enumerate().expect("enumerate");
+    let present = |id: (u16, u16)| {
+        nodes.iter().any(|n| {
+            HidrawDevice::open(&n.devnode).is_ok_and(|d| (d.info().vendor, d.info().product) == id)
+        })
+    };
+    // Wired first: with both plugged in, the cable is the one under test.
+    let (model, name) = [(M5_8K, "Keychron M5 8K"), (ULTRA_LINK_8K, "Keychron Ultra-Link 8K")]
+        .into_iter()
+        .find(|&(id, _)| present(id))
+        .expect("neither the M5 8K nor the Ultra-Link 8K is connected");
+    println!("probing {name} ({:04x}:{:04x})", model.0, model.1);
+    let entry = db.find(BusType::Usb, model.0, model.1).expect("a .device entry for it");
 
     let mut claimed = Vec::new();
-    for node in enumerate().expect("enumerate") {
+    for node in nodes {
         let Ok(mut dev) = HidrawDevice::open(&node.devnode) else {
             continue;
         };
-        if (dev.info().vendor, dev.info().product) != M5_8K {
+        if (dev.info().vendor, dev.info().product) != model {
             continue;
         }
         match KeychronDriver.probe(ProbeContext { entry, hidraw: &mut dev }) {
@@ -1111,7 +1124,7 @@ fn keychron_probe_claims_the_config_node_and_reads_it() {
 
     let (info, count) = keychron_dpi(&mut HidrawDevice::open(&path).expect("reopen"));
 
-    assert_eq!(device.name, "Keychron M5 8K");
+    assert_eq!(device.name, name);
     assert_eq!(device.driver, "keychron");
     assert_eq!(device.devnode.as_deref(), Some(path.as_path()));
     assert_eq!(device.profiles.len(), 5);

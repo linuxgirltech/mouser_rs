@@ -74,7 +74,7 @@ impl ManagedDevice {
 
     /// Re-read the hardware, discarding staged changes.
     pub fn reload(&mut self) -> Result<()> {
-        self.backend.commit(&mut self.device, &mut self.hidraw)
+        self.backend.reload(&mut self.device, &mut self.hidraw)
     }
 
     /// Switch profiles, letting the backend do it immediately if it can.

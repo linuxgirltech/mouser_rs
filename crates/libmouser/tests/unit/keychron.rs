@@ -1512,6 +1512,30 @@ fn a_consumer_usage_wider_than_one_byte_is_rejected() {
     expect_invalid(&err);
 }
 
+/// Synthetic, not captured. These seven are in both tables, but their
+/// consumer usage is two bytes wide, so the keyboard usage is the only one
+/// that fits. KEY_UNDO 131, KEY_COPY 133, KEY_PASTE 135, KEY_FIND 136,
+/// KEY_CUT 137, KEY_CANCEL 223, KEY_SELECT 353.
+#[test]
+fn a_too_wide_consumer_usage_falls_back_to_the_keyboard_kind() {
+    let cases = [
+        (131, 0x7a),
+        (133, 0x7c),
+        (135, 0x7d),
+        (136, 0x7e),
+        (137, 0x7b),
+        (223, 0x9b),
+        (353, 0x77),
+    ];
+    for (keycode, usage) in cases {
+        assert_eq!(
+            encode_button(&ButtonAction::Key(keycode)).expect("the keyboard usage fits"),
+            raw(0x02, [0x00, usage, 0x00]),
+            "keycode {keycode}"
+        );
+    }
+}
+
 /// KEY_RESERVED, and a code past anything in either table.
 #[test]
 fn a_keycode_neither_table_has_is_rejected() {
@@ -1702,4 +1726,467 @@ fn profiles_rejects_what_the_tables_cant_hold() {
         let err = profiles(&info, count, buttons).expect_err(name);
         assert!(matches!(err, Error::InvalidValue { .. }), "{name}: got {err:?}");
     }
+}
+
+// -------------------------------------------------------------------- reload ---
+
+/// One button reply on B4: `62 <index> 00 <kind> <data×3>`.
+fn button_reply(index: u8, kind: u8, data: [u8; BUTTON_DATA_LEN]) -> Vec<u8> {
+    frame(0xb4, &[0x62, index, 0x00, kind, data[0], data[1], data[2]], LONG_LEN)
+}
+
+/// Synthetic state, built from captured codes, one per observed index in
+/// order: right, middle, "g", F1, volume up, a kind-0 leftover, forward, kind 9.
+const RELOAD_BUTTONS: [(u8, u8, [u8; BUTTON_DATA_LEN]); 8] = [
+    (0x01, 0x01, [0x02, 0x00, 0x00]),
+    (0x02, 0x01, [0x04, 0x00, 0x00]),
+    (0x03, 0x02, [0x00, 0x0a, 0x00]),
+    (0x04, 0x02, [0x00, 0x3a, 0x00]),
+    (0x08, 0x03, [0xe9, 0x00, 0x00]),
+    (0x09, 0x00, [0x0c, 0x6f, 0x00]),
+    (0x0a, 0x01, [0x10, 0x00, 0x00]),
+    (0x0b, 0x09, [0x00, 0x00, 0x00]),
+];
+
+/// Base info, then the first `buttons` of `RELOAD_BUTTONS`.
+fn queue_mouse_state(mouse: &UnixDatagram, base_info: &[u8], buttons: usize) {
+    reply(mouse, &frame(0xb4, base_info, LONG_LEN));
+    for &(index, kind, data) in &RELOAD_BUTTONS[..buttons] {
+        reply(mouse, &button_reply(index, kind, data));
+    }
+}
+
+/// What probe would have left: profile 2 active at 1000 Hz, plus identity
+/// that reload must not touch. The mouse is then queued as profile 1 at 2000 Hz.
+fn probed_device() -> (Device, KeychronBackend) {
+    let before = info(&BASE_INFO_PROFILE_2);
+    let mut device = Device::new(
+        ModelId::new(BusType::Usb, 0x3434, 0xd048),
+        "Keychron M5 8K",
+        "keychron",
+    );
+    device.devnode = Some("/dev/hidraw-fake-keychron".into());
+    device.firmware_version = "1.0.4".to_string();
+    device.profiles = profiles(&before, 5, &eight_buttons()).expect("profiles");
+    let backend = KeychronBackend { dialect: Dialect::EightK, base_info: before };
+    (device, backend)
+}
+
+/// `TX B3: 06`, then `TX B3: 62 <index>` for each observed index, in order.
+#[test]
+fn reload_asks_for_base_info_then_each_observed_button() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = probed_device();
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+
+    backend.reload(&mut device, &mut node).expect("reload");
+
+    assert_eq!(sent(&mouse), frame(0xb3, &[0x06], LONG_LEN), "base info first");
+    for index in [0x01, 0x02, 0x03, 0x04, 0x08, 0x09, 0x0a, 0x0b] {
+        assert_eq!(sent(&mouse), frame(0xb3, &[0x62, index], LONG_LEN), "button {index:#04x}");
+    }
+    assert_nothing_sent(&mouse);
+}
+
+/// The device ends up describing the mouse as it is now, not as probed.
+#[test]
+fn reload_replaces_the_profiles_with_what_the_mouse_reports() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = probed_device();
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+
+    backend.reload(&mut device, &mut node).expect("reload");
+
+    assert_eq!(device.profiles.len(), 5);
+    let profile = active(&device.profiles);
+    assert_eq!(profile.index, 0, "the mouse moved to profile 1");
+    assert_eq!(profile.report_rate, 2000);
+    let dpis: Vec<Dpi> = profile.resolutions.iter().map(|r| r.dpi).collect();
+    assert_eq!(dpis, [1400, 1800, 2400, 3200, 5000].map(Dpi::Single).to_vec());
+    let actions: Vec<ButtonAction> = profile.buttons.iter().map(|b| b.action.clone()).collect();
+    assert_eq!(
+        actions,
+        vec![
+            ButtonAction::Button(2),
+            ButtonAction::Button(3),
+            ButtonAction::Key(34),
+            ButtonAction::Key(59),
+            ButtonAction::Key(115),
+            ButtonAction::Unknown,
+            ButtonAction::Button(5),
+            ButtonAction::Unknown,
+        ]
+    );
+    let old = &device.profiles[1];
+    assert!(old.disabled && !old.is_active, "profile 2 isn't active any more");
+    assert!(old.resolutions.is_empty() && old.buttons.is_empty(), "and nothing current is known about it");
+}
+
+/// Commit builds `OP_SET_DPI` from the cache, so a stale cache would write old
+/// values back over the mouse's.
+#[test]
+fn reload_refreshes_the_cached_base_info() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = probed_device();
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+
+    backend.reload(&mut device, &mut node).expect("reload");
+
+    assert_eq!(backend.base_info, info(&BASE_INFO_2000HZ));
+}
+
+/// A change staged but not committed is gone afterwards.
+#[test]
+fn reload_drops_staged_changes() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = probed_device();
+    device.profiles[1].report_rate = 500;
+    device.profiles[1].is_dirty = true;
+    assert!(device.is_dirty(), "precondition: something is staged");
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+
+    backend.reload(&mut device, &mut node).expect("reload");
+
+    assert!(!device.is_dirty(), "nothing is staged after a reload");
+    assert!(device.profiles.iter().all(|p| p.report_rate != 500), "the staged rate is gone");
+}
+
+/// Which device this is doesn't change on a reload.
+#[test]
+fn reload_keeps_the_device_identity() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = probed_device();
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+
+    backend.reload(&mut device, &mut node).expect("reload");
+
+    assert_eq!(device.name, "Keychron M5 8K");
+    assert_eq!(device.driver, "keychron");
+    assert_eq!(device.firmware_version, "1.0.4");
+    assert_eq!(device.devnode.as_deref(), Some(std::path::Path::new("/dev/hidraw-fake-keychron")));
+    assert_eq!((device.model.vendor, device.model.product), (0x3434, 0xd048));
+}
+
+/// The fourth button never answers. All or nothing: the device and the cache
+/// are exactly as before. `Device` has no `PartialEq`, so compare the `Debug`
+/// output, which covers every field. Slow: waits out the real deadline.
+#[test]
+fn a_failed_reload_leaves_the_device_and_cache_untouched() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = probed_device();
+    let device_before = format!("{device:?}");
+    let cache_before = backend.base_info.clone();
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 3);
+
+    let err = backend.reload(&mut device, &mut node).expect_err("button 0x04 is silent");
+
+    assert!(matches!(err, Error::Timeout { .. }), "got {err:?}");
+    assert_eq!(format!("{device:?}"), device_before, "device half-updated");
+    assert_eq!(backend.base_info, cache_before, "cache half-updated");
+}
+
+/// The backend remembers the dialect probe chose. A hardcoded `EightK` would
+/// send here; an unsupported one must send nothing.
+#[test]
+fn reload_talks_in_the_backends_dialect() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = probed_device();
+    backend.dialect = Dialect::FourK;
+    let device_before = format!("{device:?}");
+
+    let err = backend.reload(&mut device, &mut node).expect_err("4K isn't supported");
+
+    assert!(matches!(err, Error::Unsupported(_)), "got {err:?}");
+    assert_nothing_sent(&mouse);
+    assert_eq!(format!("{device:?}"), device_before);
+}
+
+// ------------------------------------------------------------- read_profiles ---
+
+/// `TX B3: 06`, then `TX B3: 62 <index>` per observed index, and nothing more.
+#[test]
+fn read_profiles_asks_for_base_info_then_each_observed_button() {
+    let (mut node, mouse) = fake_mouse();
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+
+    Keychron::new(&mut node, Dialect::EightK).read_profiles().expect("read");
+
+    assert_eq!(sent(&mouse), frame(0xb3, &[0x06], LONG_LEN), "base info first");
+    for index in [0x01, 0x02, 0x03, 0x04, 0x08, 0x09, 0x0a, 0x0b] {
+        assert_eq!(sent(&mouse), frame(0xb3, &[0x62, index], LONG_LEN), "button {index:#04x}");
+    }
+    assert_nothing_sent(&mouse);
+}
+
+/// The backend caches this, so it must be the reply itself, parsed.
+#[test]
+fn read_profiles_returns_the_base_info_it_read() {
+    let (mut node, mouse) = fake_mouse();
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+
+    let (base_info, _) = Keychron::new(&mut node, Dialect::EightK).read_profiles().expect("read");
+
+    assert_eq!(base_info, info(&BASE_INFO_2000HZ));
+}
+
+/// Profile 1 active at 2000 Hz, five stages, the eight queued buttons decoded.
+#[test]
+fn read_profiles_builds_the_profiles_from_the_replies() {
+    let (mut node, mouse) = fake_mouse();
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+
+    let (_, profiles) = Keychron::new(&mut node, Dialect::EightK).read_profiles().expect("read");
+
+    assert_eq!(profiles.len(), 5);
+    let profile = active(&profiles);
+    assert_eq!(profile.index, 0);
+    assert_eq!(profile.report_rate, 2000);
+    let dpis: Vec<Dpi> = profile.resolutions.iter().map(|r| r.dpi).collect();
+    assert_eq!(dpis, [1400, 1800, 2400, 3200, 5000].map(Dpi::Single).to_vec());
+    let actions: Vec<ButtonAction> = profile.buttons.iter().map(|b| b.action.clone()).collect();
+    assert_eq!(
+        actions,
+        vec![
+            ButtonAction::Button(2),
+            ButtonAction::Button(3),
+            ButtonAction::Key(34),
+            ButtonAction::Key(59),
+            ButtonAction::Key(115),
+            ButtonAction::Unknown,
+            ButtonAction::Button(5),
+            ButtonAction::Unknown,
+        ]
+    );
+}
+
+/// `[16] = 03`: the stage count comes from the raw reply, since `BaseInfo`
+/// doesn't keep it. Three stages, not five slots.
+#[test]
+fn read_profiles_takes_the_stage_count_from_byte_16() {
+    let (mut node, mouse) = fake_mouse();
+    queue_mouse_state(&mouse, &BASE_INFO_3_STAGES, 8);
+
+    let (_, profiles) = Keychron::new(&mut node, Dialect::EightK).read_profiles().expect("read");
+
+    let dpis: Vec<Dpi> = active(&profiles).resolutions.iter().map(|r| r.dpi).collect();
+    assert_eq!(dpis, [1400, 1800, 2400].map(Dpi::Single).to_vec());
+}
+
+/// Button `0x04` never answers: the whole read fails, no partial result.
+/// Slow: waits out the real deadline.
+#[test]
+fn a_silent_button_fails_read_profiles() {
+    let (mut node, mouse) = fake_mouse();
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 3);
+
+    let err = Keychron::new(&mut node, Dialect::EightK)
+        .read_profiles()
+        .expect_err("button 0x04 is silent");
+
+    assert!(matches!(err, Error::Timeout { .. }), "got {err:?}");
+}
+
+// ---------------------------------------------------- backend set_active_profile ---
+
+fn ack(opcode: u8) -> Vec<u8> {
+    frame(0xb6, &[0xe4, 0x00, opcode], SHORT_LEN)
+}
+
+/// `TX B5: 0e 00 05`, then the reload: `B3 06` and `B3 62 <index>` ×8.
+#[test]
+fn backend_switch_sends_the_switch_then_reloads() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = probed_device();
+    reply(&mouse, &ack(0x0e));
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+
+    backend.set_active_profile(&mut device, &mut node, 0).expect("switch");
+
+    assert_eq!(sent(&mouse), frame(0xb5, &[0x0e, 0x00, 0x05], SHORT_LEN), "the switch first");
+    assert_eq!(sent(&mouse), frame(0xb3, &[0x06], LONG_LEN), "then base info");
+    for index in [0x01, 0x02, 0x03, 0x04, 0x08, 0x09, 0x0a, 0x0b] {
+        assert_eq!(sent(&mouse), frame(0xb3, &[0x62, index], LONG_LEN), "button {index:#04x}");
+    }
+    assert_nothing_sent(&mouse);
+}
+
+/// The device was on profile 2; afterwards profile 1 is the filled one.
+#[test]
+fn backend_switch_fills_the_new_profile() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = probed_device();
+    reply(&mouse, &ack(0x0e));
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+
+    backend.set_active_profile(&mut device, &mut node, 0).expect("switch");
+
+    assert_eq!(active(&device.profiles).index, 0);
+    assert!(!device.profiles[0].resolutions.is_empty(), "profile 1 was read");
+    assert!(device.profiles[1].disabled && device.profiles[1].buttons.is_empty(), "profile 2 is stale now");
+    assert_eq!(backend.base_info, info(&BASE_INFO_2000HZ));
+}
+
+/// Synthetic status `01`: the mouse refused, so no reload, nothing changed.
+#[test]
+fn a_refused_switch_leaves_the_device_untouched() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = probed_device();
+    let before = format!("{device:?}");
+    reply(&mouse, &frame(0xb6, &[0xe4, 0x01, 0x0e], SHORT_LEN));
+
+    let err = backend.set_active_profile(&mut device, &mut node, 0).expect_err("status 01");
+
+    assert!(matches!(err, Error::Commit(_)), "got {err:?}");
+    assert_eq!(sent(&mouse), frame(0xb5, &[0x0e, 0x00, 0x05], SHORT_LEN));
+    assert_nothing_sent(&mouse);
+    assert_eq!(format!("{device:?}"), before);
+}
+
+/// The D-Bus index is a `u32`. 256 must not wrap to profile 1.
+#[test]
+fn a_profile_index_past_a_byte_is_refused_before_sending() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = probed_device();
+
+    let err = backend.set_active_profile(&mut device, &mut node, 256).expect_err("no profile 256");
+
+    assert!(matches!(err, Error::NoSuchIndex { kind: "profile", index: 256 }), "got {err:?}");
+    assert_nothing_sent(&mouse);
+}
+
+/// Fits a byte but there are only five: the mouse-level setter refuses.
+#[test]
+fn a_sixth_profile_is_refused_before_sending() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = probed_device();
+
+    let err = backend.set_active_profile(&mut device, &mut node, 5).expect_err("no profile 6");
+
+    expect_invalid(&err);
+    assert_nothing_sent(&mouse);
+}
+
+// ------------------------------------------------------------- backend commit ---
+
+/// A freshly read device whose cache agrees with it: profile 1 active, 2000 Hz,
+/// stage 3 of 1400 1800 2400 3200 5000.
+fn read_device() -> (Device, KeychronBackend) {
+    let now = info(&BASE_INFO_2000HZ);
+    let mut device = Device::new(ModelId::new(BusType::Usb, 0x3434, 0xd048), "Keychron M5 8K", "keychron");
+    device.profiles = profiles(&now, 5, &eight_buttons()).expect("profiles");
+    let backend = KeychronBackend { dialect: Dialect::EightK, base_info: now };
+    (device, backend)
+}
+
+#[test]
+fn commit_with_nothing_staged_sends_nothing() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = read_device();
+
+    backend.commit(&mut device, &mut node).expect("nothing to do");
+
+    assert_nothing_sent(&mouse);
+}
+
+/// Device button 6 is wire slot `0x0a` (`OBSERVED_BUTTON_INDICES[6]`).
+/// Back is mask `08`: `TX B3: 52 0a 00 01 08 00 00`.
+#[test]
+fn a_changed_button_is_written_to_its_observed_slot() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = read_device();
+    device.profiles[0].buttons[6].set_action(ButtonAction::Button(4)).expect("stage");
+    reply(&mouse, &ack(0x52));
+
+    backend.commit(&mut device, &mut node).expect("commit");
+
+    assert_eq!(
+        sent(&mouse),
+        frame(0xb3, &[0x52, 0x0a, 0x00, 0x01, 0x08, 0x00, 0x00], LONG_LEN)
+    );
+    assert_nothing_sent(&mouse);
+    assert!(!device.is_dirty(), "committed changes aren't staged any more");
+}
+
+/// No per-stage setter, so one changed stage sends the whole table with the
+/// active stage and count. 5050 = `0x13ba`.
+#[test]
+fn a_changed_dpi_sends_the_whole_table() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = read_device();
+    device.profiles[0].resolutions[4].set_dpi(Dpi::Single(5050)).expect("stage");
+    reply(&mouse, &ack(0x40));
+
+    backend.commit(&mut device, &mut node).expect("commit");
+
+    assert_eq!(
+        sent(&mouse),
+        frame(
+            0xb5,
+            &[0x40, 0x02, 0x02, 0x02, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0xba, 0x13, 0x05],
+            SHORT_LEN
+        )
+    );
+    assert_nothing_sent(&mouse);
+    assert!(!device.is_dirty());
+}
+
+/// 2000 Hz to 1000 Hz is rate index 2: the captured `SET_POLLING_1000`.
+#[test]
+fn a_changed_report_rate_sends_its_index() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = read_device();
+    device.profiles[0].set_report_rate(1000).expect("stage");
+    reply(&mouse, &ack(0x41));
+
+    backend.commit(&mut device, &mut node).expect("commit");
+
+    let mut expected = vec![0xb5];
+    expected.extend_from_slice(&SET_POLLING_1000);
+    assert_eq!(sent(&mouse), expected);
+    assert_nothing_sent(&mouse);
+    assert!(!device.is_dirty());
+}
+
+/// Synthetic status `01`. The changes stay staged so the user can retry, and
+/// the daemon resyncs.
+#[test]
+fn a_refused_write_leaves_the_changes_staged() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = read_device();
+    device.profiles[0].resolutions[4].set_dpi(Dpi::Single(5050)).expect("stage");
+    reply(&mouse, &frame(0xb6, &[0xe4, 0x01, 0x40], SHORT_LEN));
+
+    let err = backend.commit(&mut device, &mut node).expect_err("status 01");
+
+    assert!(matches!(err, Error::Commit(_)), "got {err:?}");
+    assert!(device.is_dirty(), "nothing was confirmed, so nothing is cleared");
+}
+
+/// Button 9 passes `set_action` (it's a Button) but has no mask bit. Refused
+/// before anything goes out.
+#[test]
+fn a_binding_the_mouse_cannot_hold_is_refused_before_sending() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = read_device();
+    device.profiles[0].buttons[0].set_action(ButtonAction::Button(9)).expect("stage");
+
+    let err = backend.commit(&mut device, &mut node).expect_err("no mask bit for 9");
+
+    expect_invalid(&err);
+    assert_nothing_sent(&mouse);
+    assert!(device.is_dirty());
+}
+
+/// Every setter writes to whichever profile is active, so a change staged on
+/// an inactive one has nowhere to go. Policy, not captured.
+#[test]
+fn changes_to_an_inactive_profile_are_refused() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = read_device();
+    device.profiles[2].is_dirty = true;
+
+    let err = backend.commit(&mut device, &mut node).expect_err("profile 3 isn't active");
+
+    expect_invalid(&err);
+    assert_nothing_sent(&mouse);
 }
