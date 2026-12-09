@@ -1440,6 +1440,101 @@ fn unlabelled_kinds_are_unknown() {
     assert_eq!(decode_button(raw(0x7f, [0x01, 0x00, 0x00])), ButtonAction::Unknown);
 }
 
+// -------------------------------------------------------------- encode_button ---
+
+/// Mouse kind: the mask is `1 << (button - 1)`, the other two bytes stay zero.
+/// `08` and `10` are the captured Back and Forward writes (`52 08 00 01 10`).
+#[test]
+fn buttons_1_to_5_encode_to_a_single_bit_mask() {
+    let cases = [(1, 0x01), (2, 0x02), (3, 0x04), (4, 0x08), (5, 0x10)];
+    for (button, mask) in cases {
+        assert_eq!(
+            encode_button(&ButtonAction::Button(button)).expect("a mouse button encodes"),
+            raw(0x01, [mask, 0x00, 0x00]),
+            "button {button}"
+        );
+    }
+}
+
+/// Buttons are numbered from 1, and the mask is one byte.
+#[test]
+fn button_numbers_outside_the_mask_are_rejected() {
+    for button in [0, 9, 32, u32::MAX] {
+        let err = encode_button(&ButtonAction::Button(button)).expect_err("no such mask bit");
+        expect_invalid(&err);
+    }
+}
+
+/// `52 04 00 02 00 0a` was "keyboard key g". evdev KEY_G 34, KEY_F1 59.
+#[test]
+fn an_ordinary_key_encodes_as_the_key_kind_with_no_modifier() {
+    let cases = [(34, 0x0a), (59, 0x3a)];
+    for (keycode, usage) in cases {
+        assert_eq!(
+            encode_button(&ButtonAction::Key(keycode)).expect("a keyboard key encodes"),
+            raw(0x02, [0x00, usage, 0x00]),
+            "keycode {keycode}"
+        );
+    }
+}
+
+/// Volume up is in both usage tables (keyboard `80`, consumer `e9`). The M6
+/// capture labelled `03 e9`, so the consumer kind has to win here.
+#[test]
+fn volume_keys_encode_as_the_consumer_kind() {
+    assert_eq!(
+        encode_button(&ButtonAction::Key(115)).expect("volume up encodes"),
+        raw(0x03, [0xe9, 0x00, 0x00])
+    );
+    assert_eq!(
+        encode_button(&ButtonAction::Key(114)).expect("volume down encodes"),
+        raw(0x03, [0xea, 0x00, 0x00])
+    );
+}
+
+/// Pause is in both tables too (keyboard `48`, consumer `b1`), but the M6
+/// capture labelled `02 00 48`, so here the keyboard kind has to win. Together
+/// with the volume test this means "keyboard first" and "consumer first" are
+/// both wrong.
+#[test]
+fn pause_encodes_as_the_key_kind() {
+    assert_eq!(
+        encode_button(&ButtonAction::Key(119)).expect("pause encodes"),
+        raw(0x02, [0x00, 0x48, 0x00])
+    );
+}
+
+/// KEY_ZOOMOUT 419 is consumer usage `0x22e`. Every consumer usage captured
+/// fits one byte, and nothing says where a high byte would go, so don't guess.
+#[test]
+fn a_consumer_usage_wider_than_one_byte_is_rejected() {
+    let err = encode_button(&ButtonAction::Key(419)).expect_err("usage 0x22e doesn't fit data[0]");
+    expect_invalid(&err);
+}
+
+/// KEY_RESERVED, and a code past anything in either table.
+#[test]
+fn a_keycode_neither_table_has_is_rejected() {
+    for keycode in [0, 0xffff] {
+        let err = encode_button(&ButtonAction::Key(keycode)).expect_err("no usage for it");
+        expect_invalid(&err);
+    }
+}
+
+/// `Unknown` means the device told us something we couldn't read, so there is
+/// no honest wire form for it. Macros and specials aren't decoded yet either.
+#[test]
+fn actions_the_driver_cannot_express_are_rejected() {
+    let cases = [
+        ButtonAction::Unknown,
+        ButtonAction::Macro(Vec::new()),
+    ];
+    for action in cases {
+        let err = encode_button(&action).expect_err(&format!("{action:?} has no wire form"));
+        expect_invalid(&err);
+    }
+}
+
 // ------------------------------------------------------------------ profiles ---
 
 fn info(bytes: &[u8]) -> BaseInfo {

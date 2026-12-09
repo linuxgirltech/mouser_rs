@@ -597,6 +597,27 @@ pub fn decode_button(raw: RawButton) -> ButtonAction {
     }
 }
 
+/// The wire form of `action`. `Err` when the device has no code we know for it.
+pub fn encode_button(action: &ButtonAction) -> Result<RawButton> {
+    match action {
+        ButtonAction::Button(n @ 1..=8) => Ok(RawButton { kind: BUTTON_KIND_MOUSE, data: [1u8 << (*n - 1), 0x00, 0x00] }),
+        ButtonAction::Button(n) => Err(Error::invalid("button", format!("button {n} has no mask bit, the mouse kind holds buttons 1-8"))),
+        ButtonAction::Key(k) => {
+            let kb = hid_usage::keyboard_from_keycode(*k);
+            let cons = hid_usage::consumer_from_keycode(*k);
+            match (kb, cons) {
+                (Some(u), _) if u <= 0x65 => Ok(RawButton { kind: BUTTON_KIND_KEY, data: [0x00, u, 0x00] }),
+                (_, Some(u)) => u8::try_from(u)
+                                    .map(|byte| RawButton { kind: BUTTON_KIND_CONSUMER, data: [byte, 0x00, 0x00]})
+                                    .map_err(|_| Error::invalid("key", format!("consumer usage {u:#06x} doesn't fit one byte"))),
+                (Some(u), None) => Ok(RawButton { kind: BUTTON_KIND_KEY, data: [0x00, u, 0x00] }),
+                (None, None) => Err(Error::invalid("key", format!("keycode {k} isn't in either usage table"))),
+            }
+        },
+        _ => Err(Error::invalid("button", format!("{action:?} has no wire form on this mouse"))),
+    }
+}
+
 /// The five profiles probe exposes. Only the active one can be read, so it
 /// alone is filled; the other four are disabled and empty until a switch and
 /// reload. `buttons` is in [`OBSERVED_BUTTON_INDICES`] order. Pure, so tests
@@ -832,7 +853,7 @@ impl Driver for KeychronDriver {
             return Err(Error::ProbeFailed { driver: self.id().to_owned(), message: "not the configuration interface".to_owned() });
         }
 
-        // TODO: Add per-dialect 
+        // TODO: Add per-dialect bound
         let mut mouse = Keychron::new(ctx.hidraw, Dialect::EightK);
         let request = Request::new(Channel::Long, OP_GET_BASE_INFO, &[])?;
         let raw = mouse.request(&request)?;
@@ -850,7 +871,7 @@ impl Driver for KeychronDriver {
         device.device_type = ctx.entry.device_type;
         device.devnode = Some(ctx.hidraw.path().to_path_buf());
         device.profiles = all_profiles;
-        
+
         let backend = KeychronBackend { dialect: Dialect::EightK, base_info };
         Ok(ProbeResult { device, backend: Box::new(backend) })
     }

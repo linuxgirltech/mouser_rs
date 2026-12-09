@@ -609,11 +609,11 @@ fn every_button_has_its_own_slot_clear_of_the_trailer() {
     let trailer = |byte: usize| (28..32).contains(&byte) || byte >= 48;
     let mut claimed = [false; PAYLOAD_LEN];
     for (button, &offset) in BUTTON_SLOT_OFFSETS.iter().enumerate() {
-        for byte in offset..offset + 4 {
-            assert!(byte < PAYLOAD_LEN, "button {button} runs off the end of the table");
+        assert!(offset + 4 <= PAYLOAD_LEN, "button {button} runs off the end of the table");
+        for (byte, taken) in (offset..).zip(&mut claimed[offset..offset + 4]) {
             assert!(!trailer(byte), "button {button} overlaps the trailer at byte {byte}");
-            assert!(!claimed[byte], "button {button} shares byte {byte} with another button");
-            claimed[byte] = true;
+            assert!(!*taken, "button {button} shares byte {byte} with another button");
+            *taken = true;
         }
     }
 }

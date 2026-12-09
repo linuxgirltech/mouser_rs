@@ -5,7 +5,7 @@ Sees input reports only. Feature reports are control transfers answered to
 whoever asked, so they never reach this queue: the WebHID hook is the only
 place they show up.
 
-    uv run --no-project captures/tools/hidraw_tap.py [m6|m5-8k] [log]
+    uv run --no-project captures/tools/hidraw_tap.py [m6|m5-8k|ultra-link] [log]
 
 Lines match webhid_hook.js: <unix time> <pid> RX <report id> <bytes>.
 """
@@ -20,6 +20,8 @@ import time
 NODES = {
     "m6": (0xD03F, b"\x05\x8c", b"\x85\xb1"),
     "m5-8k": (0xD048, b"\x06\xc1\xff", b"\x85\xb3"),
+    # the 8K's 2.4G dongle; same config collection as the wired mouse
+    "ultra-link": (0xD028, b"\x06\xc1\xff", b"\x85\xb3"),
 }
 VID = 0x3434
 

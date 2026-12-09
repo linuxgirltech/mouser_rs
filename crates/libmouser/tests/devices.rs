@@ -122,8 +122,10 @@ fn known_hardware_resolves_to_the_right_entry() {
         (BusType::Usb, 0x046d, 0x407b, "Logitech MX Vertical"),
         // The first non-Logitech entry.
         (BusType::Usb, 0x12c9, 0x2003, "Zelotes C-18"),
-        // Wired only. The dongle and Bluetooth IDs haven't been seen yet.
+        // Bluetooth ID not seen yet.
         (BusType::Usb, 0x3434, 0xd048, "Keychron M5 8K"),
+        // Its 2.4G dongle, own entry: it isn't tied to one mouse.
+        (BusType::Usb, 0x3434, 0xd028, "Keychron Ultra-Link 8K"),
     ];
 
     for (bus, vendor, product, want) in cases {
