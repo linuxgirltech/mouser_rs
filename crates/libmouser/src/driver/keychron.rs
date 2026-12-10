@@ -677,15 +677,29 @@ impl<'a> Keychron<'a> {
     }
 
     /// Five nodes share the vid/pid, so this picks: exact page plus report `0xB3`.
-    pub fn speaks_keychron(hidraw: &HidrawDevice) -> Result<bool> {
+    pub fn speaks_keychron(hidraw: &HidrawDevice) -> Result<Option<Dialect>> {
         let descriptor = ReportDescriptor::parse(&hidraw.report_descriptor()?)?;
-        Ok(Self::is_config_descriptor(&descriptor))
+        Ok(Self::config_dialect(&descriptor))
     }
 
     /// The decision half of [`Keychron::speaks_keychron`], apart from the ioctl
     /// so tests can feed it captured descriptors.
     pub fn is_config_descriptor(descriptor: &ReportDescriptor) -> bool {
         descriptor.has_usage_page(CONFIG_USAGE_PAGE) && descriptor.has_report(REPORT_LONG_OUT)
+    }
+
+    /// Which dialect a node's config collection speaks; `None` for every other
+    /// node. Exact page plus a report only that dialect's config node has: the
+    /// M6's node and the M5 8K's bridge both carry B1/B2 on 0x8C, only the
+    /// M6's has 0x51.
+    pub fn config_dialect(descriptor: &ReportDescriptor) -> Option<Dialect> {
+        if descriptor.has_usage_page(CONFIG_USAGE_PAGE) && descriptor.has_report(REPORT_LONG_OUT) {
+            Some(Dialect::EightK)
+        } else if descriptor.has_usage_page(CONFIG_USAGE_PAGE_1K) && descriptor.has_report(REPORT_1K_SHORT) {
+            Some(Dialect::OneK)
+        } else {
+            None
+        }
     }
 
     /// Skips replies to other requests, with a bound and a deadline: four of the
@@ -794,13 +808,13 @@ impl<'a> Keychron<'a> {
 
     /// `index` is into [`REPORT_RATES`], not a rate in Hz.
     pub fn set_report_rate(&mut self, index: u8) -> Result<()> {
-        // TODO: per-dialect bound
-        if usize::from(index) >= REPORT_RATES.len() {
-            return Err(Error::invalid("report rate", format!("{index:#04x}: out of bound of {}", REPORT_RATES.len())));
+        let spec = self.dialect.spec().ok_or(Error::Unsupported("unsupported dialect found"))?;
+        if usize::from(index) >= spec.rate_count {
+            return Err(Error::invalid("report rate", format!("{index:#04x}: out of bound of {}", spec.rate_count)));
         }
         let mut args = Vec::with_capacity(9);
         args.extend_from_slice(&[index; 2]);
-        args.extend_from_slice(EIGHT_K.polling_tail);
+        args.extend_from_slice(spec.polling_tail);
         let request = Request::new(Channel::Short, OP_SET_POLLING_RATE, &args)?;
         self.send(&request)
     }
@@ -857,12 +871,11 @@ impl Driver for KeychronDriver {
     /// all five means visibly switching the user's profile. Decide on purpose.
     /// (The configurator sends `06` bare even on profile 2. `06 <n>` is untried.)
     fn probe(&self, ctx: ProbeContext<'_>) -> Result<ProbeResult> {
-        if !Keychron::speaks_keychron(ctx.hidraw)? {
+        let Some(dialect) = Keychron::speaks_keychron(ctx.hidraw)? else { 
             return Err(Error::ProbeFailed { driver: self.id().to_owned(), message: "not the configuration interface".to_owned() });
-        }
-
-        // TODO: Add per-dialect bound
-        let mut mouse = Keychron::new(ctx.hidraw, Dialect::EightK);
+        };
+        
+        let mut mouse = Keychron::new(ctx.hidraw, dialect);
         let (base_info, profiles) = mouse.read_profiles()?;
 
         let info = ctx.hidraw.info();
@@ -875,7 +888,7 @@ impl Driver for KeychronDriver {
         device.devnode = Some(ctx.hidraw.path().to_path_buf());
         device.profiles = profiles;
 
-        let backend = KeychronBackend { dialect: Dialect::EightK, base_info };
+        let backend = KeychronBackend { dialect, base_info };
         Ok(ProbeResult { device, backend: Box::new(backend) })
     }
 }

@@ -901,9 +901,10 @@ fn m5_8k_device() -> HidrawDevice {
                 return false;
             }
             match Keychron::speaks_keychron(&dev) {
-                Ok(claimed) => {
-                    println!("{}: claimed {claimed}", node.devnode.display());
-                    claimed
+                // EightK exactly: a OneK answer on an M5 is a detection bug.
+                Ok(dialect) => {
+                    println!("{}: {dialect:?}", node.devnode.display());
+                    dialect == Some(Dialect::EightK)
                 }
                 // Printed, not panicked: a bad node shouldn't hide the right one.
                 Err(err) => {
@@ -919,7 +920,7 @@ fn m5_8k_device() -> HidrawDevice {
 }
 
 /// The live version of the unit test: of every node with the M5 8K's vid/pid,
-/// `speaks_keychron` says yes to exactly one, and errors on none.
+/// `speaks_keychron` names exactly one, as 8K, and errors on none.
 #[test]
 #[ignore = "requires the M5 8K"]
 fn keychron_speaks_keychron_claims_one_node() {
@@ -935,10 +936,11 @@ fn keychron_speaks_keychron_claims_one_node() {
             continue;
         }
         seen += 1;
-        let yes = Keychron::speaks_keychron(&dev)
+        let dialect = Keychron::speaks_keychron(&dev)
             .unwrap_or_else(|err| panic!("{}: {err}", node.devnode.display()));
-        println!("{}: {yes}", node.devnode.display());
-        if yes {
+        println!("{}: {dialect:?}", node.devnode.display());
+        if let Some(found) = dialect {
+            assert_eq!(found, Dialect::EightK, "{}", node.devnode.display());
             claimed.push(node.devnode);
         }
     }
@@ -1536,4 +1538,33 @@ fn keychron_1k_feature_reports_answer_in_place() {
     again[0] = 0x52;
     let n = dev.get_feature_report(&mut again).expect("second GET");
     println!("GET 52 again, no SET: {n} bytes {:02x?}", &again[..n.min(12)]);
+}
+
+/// The live version of the unit test: of the M6's nodes, `config_dialect` names
+/// exactly one, as 1K. Descriptors only; nothing is sent.
+#[test]
+#[ignore = "requires the M6"]
+fn keychron_1k_config_dialect_picks_one_node() {
+    let _lock = keychron_lock();
+    let mut seen = 0;
+    let mut found = Vec::new();
+    for node in enumerate().expect("enumerate") {
+        let Ok(dev) = HidrawDevice::open(&node.devnode) else {
+            continue;
+        };
+        if (dev.info().vendor, dev.info().product) != M6 {
+            continue;
+        }
+        seen += 1;
+        let bytes = dev.report_descriptor().expect("HIDIOCGRDESC");
+        let descriptor = ReportDescriptor::parse(&bytes).expect("parses");
+        let dialect = Keychron::config_dialect(&descriptor);
+        println!("{}: {dialect:?}", node.devnode.display());
+        if let Some(dialect) = dialect {
+            found.push((node.devnode, dialect));
+        }
+    }
+    assert_eq!(seen, 3, "the wired M6 has three nodes");
+    assert_eq!(found.len(), 1, "claimed {found:?}");
+    assert_eq!(found[0].1, Dialect::OneK);
 }
