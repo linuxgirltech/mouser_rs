@@ -34,10 +34,10 @@ fn a_new_registry_knows_no_drivers() {
 }
 
 #[test]
-fn the_builtin_registry_holds_exactly_c18() {
+fn the_builtin_registry_holds_exactly_c18_and_keychron() {
     // Update as drivers are registered. An unregistered one shows up as UnknownDriver.
     let ids: Vec<&str> = DriverRegistry::with_builtin().ids().collect();
-    assert_eq!(ids, ["c18"]);
+    assert_eq!(ids, ["c18", "keychron"]);
 }
 
 #[test]

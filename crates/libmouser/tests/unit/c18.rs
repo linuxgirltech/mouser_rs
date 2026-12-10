@@ -462,7 +462,6 @@ fn write_table_sends_neither_primer_nor_table_when_the_prepare_fails() {
 
 /// What probe should build: two profiles (first active), 1000 Hz, five
 /// resolutions (first active), eleven buttons, one LED. Nothing dirty.
-
 fn clean_device() -> Device {
     let mut device = Device::new(ModelId::new(BusType::Usb, 0x12c9, 0x2003), "SOAI C18", "c18");
     for profile_index in 0..2u32 {
@@ -610,11 +609,11 @@ fn every_button_has_its_own_slot_clear_of_the_trailer() {
     let trailer = |byte: usize| (28..32).contains(&byte) || byte >= 48;
     let mut claimed = [false; PAYLOAD_LEN];
     for (button, &offset) in BUTTON_SLOT_OFFSETS.iter().enumerate() {
-        for byte in offset..offset + 4 {
-            assert!(byte < PAYLOAD_LEN, "button {button} runs off the end of the table");
+        assert!(offset + 4 <= PAYLOAD_LEN, "button {button} runs off the end of the table");
+        for (byte, taken) in (offset..).zip(&mut claimed[offset..offset + 4]) {
             assert!(!trailer(byte), "button {button} overlaps the trailer at byte {byte}");
-            assert!(!claimed[byte], "button {button} shares byte {byte} with another button");
-            claimed[byte] = true;
+            assert!(!*taken, "button {button} shares byte {byte} with another button");
+            *taken = true;
         }
     }
 }

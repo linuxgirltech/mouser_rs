@@ -1,8 +1,9 @@
 # Keychron M5 8K vertical mouse. Reports itself as "Keychron M5 8K".
 # The M6 8K (3434:d049) probably shares the protocol. Not verified.
 #
-# Only the wired ID is listed. It's tri-mode, so there are dongle and
-# Bluetooth PIDs too. Don't guess them: plug in, read HID_ID, add them then.
+# Only the wired ID is listed. The 2.4G dongle has its own entry,
+# keychron-ultra-link-8k.device. The Bluetooth PID hasn't been seen: don't
+# guess it, plug in, read HID_ID, add it then.
 #
 # No prior art. Everything here was captured from this hardware through
 # Keychron's web configurator (launcher.keychron.com). Their JS is

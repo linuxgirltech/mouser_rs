@@ -7,14 +7,14 @@
 #![cfg(feature = "udev")]
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::Duration;
 
 use libmouser::descriptor::ReportDescriptor;
 use libmouser::driver::c18::{C18, Command, NUM_RESOLUTIONS, OP_SET_DPI_STAGE};
 use libmouser::driver::keychron::{
-    BaseInfo, Channel, DPI_MAX, DPI_STEP, Dialect, INFO_DPI_COUNT, Keychron, OP_GET_BASE_INFO,
-    OP_GET_BUTTON, Request,
+    BaseInfo, Channel, DPI_MAX, DPI_STEP, Dialect, INFO_DPI_COUNT, Keychron, KeychronDriver,
+    OP_GET_BASE_INFO, OP_GET_BUTTON, REPORT_RATES, Request, decode_button,
 };
 use libmouser::driver::hidpp20::{
     DEVICE_INDEX_WIRED, FEATURE_ADJUSTABLE_DPI, FEATURE_COLOR_LED_EFFECTS,
@@ -23,7 +23,8 @@ use libmouser::driver::hidpp20::{
 };
 use libmouser::enumerate::{HotplugEvent, Monitor, enumerate};
 use libmouser::hid::HID_MAX_DESCRIPTOR_SIZE;
-use libmouser::{BusType, HidrawDevice};
+use libmouser::driver::ProbeContext;
+use libmouser::{BusType, ButtonAction, Context, DeviceDb, Dpi, Driver, Error, HidrawDevice};
 
 /// Vendor and product of the development device.
 const G502: (u16, u16) = (0x046d, 0xc08b);
@@ -867,18 +868,26 @@ fn the_mx_vertical_reveals_which_device_index_its_replies_carry() {
 
 // ========================================================== Keychron ======
 //
-// Only keychron_set_dpi_round_trips writes, and it puts back what it changed.
-// Close the configurator first, or its requests and ours share the node and
-// confuse each other's replies.
+// The writers put back what they change, with the raw setters, even when an
+// assertion fails. Close the configurator first, or its requests and ours share
+// the node and confuse each other's replies.
+//
+// Every fd on the node sees every reply, and the driver doesn't drain its fd
+// before a request, so two tests talking at once can take each other's. Each
+// one holds `keychron_lock` for the whole test.
 
 const M5_8K: (u16, u16) = (0x3434, 0xd048);
 
-/// `06 c1 ff` (page 0xFFC1) and `85 b3`. Four other nodes share the vid/pid.
-fn speaks_keychron(descriptor: &[u8]) -> bool {
-    let has = |needle: &[u8]| descriptor.windows(needle.len()).any(|w| w == needle);
-    has(&[0x06, 0xc1, 0xff]) && has(&[0x85, 0xb3])
+static KEYCHRON: Mutex<()> = Mutex::new(());
+
+/// Bind it to `_lock`, not `_`: `_` drops it on the spot.
+fn keychron_lock() -> MutexGuard<'static, ()> {
+    // A failed test poisons it. The next one should still run.
+    KEYCHRON.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Picks with the driver's own `speaks_keychron`, so every test below also
+/// checks it against the real five nodes. Four of them share the vid/pid.
 fn m5_8k_device() -> HidrawDevice {
     let path = enumerate()
         .expect("enumerate should work on a live system")
@@ -888,8 +897,20 @@ fn m5_8k_device() -> HidrawDevice {
                 return false;
             };
             let info = dev.info();
-            (info.vendor, info.product) == M5_8K
-                && dev.report_descriptor().is_ok_and(|d| speaks_keychron(&d))
+            if (info.vendor, info.product) != M5_8K {
+                return false;
+            }
+            match Keychron::speaks_keychron(&dev) {
+                Ok(claimed) => {
+                    println!("{}: claimed {claimed}", node.devnode.display());
+                    claimed
+                }
+                // Printed, not panicked: a bad node shouldn't hide the right one.
+                Err(err) => {
+                    println!("{}: {err}", node.devnode.display());
+                    false
+                }
+            }
         })
         .map(|node| node.devnode)
         .expect("no M5 8K config node (page 0xffc1, report 0xb3)");
@@ -897,9 +918,38 @@ fn m5_8k_device() -> HidrawDevice {
     HidrawDevice::open(&path).expect("data/udev/70-mouser-dev.rules should grant access")
 }
 
+/// The live version of the unit test: of every node with the M5 8K's vid/pid,
+/// `speaks_keychron` says yes to exactly one, and errors on none.
+#[test]
+#[ignore = "requires the M5 8K"]
+fn keychron_speaks_keychron_claims_one_node() {
+    let _lock = keychron_lock();
+    let mut claimed = Vec::new();
+    let mut seen = 0;
+    for node in enumerate().expect("enumerate") {
+        let Ok(dev) = HidrawDevice::open(&node.devnode) else {
+            continue;
+        };
+        let info = dev.info();
+        if (info.vendor, info.product) != M5_8K {
+            continue;
+        }
+        seen += 1;
+        let yes = Keychron::speaks_keychron(&dev)
+            .unwrap_or_else(|err| panic!("{}: {err}", node.devnode.display()));
+        println!("{}: {yes}", node.devnode.display());
+        if yes {
+            claimed.push(node.devnode);
+        }
+    }
+    assert_eq!(seen, 5, "the M5 8K wired has five nodes");
+    assert_eq!(claimed.len(), 1, "claimed {claimed:?}");
+}
+
 #[test]
 #[ignore = "requires the M5 8K"]
 fn keychron_descriptor_reads_back() {
+    let _lock = keychron_lock();
     let mut dev = m5_8k_device();
     let desc = Keychron::new(&mut dev, Dialect::EightK)
         .descriptor()
@@ -914,6 +964,7 @@ fn keychron_descriptor_reads_back() {
 #[test]
 #[ignore = "requires the M5 8K"]
 fn keychron_base_info_reads_back() {
+    let _lock = keychron_lock();
     let mut dev = m5_8k_device();
     let mut mouse = Keychron::new(&mut dev, Dialect::EightK);
 
@@ -945,6 +996,7 @@ fn keychron_base_info_reads_back() {
 #[test]
 #[ignore = "requires the M5 8K"]
 fn keychron_button_walk() {
+    let _lock = keychron_lock();
     const SEEN: [u8; 8] = [0x01, 0x02, 0x03, 0x04, 0x08, 0x09, 0x0a, 0x0b];
     let mut dev = m5_8k_device();
     let mut mouse = Keychron::new(&mut dev, Dialect::EightK);
@@ -992,15 +1044,11 @@ impl Drop for RestoreDpi {
 }
 
 /// Moves one non-active stage by one step, reads it back, restores, reads
-/// again. Run it alone: every open fd sees every reply, so a concurrent test's
-/// base info read can take ours.
-///
-/// ```text
-/// cargo test --test hardware keychron_set_dpi_round_trips -- --ignored --nocapture
-/// ```
+/// again.
 #[test]
 #[ignore = "requires the M5 8K; writes DPI, then restores it"]
 fn keychron_set_dpi_round_trips() {
+    let _lock = keychron_lock();
     let mut dev = m5_8k_device();
     let (before, count) = keychron_dpi(&mut dev);
     let original = before.dpi[..count].to_vec();
@@ -1041,4 +1089,451 @@ fn keychron_set_dpi_round_trips() {
     assert_eq!(restored_count, count, "stage count after restore");
     assert_eq!(&restored.dpi[..count], original.as_slice(), "levels after restore");
     assert_eq!(restored.active_dpi, active, "active stage after restore");
+}
+
+/// The M5 8K's 2.4G dongle. Its config node is byte-identical to the wired one.
+const ULTRA_LINK_8K: (u16, u16) = (0x3434, 0xd028);
+
+/// Probes every node with the M5 8K's vid/pid, wired or through the Ultra-Link,
+/// as the daemon will: one is claimed, the rest are `ProbeFailed`. Then checks
+/// the claimed device against base info read separately. Read-only.
+#[test]
+#[ignore = "requires the M5 8K, by cable or through the Ultra-Link 8K"]
+fn keychron_probe_claims_the_config_node_and_reads_it() {
+    let _lock = keychron_lock();
+    let db = DeviceDb::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
+        .expect("device database");
+    let nodes = enumerate().expect("enumerate");
+    let present = |id: (u16, u16)| {
+        nodes.iter().any(|n| {
+            HidrawDevice::open(&n.devnode).is_ok_and(|d| (d.info().vendor, d.info().product) == id)
+        })
+    };
+    // Wired first: with both plugged in, the cable is the one under test.
+    let (model, name) = [(M5_8K, "Keychron M5 8K"), (ULTRA_LINK_8K, "Keychron Ultra-Link 8K")]
+        .into_iter()
+        .find(|&(id, _)| present(id))
+        .expect("neither the M5 8K nor the Ultra-Link 8K is connected");
+    println!("probing {name} ({:04x}:{:04x})", model.0, model.1);
+    let entry = db.find(BusType::Usb, model.0, model.1).expect("a .device entry for it");
+
+    let mut claimed = Vec::new();
+    for node in nodes {
+        let Ok(mut dev) = HidrawDevice::open(&node.devnode) else {
+            continue;
+        };
+        if (dev.info().vendor, dev.info().product) != model {
+            continue;
+        }
+        match KeychronDriver.probe(ProbeContext { entry, hidraw: &mut dev }) {
+            Ok(result) => claimed.push((node.devnode, result.device)),
+            Err(err @ Error::ProbeFailed { .. }) => println!("{}: {err}", node.devnode.display()),
+            Err(err) => panic!("{}: {err}", node.devnode.display()),
+        }
+    }
+    assert_eq!(claimed.len(), 1, "claimed {:?}", claimed.iter().map(|c| &c.0).collect::<Vec<_>>());
+    let (path, device) = claimed.pop().unwrap();
+    println!("claimed {}", path.display());
+
+    let (info, count) = keychron_dpi(&mut HidrawDevice::open(&path).expect("reopen"));
+
+    assert_eq!(device.name, name);
+    assert_eq!(device.driver, "keychron");
+    assert_eq!(device.devnode.as_deref(), Some(path.as_path()));
+    assert_eq!(device.profiles.len(), 5);
+
+    let active: Vec<_> = device.profiles.iter().filter(|p| p.is_active).collect();
+    assert_eq!(active.len(), 1, "one active profile");
+    let profile = active[0];
+    assert_eq!(profile.index, u32::from(info.active_profile));
+    assert_eq!(profile.report_rate, REPORT_RATES[usize::from(info.polling_wired)]);
+
+    let dpis: Vec<u32> = profile.resolutions.iter().map(|r| r.dpi.x()).collect();
+    let expected: Vec<u32> = info.dpi[..count].iter().map(|&d| u32::from(d)).collect();
+    assert_eq!(dpis, expected, "resolutions vs base info");
+    let active_res: Vec<u32> = profile.resolutions.iter().filter(|r| r.is_active).map(|r| r.index).collect();
+    assert_eq!(active_res, vec![u32::from(info.active_dpi)]);
+
+    assert_eq!(profile.buttons.len(), 8);
+    for button in &profile.buttons {
+        println!("button {}: {:?}", button.index, button.action);
+    }
+}
+
+// ------------------------------------------------- Keychron, through Context ---
+//
+// The path mouserd takes: database, registry, `probe_all`, `ManagedDevice`.
+// Cable or Ultra-Link, whichever is connected.
+//
+// Order matters, because the driver's fd keeps every reply it hasn't read:
+//
+//   1. find the node, read the originals raw, arm the restore
+//   2. build the Context, stage, commit, reload, check the Device
+//   3. check again with a raw read on a fresh fd
+//
+// A raw read before step 2 would leave its reply queued on the driver's fd,
+// and `reload` would take that stale reply for its own. Checking raw as well
+// as through `reload` means a bug in our read path can't hide one in commit,
+// and restoring raw means a broken commit can't block its own cleanup.
+
+fn keychron_context() -> Context {
+    let mut ctx = Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
+        .expect("device database");
+    ctx.probe_all().expect("probe_all");
+    ctx
+}
+
+/// The one device `probe_all` handed to the keychron driver.
+fn claimed_keychron(ctx: &mut Context) -> &mut libmouser::ManagedDevice {
+    let mut found = ctx.devices_mut().iter_mut().filter(|d| d.device().driver == "keychron");
+    let mouse = found
+        .next()
+        .expect("nothing claimed: no M5 8K or Ultra-Link, no access, or not registered");
+    assert!(found.next().is_none(), "claimed more than one");
+    mouse
+}
+
+/// The claimed config node. Its Context, and its fd, are gone on return.
+fn keychron_path() -> PathBuf {
+    let mut ctx = keychron_context();
+    let path = claimed_keychron(&mut ctx)
+        .device()
+        .devnode
+        .clone()
+        .expect("a probed device has a node");
+    println!("config node: {}", path.display());
+    path
+}
+
+/// Fresh fd each time, so nothing queued elsewhere can answer for it.
+fn raw<T>(path: &Path, f: impl FnOnce(&mut Keychron<'_>) -> libmouser::Result<T>) -> T {
+    let mut dev = HidrawDevice::open(path).expect("reopen the config node");
+    f(&mut Keychron::new(&mut dev, Dialect::EightK)).expect("raw request")
+}
+
+fn raw_info(path: &Path) -> (BaseInfo, usize) {
+    keychron_dpi(&mut HidrawDevice::open(path).expect("reopen the config node"))
+}
+
+/// Runs `restore` raw on a fresh fd when dropped. Declare it before the
+/// Context, so it drops after, once the driver's fd is closed.
+struct Restore<F: FnMut(&mut Keychron<'_>) -> libmouser::Result<()>> {
+    path: PathBuf,
+    what: String,
+    restore: F,
+}
+
+impl<F: FnMut(&mut Keychron<'_>) -> libmouser::Result<()>> Drop for Restore<F> {
+    fn drop(&mut self) {
+        let result = HidrawDevice::open(&self.path)
+            .and_then(|mut dev| (self.restore)(&mut Keychron::new(&mut dev, Dialect::EightK)));
+        match result {
+            Ok(()) => println!("restored {}", self.what),
+            // Panicking while already unwinding aborts and hides the first failure.
+            Err(err) => eprintln!("RESTORE FAILED, put back {} by hand: {err}", self.what),
+        }
+    }
+}
+
+/// The original DPI table, for restoring.
+fn dpi_restore(path: &Path) -> Restore<impl FnMut(&mut Keychron<'_>) -> libmouser::Result<()>> {
+    let (info, count) = raw_info(path);
+    let levels = info.dpi[..count].to_vec();
+    let active = info.active_dpi;
+    println!("before: {levels:?}, active {active}");
+    Restore {
+        path: path.to_owned(),
+        what: format!("DPI {levels:?}, active {active}"),
+        restore: move |m| m.set_dpi(&levels, active),
+    }
+}
+
+/// The registry knows the driver, and `probe_all` skips the four nodes that
+/// aren't the config node instead of failing on them. Read-only.
+#[test]
+#[ignore = "requires the M5 8K, by cable or through the Ultra-Link 8K"]
+fn keychron_probe_all_claims_exactly_one_device() {
+    let _lock = keychron_lock();
+    let mut ctx = keychron_context();
+    let mouse = claimed_keychron(&mut ctx);
+    let device = mouse.device();
+    println!("{} on {:?}", device.name, device.devnode);
+
+    assert!(
+        ["Keychron M5 8K", "Keychron Ultra-Link 8K"].contains(&device.name.as_str()),
+        "{}",
+        device.name
+    );
+    assert_eq!(device.profiles.len(), 5);
+    assert_eq!(device.profiles.iter().filter(|p| p.is_active).count(), 1);
+    assert!(!device.is_dirty(), "a fresh probe has nothing staged");
+}
+
+/// 1000 and 500 Hz are both harmless for a moment, and one of them differs
+/// from whatever the mouse is on.
+#[test]
+#[ignore = "requires the M5 8K; writes the report rate, then restores it"]
+fn keychron_commit_writes_the_report_rate() {
+    let _lock = keychron_lock();
+    let path = keychron_path();
+    let (info, _) = raw_info(&path);
+    let before_index = info.polling_wired;
+    let before = REPORT_RATES[usize::from(before_index)];
+    let after = if before == 1000 { 500 } else { 1000 };
+    println!("{before} Hz -> {after} Hz");
+    let _restore = Restore {
+        path: path.clone(),
+        what: format!("{before} Hz"),
+        restore: move |m| m.set_report_rate(before_index),
+    };
+
+    let mut ctx = keychron_context();
+    let mouse = claimed_keychron(&mut ctx);
+    let index = mouse.device().active_profile().expect("one active").index;
+    mouse.device_mut().profile_mut(index).unwrap().set_report_rate(after).expect("stage");
+    mouse.commit().expect("commit");
+    assert!(!mouse.device().is_dirty(), "commit clears what it wrote");
+
+    mouse.reload().expect("reload");
+    assert_eq!(mouse.device().active_profile().unwrap().report_rate, after, "after reload");
+
+    // Over the Ultra-Link nobody has checked which polling byte moves.
+    // A failure here through the dongle is news, not necessarily a bug.
+    let (info, _) = raw_info(&path);
+    println!("raw: wired {} wireless {}", info.polling_wired, info.polling_wireless);
+    assert_eq!(REPORT_RATES[usize::from(info.polling_wired)], after, "raw base info");
+}
+
+/// One non-active stage moves by one step, so the cursor speed holds. The
+/// whole table goes out; the other stages must come back unchanged.
+#[test]
+#[ignore = "requires the M5 8K; writes DPI, then restores it"]
+fn keychron_commit_writes_one_dpi_stage() {
+    let _lock = keychron_lock();
+    let path = keychron_path();
+    let _restore = dpi_restore(&path);
+    let (info, count) = raw_info(&path);
+    let mut expected = info.dpi[..count].to_vec();
+    let target = (0..count).rev().find(|&i| i != usize::from(info.active_dpi)).unwrap_or(0);
+    expected[target] = if u32::from(expected[target]) + DPI_STEP <= DPI_MAX {
+        expected[target] + 50
+    } else {
+        expected[target] - 50
+    };
+    println!("stage {target} -> {}", expected[target]);
+
+    let mut ctx = keychron_context();
+    let mouse = claimed_keychron(&mut ctx);
+    let index = mouse.device().active_profile().expect("one active").index;
+    mouse
+        .device_mut()
+        .profile_mut(index)
+        .unwrap()
+        .resolution_mut(target as u32)
+        .unwrap()
+        .set_dpi(Dpi::Single(u32::from(expected[target])))
+        .expect("stage");
+    mouse.commit().expect("commit");
+
+    mouse.reload().expect("reload");
+    let dpis: Vec<u32> = mouse.device().active_profile().unwrap().resolutions.iter().map(|r| r.dpi.x()).collect();
+    assert_eq!(dpis, expected.iter().map(|&d| u32::from(d)).collect::<Vec<_>>(), "after reload");
+
+    let (after, after_count) = raw_info(&path);
+    assert_eq!(after_count, count, "stage count");
+    assert_eq!(&after.dpi[..count], expected.as_slice(), "raw levels");
+    assert_eq!(after.active_dpi, info.active_dpi, "active stage");
+}
+
+/// `set_active_resolution` dirties the profile and no resolution, so only
+/// commit's comparison against the cached base info notices it.
+#[test]
+#[ignore = "requires the M5 8K; moves the active DPI stage, then restores it"]
+fn keychron_commit_moves_the_active_dpi_stage() {
+    let _lock = keychron_lock();
+    let path = keychron_path();
+    let (info, count) = raw_info(&path);
+    if count < 2 {
+        println!("one DPI stage, nowhere to move; skipped");
+        return;
+    }
+    let _restore = dpi_restore(&path);
+    let target = (usize::from(info.active_dpi) + 1) % count;
+    println!("active stage {} -> {target}", info.active_dpi);
+
+    let mut ctx = keychron_context();
+    let mouse = claimed_keychron(&mut ctx);
+    let index = mouse.device().active_profile().expect("one active").index;
+    let profile = mouse.device_mut().profile_mut(index).unwrap();
+    profile.set_active_resolution(target as u32).expect("stage");
+    assert!(
+        profile.resolutions.iter().all(|r| !r.is_dirty),
+        "the case under test: no resolution is dirty"
+    );
+    mouse.commit().expect("commit");
+
+    mouse.reload().expect("reload");
+    let active: Vec<u32> = mouse
+        .device()
+        .active_profile()
+        .unwrap()
+        .resolutions
+        .iter()
+        .filter(|r| r.is_active)
+        .map(|r| r.index)
+        .collect();
+    assert_eq!(active, vec![target as u32], "after reload");
+
+    let (after, _) = raw_info(&path);
+    assert_eq!(usize::from(after.active_dpi), target, "raw active stage");
+    assert_eq!(after.dpi[..count], info.dpi[..count], "levels untouched");
+}
+
+/// Device button 2 is the back side button, wire slot `0x03` (from the
+/// `.device` notes). Swapped between Back and Forward, so it's still a
+/// sensible button for the moment it's wrong.
+#[test]
+#[ignore = "requires the M5 8K; remaps the back button, then restores it"]
+fn keychron_commit_writes_a_button() {
+    const BUTTON: u32 = 2;
+    const SLOT: u8 = 0x03;
+    let _lock = keychron_lock();
+    let path = keychron_path();
+    let original = raw(&path, |m| m.button(SLOT));
+    let new = if decode_button(original) == ButtonAction::Button(5) {
+        ButtonAction::Button(4)
+    } else {
+        ButtonAction::Button(5)
+    };
+    println!("slot {SLOT:#04x}: {original:?} -> {new:?}");
+    let _restore = Restore {
+        path: path.clone(),
+        what: format!("slot {SLOT:#04x} as {original:?}"),
+        restore: move |m| m.set_button(SLOT, original),
+    };
+
+    let mut ctx = keychron_context();
+    let mouse = claimed_keychron(&mut ctx);
+    let index = mouse.device().active_profile().expect("one active").index;
+    mouse
+        .device_mut()
+        .profile_mut(index)
+        .unwrap()
+        .button_mut(BUTTON)
+        .unwrap()
+        .set_action(new.clone())
+        .expect("stage");
+    mouse.commit().expect("commit");
+
+    mouse.reload().expect("reload");
+    let button = mouse.device().active_profile().unwrap().button(BUTTON).unwrap();
+    assert_eq!(button.action, new, "after reload");
+
+    let after = raw(&path, |m| m.button(SLOT));
+    println!("raw: {after:?}");
+    assert_eq!(decode_button(after), new, "raw readback");
+}
+
+/// Immediate, no commit. Visible: the mouse takes on the other profile's DPI
+/// and rate until the restore.
+#[test]
+#[ignore = "requires the M5 8K; switches profile, then switches back"]
+fn keychron_set_active_profile_switches_now() {
+    let _lock = keychron_lock();
+    let path = keychron_path();
+    let (info, _) = raw_info(&path);
+    let original = info.active_profile;
+    let target = (original + 1) % 5;
+    println!("profile {original} -> {target}");
+    let _restore = Restore {
+        path: path.clone(),
+        what: format!("profile {original}"),
+        restore: move |m| m.set_active_profile(original),
+    };
+
+    let mut ctx = keychron_context();
+    let mouse = claimed_keychron(&mut ctx);
+    mouse.set_active_profile(u32::from(target)).expect("switch");
+
+    let device = mouse.device();
+    let active = device.active_profile().expect("one active");
+    assert_eq!(active.index, u32::from(target));
+    assert!(!active.disabled && !active.resolutions.is_empty(), "the new one is read in");
+    assert!(device.profile(u32::from(original)).unwrap().disabled, "the old one is a placeholder now");
+    assert!(!device.is_dirty(), "nothing left to commit");
+
+    let (after, _) = raw_info(&path);
+    assert_eq!(after.active_profile, target, "raw active profile");
+}
+
+// ================================================================ Keychron M6 ======
+//
+// The 1K dialect: feature reports on page 0x8C. Everything here sends getters
+// only, so nothing is written. Close the configurator first.
+
+const M6: (u16, u16) = (0x3434, 0xd03f);
+
+/// Page 0x8C and feature report 0x51. Page alone isn't enough: the M5 8K's
+/// 2.4G bridge is also on 0x8C, with only B1/B2.
+fn m6_config_node() -> HidrawDevice {
+    let path = enumerate()
+        .expect("enumerate")
+        .into_iter()
+        .find(|node| {
+            let Ok(dev) = HidrawDevice::open(&node.devnode) else {
+                return false;
+            };
+            (dev.info().vendor, dev.info().product) == M6
+                && dev
+                    .report_descriptor()
+                    .and_then(|d| ReportDescriptor::parse(&d))
+                    .is_ok_and(|d| d.has_usage_page(0x008c) && d.has_report(0x51))
+        })
+        .map(|node| node.devnode)
+        .expect("no M6 config node (page 0x8c, feature report 0x51)");
+    println!("config node: {}", path.display());
+    HidrawDevice::open(&path).expect("data/udev/70-mouser-dev.rules should grant access")
+}
+
+/// SET_FEATURE `[report, args..]` padded to `len`, then GET_FEATURE into a
+/// buffer bigger than any report, so `n` is what the kernel really returns.
+fn feature_round_trip(dev: &mut HidrawDevice, report: u8, len: usize, args: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8; len + 1];
+    out[0] = report;
+    out[1..=args.len()].copy_from_slice(args);
+    let written = dev.set_feature_report(&out).expect("SET_FEATURE");
+
+    let mut buf = [0u8; 1100];
+    buf[0] = report;
+    let n = dev.get_feature_report(&mut buf).expect("GET_FEATURE");
+    println!("SET {report:02x} {:02x?}: wrote {written}; GET: {n} bytes {:02x?}", args, &buf[..n]);
+    buf[..n].to_vec()
+}
+
+/// Step 0 of the 1K transport: what hidraw itself returns, which WebHID hid.
+/// Lengths, whether GET right after SET carries the answer, and whether the
+/// answer is still there on a second GET with no SET in between.
+#[test]
+#[ignore = "requires the M6"]
+fn keychron_1k_feature_reports_answer_in_place() {
+    let _lock = keychron_lock();
+    let mut dev = m6_config_node();
+
+    let descriptor = feature_round_trip(&mut dev, 0x51, 20, &[0x06]);
+    assert_eq!(descriptor.first(), Some(&0x51), "report ID first");
+    assert_eq!(descriptor.get(1), Some(&0x06), "the answer echoes the opcode");
+
+    let base_info = feature_round_trip(&mut dev, 0x51, 20, &[0x07]);
+    assert_eq!(base_info.get(1), Some(&0x07), "the answer echoes the opcode");
+    let info = BaseInfo::parse(&base_info[1..]).expect("the shared parser reads it");
+    println!("{info:?}");
+
+    let button = feature_round_trip(&mut dev, 0x52, 64, &[0x62, 0x01]);
+    assert_eq!(button.get(1..3), Some(&[0x62, 0x01][..]), "opcode and index echoed");
+
+    // No SET first: is the last answer still sitting in the report?
+    let mut again = [0u8; 1100];
+    again[0] = 0x52;
+    let n = dev.get_feature_report(&mut again).expect("second GET");
+    println!("GET 52 again, no SET: {n} bytes {:02x?}", &again[..n.min(12)]);
 }

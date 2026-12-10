@@ -1,0 +1,34 @@
+# Keychron Ultra-Link 8K, the 2.4G dongle for the M5 8K. Reports itself as
+# "Keychron Keychron Ultra-Link 8K". Seen with an M5 8K paired; it probably
+# pairs with other 8K mice too, so it gets its own entry, not a DeviceMatch on
+# the M5's.
+#
+# Captures: captures/keychron-ultra-link-8k/ (2026-12-09, dongle fw 1.0.6).
+#
+# Five hidraw nodes share bus/vid/pid, not the wired mouse's five:
+#
+#   page  0x01                 report 1                mouse
+#   pages 0x01 0x07 0x08 0x0c  reports 7, 0x0c, 0x11   keyboard + consumer
+#   page  0xff60 usage 0x61    no report ID            VIA raw HID (leave alone)
+#   page  0x8c                 reports 0xb1 0xb2       2.4G bridge
+#   page  0xffc1               reports 0xb3..0xb6      config channel
+#
+# The config node is byte-identical to the wired one and takes the same 8K
+# commands. See keychron-m5-8k.device for the protocol. Differences:
+#
+#   - 02 (descriptor) and 04 (version) are answered by the dongle in ~0.2 ms.
+#     The descriptor names the dongle: pid d028, fw 1.0.6. 04 appends a second
+#     string, `05 "1.0.4"`, which matches the paired M5's firmware (unconfirmed).
+#   - Everything else (06, 61, 62, ...) goes over the air to the mouse: ~2 ms,
+#     100-200 ms on the first query after idle.
+#   - Base info [19] is 0x64 here, 0xe3/0xe4 wired. Maybe bit 7 = on cable
+#     power, low bits = battery %. Hypothesis.
+#
+# Not known yet: behaviour with the mouse off, and which polling byte the
+# configurator writes over 2.4G.
+
+[Device]
+Name=Keychron Ultra-Link 8K
+DeviceMatch=usb:3434:d028
+DeviceType=mouse
+Driver=keychron

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::hid::HidInfo;
-use crate::types::BusType;
+use crate::types::{ActionType, BusType, Dpi};
 
 /// Base info on profile 1, 2000 Hz, stage 3 of 5 at 2400, lift-off 2.0 mm.
 /// Only the decoded prefix; the rest of the report was zero.
@@ -140,6 +140,98 @@ fn a_vendor_page_range_check_would_be_wrong_here_too() {
         !(0xff00..=0xffff).contains(&0x008cu16),
         "and it misses 0x8C, the receiver bridge, altogether"
     );
+}
+
+// The five hidraw nodes of one M5 8K, from sysfs `report_descriptor` on the live
+// mouse (2026-12-08, fw 1.0.4, wired). Same vid/pid on all five.
+
+/// Pages 0x01 0x09 0x0C, report 1: the boot mouse.
+const M5_8K_BOOT_MOUSE: [u8; 81] = [
+    0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19,
+    0x01, 0x29, 0x05, 0x15, 0x00, 0x25, 0x01, 0x95, 0x05, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01,
+    0x75, 0x03, 0x81, 0x01, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x16, 0x01, 0x80, 0x26, 0xff,
+    0x7f, 0x75, 0x10, 0x95, 0x02, 0x81, 0x06, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08,
+    0x95, 0x01, 0x81, 0x06, 0x05, 0x0c, 0x0a, 0x38, 0x02, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08,
+    0x95, 0x01, 0x81, 0x06, 0xc0, 0xc0,
+];
+
+/// Pages 0x01 0x07 0x08 0x0C, reports 7 and 0x0C: keyboard and consumer keys.
+const M5_8K_KEYBOARD: [u8; 85] = [
+    0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x07, 0x75, 0x01, 0x95, 0x08, 0x15, 0x00, 0x25,
+    0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x81, 0x02, 0x75, 0x01, 0x95, 0x05, 0x05, 0x08,
+    0x19, 0x01, 0x29, 0x05, 0x91, 0x02, 0x75, 0x03, 0x95, 0x01, 0x91, 0x03, 0x75, 0x08, 0x95,
+    0x06, 0x15, 0x00, 0x26, 0xff, 0x00, 0x05, 0x07, 0x19, 0x00, 0x29, 0xff, 0x81, 0x00, 0xc0,
+    0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x0c, 0x75, 0x10, 0x95, 0x01, 0x15, 0x00, 0x26,
+    0x80, 0x03, 0x19, 0x00, 0x2a, 0x80, 0x03, 0x81, 0x00, 0xc0,
+];
+
+/// Page 0x8C, reports 0xB1/0xB2: the 2.4G receiver bridge.
+const M5_8K_BRIDGE: [u8; 37] = [
+    0x05, 0x8c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0xb1, 0x09, 0x02, 0x15, 0x00, 0x26, 0xff, 0x00,
+    0x75, 0x08, 0x95, 0x20, 0x81, 0x02, 0x85, 0xb2, 0x09, 0x03, 0x95, 0x20, 0x75, 0x08, 0x15,
+    0x00, 0x26, 0xff, 0x00, 0x91, 0x02, 0xc0,
+];
+
+/// Page 0xFFC1, reports 0xB3..=0xB6: the config channel.
+const M5_8K_CONFIG: [u8; 47] = [
+    0x06, 0xc1, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x15, 0x00, 0x26, 0xff, 0x00, 0x75, 0x08, 0x85,
+    0xb4, 0x09, 0x02, 0x95, 0x3f, 0x81, 0x02, 0x85, 0xb3, 0x09, 0x03, 0x95, 0x3f, 0x91, 0x02,
+    0x85, 0xb5, 0x09, 0x04, 0x95, 0x14, 0x91, 0x02, 0x85, 0xb6, 0x09, 0x07, 0x95, 0x14, 0x81,
+    0x02, 0xc0,
+];
+
+/// Pages 0xFF0B and 0xFF02, reports 0x14 and 0x2A..=0x2D. Unused; note the
+/// 4-byte logical min/max (`17 ..`, `27 ..`).
+const M5_8K_VENDOR: [u8; 103] = [
+    0x06, 0x0b, 0xff, 0x0a, 0x04, 0x01, 0xa1, 0x01, 0x15, 0x00, 0x26, 0xff, 0x00, 0x75, 0x08,
+    0x95, 0x3c, 0x85, 0x2a, 0x09, 0x60, 0x82, 0x02, 0x01, 0x09, 0x61, 0x92, 0x02, 0x01, 0x09,
+    0x62, 0xb2, 0x02, 0x01, 0x85, 0x2b, 0x09, 0x65, 0xb2, 0x02, 0x01, 0x17, 0x00, 0x00, 0x00,
+    0x80, 0x27, 0xff, 0xff, 0xff, 0x7f, 0x75, 0x20, 0x95, 0x04, 0x85, 0x2c, 0x19, 0x66, 0x29,
+    0x69, 0x81, 0x02, 0x85, 0x2d, 0x19, 0x8a, 0x29, 0x8d, 0x81, 0x02, 0x19, 0x8e, 0x29, 0x91,
+    0x91, 0x02, 0xc0, 0x06, 0x02, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x14, 0x19, 0x00, 0x29,
+    0xff, 0x15, 0x00, 0x26, 0xff, 0x00, 0x75, 0x08, 0x95, 0x14, 0xb1, 0x02, 0xc0,
+];
+
+fn parsed(name: &str, bytes: &[u8]) -> ReportDescriptor {
+    ReportDescriptor::parse(bytes).unwrap_or_else(|err| panic!("{name} must parse: {err}"))
+}
+
+/// Exactly one of the five. Also proves all five parse, so `?` on the parse
+/// can't make a wrong node fail loudly.
+#[test]
+fn only_the_config_node_of_the_five_is_claimed() {
+    let nodes: [(&str, &[u8]); 5] = [
+        ("boot mouse", &M5_8K_BOOT_MOUSE),
+        ("keyboard", &M5_8K_KEYBOARD),
+        ("bridge", &M5_8K_BRIDGE),
+        ("config", &M5_8K_CONFIG),
+        ("vendor", &M5_8K_VENDOR),
+    ];
+    for (name, bytes) in nodes {
+        let claimed = Keychron::is_config_descriptor(&parsed(name, bytes));
+        assert_eq!(claimed, name == "config", "{name}");
+    }
+}
+
+/// Synthetic: page 0xFFC1 with only report 0xB5. The page alone isn't proof.
+#[test]
+fn the_config_page_without_report_b3_is_not_claimed() {
+    const PAGE_ONLY: [u8; 18] = [
+        0x06, 0xc1, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x85, 0xb5, 0x09, 0x04, 0x95, 0x14, 0x75, 0x08,
+        0x91, 0x02, 0xc0,
+    ];
+    assert!(!Keychron::is_config_descriptor(&parsed("page only", &PAGE_ONLY)));
+}
+
+/// Synthetic: report 0xB3 on the bridge's page 0x8C. The report alone isn't
+/// proof either.
+#[test]
+fn report_b3_on_another_page_is_not_claimed() {
+    const REPORT_ONLY: [u8; 17] = [
+        0x05, 0x8c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0xb3, 0x09, 0x03, 0x95, 0x20, 0x75, 0x08, 0x91,
+        0x02, 0xc0,
+    ];
+    assert!(!Keychron::is_config_descriptor(&parsed("report only", &REPORT_ONLY)));
 }
 
 // ------------------------------------------------------------------ channel ---
@@ -1261,4 +1353,888 @@ fn raw_button_parses_the_1k_reply() {
         RawButton::parse(&reply).expect("7 bytes"),
         RawButton { kind: 0x02, data: [0x00, 0x3a, 0x00] }
     );
+}
+
+// -------------------------------------------------------------- decode_button ---
+
+fn raw(kind: u8, data: [u8; BUTTON_DATA_LEN]) -> RawButton {
+    RawButton { kind, data }
+}
+
+/// Kind 1's first data byte is a HID button mask, one bit per button, so bit
+/// n is libratbag button n + 1. `02`..`10` are labelled in the M5 8K captures;
+/// `01` (left) follows from the pattern.
+#[test]
+fn a_mouse_kind_single_bit_is_buttons_1_to_5() {
+    let cases = [(0x01, 1), (0x02, 2), (0x04, 3), (0x08, 4), (0x10, 5)];
+    for (mask, button) in cases {
+        assert_eq!(
+            decode_button(raw(0x01, [mask, 0x00, 0x00])),
+            ButtonAction::Button(button),
+            "mask {mask:#04x}"
+        );
+    }
+}
+
+/// `RX B4: 62 08 00 01 10`, labelled Forward.
+#[test]
+fn the_captured_forward_reply_decodes_to_button_5() {
+    let reply = RawButton::parse(&[0x62, 0x08, 0x00, 0x01, 0x10, 0x00, 0x00]).expect("parse");
+    assert_eq!(decode_button(reply), ButtonAction::Button(5));
+}
+
+/// Synthetic. No bit, or two at once, isn't one button.
+#[test]
+fn a_mouse_kind_without_exactly_one_button_bit_is_unknown() {
+    for mask in [0x00, 0x03, 0x18] {
+        assert_eq!(
+            decode_button(raw(0x01, [mask, 0x00, 0x00])),
+            ButtonAction::Unknown,
+            "mask {mask:#04x}"
+        );
+    }
+}
+
+/// `02 00 0a` was "keyboard key g" on the M5 8K; `00 3a` F1 and `00 48` Pause
+/// on the M6. evdev: KEY_G 34, KEY_F1 59, KEY_PAUSE 119.
+#[test]
+fn a_key_kind_without_a_modifier_is_that_key() {
+    let cases = [(0x0a, 34), (0x3a, 59), (0x48, 119)];
+    for (usage, keycode) in cases {
+        assert_eq!(
+            decode_button(raw(0x02, [0x00, usage, 0x00])),
+            ButtonAction::Key(keycode),
+            "usage {usage:#04x}"
+        );
+    }
+}
+
+/// Synthetic: Shift+G. `ButtonAction::Key` holds one keycode, so a modifier
+/// can't ride along. Not a macro yet either.
+#[test]
+fn a_key_kind_with_a_modifier_is_unknown_for_now() {
+    assert_eq!(decode_button(raw(0x02, [0x02, 0x0a, 0x00])), ButtonAction::Unknown);
+}
+
+/// `03 e9` / `03 ea`, labelled volume up / down on the M6. evdev:
+/// KEY_VOLUMEUP 115, KEY_VOLUMEDOWN 114.
+#[test]
+fn a_consumer_kind_is_the_consumer_key() {
+    assert_eq!(decode_button(raw(0x03, [0xe9, 0x00, 0x00])), ButtonAction::Key(115));
+    assert_eq!(decode_button(raw(0x03, [0xea, 0x00, 0x00])), ButtonAction::Key(114));
+}
+
+/// The live M5 8K read kind 0 on every slot (2026-12-08) with leftovers like
+/// `0c 6f` from earlier remaps. Decoding that data would show stale bindings.
+#[test]
+fn the_default_kind_is_unknown_whatever_its_data() {
+    for data in [[0x01, 0x00, 0x00], [0x0c, 0x6f, 0x00], [0x00, 0x00, 0x00]] {
+        assert_eq!(decode_button(raw(0x00, data)), ButtonAction::Unknown, "{data:02x?}");
+    }
+}
+
+/// Kind 9 was seen with no data and no label; `7f` was never seen.
+#[test]
+fn unlabelled_kinds_are_unknown() {
+    assert_eq!(decode_button(raw(0x09, [0x00; 3])), ButtonAction::Unknown);
+    assert_eq!(decode_button(raw(0x7f, [0x01, 0x00, 0x00])), ButtonAction::Unknown);
+}
+
+// -------------------------------------------------------------- encode_button ---
+
+/// Mouse kind: the mask is `1 << (button - 1)`, the other two bytes stay zero.
+/// `08` and `10` are the captured Back and Forward writes (`52 08 00 01 10`).
+#[test]
+fn buttons_1_to_5_encode_to_a_single_bit_mask() {
+    let cases = [(1, 0x01), (2, 0x02), (3, 0x04), (4, 0x08), (5, 0x10)];
+    for (button, mask) in cases {
+        assert_eq!(
+            encode_button(&ButtonAction::Button(button)).expect("a mouse button encodes"),
+            raw(0x01, [mask, 0x00, 0x00]),
+            "button {button}"
+        );
+    }
+}
+
+/// Buttons are numbered from 1, and the mask is one byte.
+#[test]
+fn button_numbers_outside_the_mask_are_rejected() {
+    for button in [0, 9, 32, u32::MAX] {
+        let err = encode_button(&ButtonAction::Button(button)).expect_err("no such mask bit");
+        expect_invalid(&err);
+    }
+}
+
+/// `52 04 00 02 00 0a` was "keyboard key g". evdev KEY_G 34, KEY_F1 59.
+#[test]
+fn an_ordinary_key_encodes_as_the_key_kind_with_no_modifier() {
+    let cases = [(34, 0x0a), (59, 0x3a)];
+    for (keycode, usage) in cases {
+        assert_eq!(
+            encode_button(&ButtonAction::Key(keycode)).expect("a keyboard key encodes"),
+            raw(0x02, [0x00, usage, 0x00]),
+            "keycode {keycode}"
+        );
+    }
+}
+
+/// Volume up is in both usage tables (keyboard `80`, consumer `e9`). The M6
+/// capture labelled `03 e9`, so the consumer kind has to win here.
+#[test]
+fn volume_keys_encode_as_the_consumer_kind() {
+    assert_eq!(
+        encode_button(&ButtonAction::Key(115)).expect("volume up encodes"),
+        raw(0x03, [0xe9, 0x00, 0x00])
+    );
+    assert_eq!(
+        encode_button(&ButtonAction::Key(114)).expect("volume down encodes"),
+        raw(0x03, [0xea, 0x00, 0x00])
+    );
+}
+
+/// Pause is in both tables too (keyboard `48`, consumer `b1`), but the M6
+/// capture labelled `02 00 48`, so here the keyboard kind has to win. Together
+/// with the volume test this means "keyboard first" and "consumer first" are
+/// both wrong.
+#[test]
+fn pause_encodes_as_the_key_kind() {
+    assert_eq!(
+        encode_button(&ButtonAction::Key(119)).expect("pause encodes"),
+        raw(0x02, [0x00, 0x48, 0x00])
+    );
+}
+
+/// KEY_ZOOMOUT 419 is consumer usage `0x22e`. Every consumer usage captured
+/// fits one byte, and nothing says where a high byte would go, so don't guess.
+#[test]
+fn a_consumer_usage_wider_than_one_byte_is_rejected() {
+    let err = encode_button(&ButtonAction::Key(419)).expect_err("usage 0x22e doesn't fit data[0]");
+    expect_invalid(&err);
+}
+
+/// Synthetic, not captured. These seven are in both tables, but their
+/// consumer usage is two bytes wide, so the keyboard usage is the only one
+/// that fits. KEY_UNDO 131, KEY_COPY 133, KEY_PASTE 135, KEY_FIND 136,
+/// KEY_CUT 137, KEY_CANCEL 223, KEY_SELECT 353.
+#[test]
+fn a_too_wide_consumer_usage_falls_back_to_the_keyboard_kind() {
+    let cases = [
+        (131, 0x7a),
+        (133, 0x7c),
+        (135, 0x7d),
+        (136, 0x7e),
+        (137, 0x7b),
+        (223, 0x9b),
+        (353, 0x77),
+    ];
+    for (keycode, usage) in cases {
+        assert_eq!(
+            encode_button(&ButtonAction::Key(keycode)).expect("the keyboard usage fits"),
+            raw(0x02, [0x00, usage, 0x00]),
+            "keycode {keycode}"
+        );
+    }
+}
+
+/// KEY_RESERVED, and a code past anything in either table.
+#[test]
+fn a_keycode_neither_table_has_is_rejected() {
+    for keycode in [0, 0xffff] {
+        let err = encode_button(&ButtonAction::Key(keycode)).expect_err("no usage for it");
+        expect_invalid(&err);
+    }
+}
+
+/// `Unknown` means the device told us something we couldn't read, so there is
+/// no honest wire form for it. Macros and specials aren't decoded yet either.
+#[test]
+fn actions_the_driver_cannot_express_are_rejected() {
+    let cases = [
+        ButtonAction::Unknown,
+        ButtonAction::Macro(Vec::new()),
+    ];
+    for action in cases {
+        let err = encode_button(&action).expect_err(&format!("{action:?} has no wire form"));
+        expect_invalid(&err);
+    }
+}
+
+// ------------------------------------------------------------------ profiles ---
+
+fn info(bytes: &[u8]) -> BaseInfo {
+    BaseInfo::parse(bytes).expect("captured base info parses")
+}
+
+/// One per `OBSERVED_BUTTON_INDICES` slot: right, middle, "g", F1, volume up,
+/// a kind-0 leftover, forward, an unlabelled kind.
+fn eight_buttons() -> Vec<RawButton> {
+    vec![
+        raw(0x01, [0x02, 0x00, 0x00]),
+        raw(0x01, [0x04, 0x00, 0x00]),
+        raw(0x02, [0x00, 0x0a, 0x00]),
+        raw(0x02, [0x00, 0x3a, 0x00]),
+        raw(0x03, [0xe9, 0x00, 0x00]),
+        raw(0x00, [0x0c, 0x6f, 0x00]),
+        raw(0x01, [0x10, 0x00, 0x00]),
+        raw(0x09, [0x00, 0x00, 0x00]),
+    ]
+}
+
+fn active(profiles: &[Profile]) -> &Profile {
+    let active: Vec<&Profile> = profiles.iter().filter(|p| p.is_active).collect();
+    assert_eq!(active.len(), 1, "exactly one active profile");
+    active[0]
+}
+
+/// The policy: five profiles, the active one filled, four disabled and empty.
+#[test]
+fn probe_exposes_five_profiles_with_only_the_active_one_filled() {
+    let profiles = profiles(&info(&BASE_INFO_2000HZ), 5, &eight_buttons()).expect("profiles");
+
+    assert_eq!(profiles.len(), 5);
+    for (i, profile) in profiles.iter().enumerate() {
+        assert_eq!(profile.index, i as u32, "profiles are in index order");
+        if i == 0 {
+            assert!(profile.is_active && !profile.disabled, "profile 0 is the active one");
+            assert!(!profile.resolutions.is_empty() && !profile.buttons.is_empty());
+        } else {
+            assert!(!profile.is_active && profile.disabled, "profile {i}");
+            assert!(profile.resolutions.is_empty(), "profile {i}: nothing was read");
+            assert!(profile.buttons.is_empty(), "profile {i}: nothing was read");
+        }
+    }
+}
+
+/// Byte 1 of `BASE_INFO_PROFILE_2` is `01`, so the second profile is filled.
+#[test]
+fn the_filled_profile_is_the_one_base_info_names() {
+    let profiles = profiles(&info(&BASE_INFO_PROFILE_2), 5, &eight_buttons()).expect("profiles");
+
+    assert_eq!(active(&profiles).index, 1);
+    assert!(profiles[0].disabled && !profiles[0].is_active);
+    assert!(!profiles[1].disabled);
+}
+
+/// Five stages at 1400 1800 2400 3200 5000, stage 3 (index 2) active.
+#[test]
+fn the_active_profile_has_one_resolution_per_stage() {
+    let profiles = profiles(&info(&BASE_INFO_2000HZ), 5, &eight_buttons()).expect("profiles");
+    let profile = active(&profiles);
+
+    let dpis: Vec<Dpi> = profile.resolutions.iter().map(|r| r.dpi).collect();
+    assert_eq!(
+        dpis,
+        [1400, 1800, 2400, 3200, 5000].map(Dpi::Single).to_vec()
+    );
+    for (i, res) in profile.resolutions.iter().enumerate() {
+        assert_eq!(res.index, i as u32);
+        assert_eq!(res.is_active, i == 2, "resolution {i}");
+        assert_eq!(res.is_default, i == 2, "the stage the mouse is on, resolution {i}");
+    }
+}
+
+/// `[16] = 03`: slots 3 and 4 hold copies of 2400 but aren't stages.
+#[test]
+fn only_the_stages_in_use_become_resolutions() {
+    let profiles = profiles(&info(&BASE_INFO_3_STAGES), 3, &eight_buttons()).expect("profiles");
+
+    let dpis: Vec<Dpi> = active(&profiles).resolutions.iter().map(|r| r.dpi).collect();
+    assert_eq!(dpis, [1400, 1800, 2400].map(Dpi::Single).to_vec());
+}
+
+/// Every resolution offers the full 50..=26000 range in steps of 50.
+#[test]
+fn each_resolution_offers_every_settable_dpi() {
+    let profiles = profiles(&info(&BASE_INFO_2000HZ), 5, &eight_buttons()).expect("profiles");
+
+    for res in &active(&profiles).resolutions {
+        assert_eq!(res.dpis.len(), 520);
+        assert_eq!(res.dpis.first(), Some(&50));
+        assert_eq!(res.dpis.last(), Some(&26_000));
+        assert!(res.dpis.windows(2).all(|w| w[1] - w[0] == 50));
+    }
+}
+
+/// Wired rate index: `3_` is 2000 Hz, `2_` is 1000 Hz.
+#[test]
+fn the_report_rate_is_the_wired_index_in_hz() {
+    let at_2000 = profiles(&info(&BASE_INFO_2000HZ), 5, &eight_buttons()).expect("profiles");
+    let at_1000 = profiles(&info(&BASE_INFO_1000HZ), 5, &eight_buttons()).expect("profiles");
+
+    assert_eq!(active(&at_2000).report_rate, 2000);
+    assert_eq!(active(&at_1000).report_rate, 1000);
+    assert_eq!(active(&at_2000).report_rates, vec![125, 500, 1000, 2000, 4000, 8000]);
+}
+
+/// Byte 15: `1e` has angle snap on, `16` (labelled "angle snap -> off") off.
+#[test]
+fn angle_snapping_comes_from_the_sensor_byte() {
+    let on = profiles(&info(&BASE_INFO_DEC05), 5, &eight_buttons()).expect("profiles");
+    let off = profiles(&info(&BASE_INFO_ANGLE_SNAP_OFF), 5, &eight_buttons()).expect("profiles");
+
+    assert_eq!(active(&on).angle_snapping, 1);
+    assert_eq!(active(&off).angle_snapping, 0);
+}
+
+/// Buttons in `OBSERVED_BUTTON_INDICES` order, decoded, each accepting what
+/// commit will be able to write back: buttons and keys.
+#[test]
+fn the_active_profile_has_one_button_per_observed_index() {
+    let profiles = profiles(&info(&BASE_INFO_2000HZ), 5, &eight_buttons()).expect("profiles");
+    let buttons = &active(&profiles).buttons;
+
+    let actions: Vec<ButtonAction> = buttons.iter().map(|b| b.action.clone()).collect();
+    assert_eq!(
+        actions,
+        vec![
+            ButtonAction::Button(2),
+            ButtonAction::Button(3),
+            ButtonAction::Key(34),
+            ButtonAction::Key(59),
+            ButtonAction::Key(115),
+            ButtonAction::Unknown,
+            ButtonAction::Button(5),
+            ButtonAction::Unknown,
+        ]
+    );
+    for (i, button) in buttons.iter().enumerate() {
+        assert_eq!(button.index, i as u32);
+        assert_eq!(
+            button.action_types,
+            vec![ActionType::Button as u32, ActionType::Key as u32],
+            "button {i}"
+        );
+    }
+}
+
+/// Synthetic: values a healthy mouse never sends. An index past a table
+/// would panic later, so probe refuses up front.
+#[test]
+fn profiles_rejects_what_the_tables_cant_hold() {
+    let good = info(&BASE_INFO_2000HZ);
+    let buttons = eight_buttons();
+
+    let cases: [(&str, BaseInfo, usize, &[RawButton]); 6] = [
+        ("sixth profile", BaseInfo { active_profile: 5, ..good.clone() }, 5, &buttons),
+        ("seventh rate", BaseInfo { polling_wired: 6, ..good.clone() }, 5, &buttons),
+        ("no stages", good.clone(), 0, &buttons),
+        ("six stages", good.clone(), 6, &buttons),
+        ("active stage past the count", BaseInfo { active_dpi: 3, ..good.clone() }, 3, &buttons),
+        ("seven buttons", good, 5, &buttons[..7]),
+    ];
+    for (name, info, count, buttons) in cases {
+        let err = profiles(&info, count, buttons).expect_err(name);
+        assert!(matches!(err, Error::InvalidValue { .. }), "{name}: got {err:?}");
+    }
+}
+
+// -------------------------------------------------------------------- reload ---
+
+/// One button reply on B4: `62 <index> 00 <kind> <data×3>`.
+fn button_reply(index: u8, kind: u8, data: [u8; BUTTON_DATA_LEN]) -> Vec<u8> {
+    frame(0xb4, &[0x62, index, 0x00, kind, data[0], data[1], data[2]], LONG_LEN)
+}
+
+/// Synthetic state, built from captured codes, one per observed index in
+/// order: right, middle, "g", F1, volume up, a kind-0 leftover, forward, kind 9.
+const RELOAD_BUTTONS: [(u8, u8, [u8; BUTTON_DATA_LEN]); 8] = [
+    (0x01, 0x01, [0x02, 0x00, 0x00]),
+    (0x02, 0x01, [0x04, 0x00, 0x00]),
+    (0x03, 0x02, [0x00, 0x0a, 0x00]),
+    (0x04, 0x02, [0x00, 0x3a, 0x00]),
+    (0x08, 0x03, [0xe9, 0x00, 0x00]),
+    (0x09, 0x00, [0x0c, 0x6f, 0x00]),
+    (0x0a, 0x01, [0x10, 0x00, 0x00]),
+    (0x0b, 0x09, [0x00, 0x00, 0x00]),
+];
+
+/// Base info, then the first `buttons` of `RELOAD_BUTTONS`.
+fn queue_mouse_state(mouse: &UnixDatagram, base_info: &[u8], buttons: usize) {
+    reply(mouse, &frame(0xb4, base_info, LONG_LEN));
+    for &(index, kind, data) in &RELOAD_BUTTONS[..buttons] {
+        reply(mouse, &button_reply(index, kind, data));
+    }
+}
+
+/// What probe would have left: profile 2 active at 1000 Hz, plus identity
+/// that reload must not touch. The mouse is then queued as profile 1 at 2000 Hz.
+fn probed_device() -> (Device, KeychronBackend) {
+    let before = info(&BASE_INFO_PROFILE_2);
+    let mut device = Device::new(
+        ModelId::new(BusType::Usb, 0x3434, 0xd048),
+        "Keychron M5 8K",
+        "keychron",
+    );
+    device.devnode = Some("/dev/hidraw-fake-keychron".into());
+    device.firmware_version = "1.0.4".to_string();
+    device.profiles = profiles(&before, 5, &eight_buttons()).expect("profiles");
+    let backend = KeychronBackend { dialect: Dialect::EightK, base_info: before };
+    (device, backend)
+}
+
+/// `TX B3: 06`, then `TX B3: 62 <index>` for each observed index, in order.
+#[test]
+fn reload_asks_for_base_info_then_each_observed_button() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = probed_device();
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+
+    backend.reload(&mut device, &mut node).expect("reload");
+
+    assert_eq!(sent(&mouse), frame(0xb3, &[0x06], LONG_LEN), "base info first");
+    for index in [0x01, 0x02, 0x03, 0x04, 0x08, 0x09, 0x0a, 0x0b] {
+        assert_eq!(sent(&mouse), frame(0xb3, &[0x62, index], LONG_LEN), "button {index:#04x}");
+    }
+    assert_nothing_sent(&mouse);
+}
+
+/// The device ends up describing the mouse as it is now, not as probed.
+#[test]
+fn reload_replaces_the_profiles_with_what_the_mouse_reports() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = probed_device();
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+
+    backend.reload(&mut device, &mut node).expect("reload");
+
+    assert_eq!(device.profiles.len(), 5);
+    let profile = active(&device.profiles);
+    assert_eq!(profile.index, 0, "the mouse moved to profile 1");
+    assert_eq!(profile.report_rate, 2000);
+    let dpis: Vec<Dpi> = profile.resolutions.iter().map(|r| r.dpi).collect();
+    assert_eq!(dpis, [1400, 1800, 2400, 3200, 5000].map(Dpi::Single).to_vec());
+    let actions: Vec<ButtonAction> = profile.buttons.iter().map(|b| b.action.clone()).collect();
+    assert_eq!(
+        actions,
+        vec![
+            ButtonAction::Button(2),
+            ButtonAction::Button(3),
+            ButtonAction::Key(34),
+            ButtonAction::Key(59),
+            ButtonAction::Key(115),
+            ButtonAction::Unknown,
+            ButtonAction::Button(5),
+            ButtonAction::Unknown,
+        ]
+    );
+    let old = &device.profiles[1];
+    assert!(old.disabled && !old.is_active, "profile 2 isn't active any more");
+    assert!(old.resolutions.is_empty() && old.buttons.is_empty(), "and nothing current is known about it");
+}
+
+/// Commit builds `OP_SET_DPI` from the cache, so a stale cache would write old
+/// values back over the mouse's.
+#[test]
+fn reload_refreshes_the_cached_base_info() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = probed_device();
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+
+    backend.reload(&mut device, &mut node).expect("reload");
+
+    assert_eq!(backend.base_info, info(&BASE_INFO_2000HZ));
+}
+
+/// A change staged but not committed is gone afterwards.
+#[test]
+fn reload_drops_staged_changes() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = probed_device();
+    device.profiles[1].report_rate = 500;
+    device.profiles[1].is_dirty = true;
+    assert!(device.is_dirty(), "precondition: something is staged");
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+
+    backend.reload(&mut device, &mut node).expect("reload");
+
+    assert!(!device.is_dirty(), "nothing is staged after a reload");
+    assert!(device.profiles.iter().all(|p| p.report_rate != 500), "the staged rate is gone");
+}
+
+/// Which device this is doesn't change on a reload.
+#[test]
+fn reload_keeps_the_device_identity() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = probed_device();
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+
+    backend.reload(&mut device, &mut node).expect("reload");
+
+    assert_eq!(device.name, "Keychron M5 8K");
+    assert_eq!(device.driver, "keychron");
+    assert_eq!(device.firmware_version, "1.0.4");
+    assert_eq!(device.devnode.as_deref(), Some(std::path::Path::new("/dev/hidraw-fake-keychron")));
+    assert_eq!((device.model.vendor, device.model.product), (0x3434, 0xd048));
+}
+
+/// The fourth button never answers. All or nothing: the device and the cache
+/// are exactly as before. `Device` has no `PartialEq`, so compare the `Debug`
+/// output, which covers every field. Slow: waits out the real deadline.
+#[test]
+fn a_failed_reload_leaves_the_device_and_cache_untouched() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = probed_device();
+    let device_before = format!("{device:?}");
+    let cache_before = backend.base_info.clone();
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 3);
+
+    let err = backend.reload(&mut device, &mut node).expect_err("button 0x04 is silent");
+
+    assert!(matches!(err, Error::Timeout { .. }), "got {err:?}");
+    assert_eq!(format!("{device:?}"), device_before, "device half-updated");
+    assert_eq!(backend.base_info, cache_before, "cache half-updated");
+}
+
+/// The backend remembers the dialect probe chose. A hardcoded `EightK` would
+/// send here; an unsupported one must send nothing.
+#[test]
+fn reload_talks_in_the_backends_dialect() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = probed_device();
+    backend.dialect = Dialect::FourK;
+    let device_before = format!("{device:?}");
+
+    let err = backend.reload(&mut device, &mut node).expect_err("4K isn't supported");
+
+    assert!(matches!(err, Error::Unsupported(_)), "got {err:?}");
+    assert_nothing_sent(&mouse);
+    assert_eq!(format!("{device:?}"), device_before);
+}
+
+// ------------------------------------------------------------- read_profiles ---
+
+/// `TX B3: 06`, then `TX B3: 62 <index>` per observed index, and nothing more.
+#[test]
+fn read_profiles_asks_for_base_info_then_each_observed_button() {
+    let (mut node, mouse) = fake_mouse();
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+
+    Keychron::new(&mut node, Dialect::EightK).read_profiles().expect("read");
+
+    assert_eq!(sent(&mouse), frame(0xb3, &[0x06], LONG_LEN), "base info first");
+    for index in [0x01, 0x02, 0x03, 0x04, 0x08, 0x09, 0x0a, 0x0b] {
+        assert_eq!(sent(&mouse), frame(0xb3, &[0x62, index], LONG_LEN), "button {index:#04x}");
+    }
+    assert_nothing_sent(&mouse);
+}
+
+/// The backend caches this, so it must be the reply itself, parsed.
+#[test]
+fn read_profiles_returns_the_base_info_it_read() {
+    let (mut node, mouse) = fake_mouse();
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+
+    let (base_info, _) = Keychron::new(&mut node, Dialect::EightK).read_profiles().expect("read");
+
+    assert_eq!(base_info, info(&BASE_INFO_2000HZ));
+}
+
+/// Profile 1 active at 2000 Hz, five stages, the eight queued buttons decoded.
+#[test]
+fn read_profiles_builds_the_profiles_from_the_replies() {
+    let (mut node, mouse) = fake_mouse();
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+
+    let (_, profiles) = Keychron::new(&mut node, Dialect::EightK).read_profiles().expect("read");
+
+    assert_eq!(profiles.len(), 5);
+    let profile = active(&profiles);
+    assert_eq!(profile.index, 0);
+    assert_eq!(profile.report_rate, 2000);
+    let dpis: Vec<Dpi> = profile.resolutions.iter().map(|r| r.dpi).collect();
+    assert_eq!(dpis, [1400, 1800, 2400, 3200, 5000].map(Dpi::Single).to_vec());
+    let actions: Vec<ButtonAction> = profile.buttons.iter().map(|b| b.action.clone()).collect();
+    assert_eq!(
+        actions,
+        vec![
+            ButtonAction::Button(2),
+            ButtonAction::Button(3),
+            ButtonAction::Key(34),
+            ButtonAction::Key(59),
+            ButtonAction::Key(115),
+            ButtonAction::Unknown,
+            ButtonAction::Button(5),
+            ButtonAction::Unknown,
+        ]
+    );
+}
+
+/// `[16] = 03`: the stage count comes from the raw reply, since `BaseInfo`
+/// doesn't keep it. Three stages, not five slots.
+#[test]
+fn read_profiles_takes_the_stage_count_from_byte_16() {
+    let (mut node, mouse) = fake_mouse();
+    queue_mouse_state(&mouse, &BASE_INFO_3_STAGES, 8);
+
+    let (_, profiles) = Keychron::new(&mut node, Dialect::EightK).read_profiles().expect("read");
+
+    let dpis: Vec<Dpi> = active(&profiles).resolutions.iter().map(|r| r.dpi).collect();
+    assert_eq!(dpis, [1400, 1800, 2400].map(Dpi::Single).to_vec());
+}
+
+/// Button `0x04` never answers: the whole read fails, no partial result.
+/// Slow: waits out the real deadline.
+#[test]
+fn a_silent_button_fails_read_profiles() {
+    let (mut node, mouse) = fake_mouse();
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 3);
+
+    let err = Keychron::new(&mut node, Dialect::EightK)
+        .read_profiles()
+        .expect_err("button 0x04 is silent");
+
+    assert!(matches!(err, Error::Timeout { .. }), "got {err:?}");
+}
+
+// ---------------------------------------------------- backend set_active_profile ---
+
+fn ack(opcode: u8) -> Vec<u8> {
+    frame(0xb6, &[0xe4, 0x00, opcode], SHORT_LEN)
+}
+
+/// `TX B5: 0e 00 05`, then the reload: `B3 06` and `B3 62 <index>` ×8.
+#[test]
+fn backend_switch_sends_the_switch_then_reloads() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = probed_device();
+    reply(&mouse, &ack(0x0e));
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+
+    backend.set_active_profile(&mut device, &mut node, 0).expect("switch");
+
+    assert_eq!(sent(&mouse), frame(0xb5, &[0x0e, 0x00, 0x05], SHORT_LEN), "the switch first");
+    assert_eq!(sent(&mouse), frame(0xb3, &[0x06], LONG_LEN), "then base info");
+    for index in [0x01, 0x02, 0x03, 0x04, 0x08, 0x09, 0x0a, 0x0b] {
+        assert_eq!(sent(&mouse), frame(0xb3, &[0x62, index], LONG_LEN), "button {index:#04x}");
+    }
+    assert_nothing_sent(&mouse);
+}
+
+/// The device was on profile 2; afterwards profile 1 is the filled one.
+#[test]
+fn backend_switch_fills_the_new_profile() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = probed_device();
+    reply(&mouse, &ack(0x0e));
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+
+    backend.set_active_profile(&mut device, &mut node, 0).expect("switch");
+
+    assert_eq!(active(&device.profiles).index, 0);
+    assert!(!device.profiles[0].resolutions.is_empty(), "profile 1 was read");
+    assert!(device.profiles[1].disabled && device.profiles[1].buttons.is_empty(), "profile 2 is stale now");
+    assert_eq!(backend.base_info, info(&BASE_INFO_2000HZ));
+}
+
+/// Synthetic status `01`: the mouse refused, so no reload, nothing changed.
+#[test]
+fn a_refused_switch_leaves_the_device_untouched() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = probed_device();
+    let before = format!("{device:?}");
+    reply(&mouse, &frame(0xb6, &[0xe4, 0x01, 0x0e], SHORT_LEN));
+
+    let err = backend.set_active_profile(&mut device, &mut node, 0).expect_err("status 01");
+
+    assert!(matches!(err, Error::Commit(_)), "got {err:?}");
+    assert_eq!(sent(&mouse), frame(0xb5, &[0x0e, 0x00, 0x05], SHORT_LEN));
+    assert_nothing_sent(&mouse);
+    assert_eq!(format!("{device:?}"), before);
+}
+
+/// The D-Bus index is a `u32`. 256 must not wrap to profile 1.
+#[test]
+fn a_profile_index_past_a_byte_is_refused_before_sending() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = probed_device();
+
+    let err = backend.set_active_profile(&mut device, &mut node, 256).expect_err("no profile 256");
+
+    assert!(matches!(err, Error::NoSuchIndex { kind: "profile", index: 256 }), "got {err:?}");
+    assert_nothing_sent(&mouse);
+}
+
+/// Fits a byte but there are only five: the mouse-level setter refuses.
+#[test]
+fn a_sixth_profile_is_refused_before_sending() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = probed_device();
+
+    let err = backend.set_active_profile(&mut device, &mut node, 5).expect_err("no profile 6");
+
+    expect_invalid(&err);
+    assert_nothing_sent(&mouse);
+}
+
+// ------------------------------------------------------------- backend commit ---
+
+/// A freshly read device whose cache agrees with it: profile 1 active, 2000 Hz,
+/// stage 3 of 1400 1800 2400 3200 5000.
+fn read_device() -> (Device, KeychronBackend) {
+    let now = info(&BASE_INFO_2000HZ);
+    let mut device = Device::new(ModelId::new(BusType::Usb, 0x3434, 0xd048), "Keychron M5 8K", "keychron");
+    device.profiles = profiles(&now, 5, &eight_buttons()).expect("profiles");
+    let backend = KeychronBackend { dialect: Dialect::EightK, base_info: now };
+    (device, backend)
+}
+
+#[test]
+fn commit_with_nothing_staged_sends_nothing() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = read_device();
+
+    backend.commit(&mut device, &mut node).expect("nothing to do");
+
+    assert_nothing_sent(&mouse);
+}
+
+/// Device button 6 is wire slot `0x0a` (`OBSERVED_BUTTON_INDICES[6]`).
+/// Back is mask `08`: `TX B3: 52 0a 00 01 08 00 00`.
+#[test]
+fn a_changed_button_is_written_to_its_observed_slot() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = read_device();
+    device.profiles[0].buttons[6].set_action(ButtonAction::Button(4)).expect("stage");
+    reply(&mouse, &ack(0x52));
+
+    backend.commit(&mut device, &mut node).expect("commit");
+
+    assert_eq!(
+        sent(&mouse),
+        frame(0xb3, &[0x52, 0x0a, 0x00, 0x01, 0x08, 0x00, 0x00], LONG_LEN)
+    );
+    assert_nothing_sent(&mouse);
+    assert!(!device.is_dirty(), "committed changes aren't staged any more");
+}
+
+/// No per-stage setter, so one changed stage sends the whole table with the
+/// active stage and count. 5050 = `0x13ba`.
+#[test]
+fn a_changed_dpi_sends_the_whole_table() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = read_device();
+    device.profiles[0].resolutions[4].set_dpi(Dpi::Single(5050)).expect("stage");
+    reply(&mouse, &ack(0x40));
+
+    backend.commit(&mut device, &mut node).expect("commit");
+
+    assert_eq!(
+        sent(&mouse),
+        frame(
+            0xb5,
+            &[0x40, 0x02, 0x02, 0x02, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0xba, 0x13, 0x05],
+            SHORT_LEN
+        )
+    );
+    assert_nothing_sent(&mouse);
+    assert!(!device.is_dirty());
+}
+
+/// Profile 1 active, stage 3 of 1400 1800 2400, as read: three resolutions,
+/// not five.
+fn read_three_stage_device() -> (Device, KeychronBackend) {
+    let now = info(&BASE_INFO_3_STAGES);
+    let mut device = Device::new(ModelId::new(BusType::Usb, 0x3434, 0xd048), "Keychron M5 8K", "keychron");
+    device.profiles = profiles(&now, 3, &eight_buttons()).expect("profiles");
+    let backend = KeychronBackend { dialect: Dialect::EightK, base_info: now };
+    (device, backend)
+}
+
+/// Count `03` on the wire, so the mouse keeps three stages. The unused slots
+/// carry copies of the last level, as the mouse stores them. 1450 = `0x05aa`.
+#[test]
+fn a_three_stage_dpi_change_keeps_three_stages() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = read_three_stage_device();
+    device.profiles[0].resolutions[0].set_dpi(Dpi::Single(1450)).expect("stage");
+    reply(&mouse, &ack(0x40));
+
+    backend.commit(&mut device, &mut node).expect("commit");
+
+    assert_eq!(
+        sent(&mouse),
+        frame(
+            0xb5,
+            &[0x40, 0x02, 0x02, 0x02, 0xaa, 0x05, 0x08, 0x07, 0x60, 0x09, 0x60, 0x09, 0x60, 0x09, 0x03],
+            SHORT_LEN
+        )
+    );
+    assert_nothing_sent(&mouse);
+    assert!(!device.is_dirty());
+}
+
+/// The cache holds all five slots, padded the way base info would read back.
+/// Otherwise the next commit compares against slots the mouse doesn't have.
+#[test]
+fn a_three_stage_commit_pads_the_cache_like_the_mouse() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = read_three_stage_device();
+    device.profiles[0].resolutions[0].set_dpi(Dpi::Single(1450)).expect("stage");
+    reply(&mouse, &ack(0x40));
+
+    backend.commit(&mut device, &mut node).expect("commit");
+
+    assert_eq!(backend.base_info.dpi, [1450, 1800, 2400, 2400, 2400]);
+    assert_eq!(backend.base_info.active_dpi, 2);
+}
+
+/// 2000 Hz to 1000 Hz is rate index 2: the captured `SET_POLLING_1000`.
+#[test]
+fn a_changed_report_rate_sends_its_index() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = read_device();
+    device.profiles[0].set_report_rate(1000).expect("stage");
+    reply(&mouse, &ack(0x41));
+
+    backend.commit(&mut device, &mut node).expect("commit");
+
+    let mut expected = vec![0xb5];
+    expected.extend_from_slice(&SET_POLLING_1000);
+    assert_eq!(sent(&mouse), expected);
+    assert_nothing_sent(&mouse);
+    assert!(!device.is_dirty());
+}
+
+/// Synthetic status `01`. The changes stay staged so the user can retry, and
+/// the daemon resyncs.
+#[test]
+fn a_refused_write_leaves_the_changes_staged() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = read_device();
+    device.profiles[0].resolutions[4].set_dpi(Dpi::Single(5050)).expect("stage");
+    reply(&mouse, &frame(0xb6, &[0xe4, 0x01, 0x40], SHORT_LEN));
+
+    let err = backend.commit(&mut device, &mut node).expect_err("status 01");
+
+    assert!(matches!(err, Error::Commit(_)), "got {err:?}");
+    assert!(device.is_dirty(), "nothing was confirmed, so nothing is cleared");
+}
+
+/// Button 9 passes `set_action` (it's a Button) but has no mask bit. Refused
+/// before anything goes out.
+#[test]
+fn a_binding_the_mouse_cannot_hold_is_refused_before_sending() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = read_device();
+    device.profiles[0].buttons[0].set_action(ButtonAction::Button(9)).expect("stage");
+
+    let err = backend.commit(&mut device, &mut node).expect_err("no mask bit for 9");
+
+    expect_invalid(&err);
+    assert_nothing_sent(&mouse);
+    assert!(device.is_dirty());
+}
+
+/// Every setter writes to whichever profile is active, so a change staged on
+/// an inactive one has nowhere to go. Policy, not captured.
+#[test]
+fn changes_to_an_inactive_profile_are_refused() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = read_device();
+    device.profiles[2].is_dirty = true;
+
+    let err = backend.commit(&mut device, &mut node).expect_err("profile 3 isn't active");
+
+    expect_invalid(&err);
+    assert_nothing_sent(&mouse);
 }
