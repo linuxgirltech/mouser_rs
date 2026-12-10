@@ -12,8 +12,7 @@
 //!
 //! To change a setting: mutate the [`Device`], call [`ManagedDevice::commit`],
 //! and on failure [`ManagedDevice::reload`] (where the daemon sends `Resync`).
-//!
-//! Work in progress: `c18` is the only registered driver.
+
 
 // TODO: remove once the todo!() bodies are filled in.
 #![allow(unused_variables, dead_code)]

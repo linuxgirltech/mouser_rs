@@ -12,9 +12,10 @@
 
 use std::time::{Duration, Instant};
 
-use crate::Error;
-use crate::driver::{Driver, ProbeContext, ProbeResult};
-use crate::error::Result;
+use crate::descriptor::ReportDescriptor;
+use crate::device::{Device, Profile};
+use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult};
+use crate::error::{Error, Result};
 use crate::hid::HidrawDevice;
 
 pub const REPORT_ID_SHORT: u8 = 0x10;
@@ -39,6 +40,44 @@ pub const FEATURE_ONBOARD_PROFILES: u16 = 0x8100;
 
 /// The HID++ collection's usage page. Compare exactly.
 const CONFIG_USAGE_PAGE: u16 = 0xff00;
+
+// ------------------------------------------------- 0x2201 AdjustableDpi ---
+//
+// Every function but the count takes a sensor index; the getters echo it in
+// params[0].
+// Values are big-endian. Volatile: the device forgets them on a power cycle,
+// and in onboard mode the stored profile can override them.
+
+/// `[] -> [count]`
+pub const DPI_GET_SENSOR_COUNT: u8 = 0x00;
+/// `[sensor] -> [sensor, dpi BE, dpi BE, ..]`, ended by `00 00` or the report.
+pub const DPI_GET_SENSOR_DPI_LIST: u8 = 0x01;
+/// `[sensor] -> [sensor, current BE, default BE]`
+pub const DPI_GET_SENSOR_DPI: u8 = 0x02;
+/// `[sensor, dpi BE] -> [sensor, dpi BE]` on the MX Master 3S, all zeros on
+/// the G502: don't trust the reply. Works on the G502 in onboard mode too,
+/// until the next profile switch or DPI button.
+pub const DPI_SET_SENSOR_DPI: u8 = 0x03;
+
+/// A list entry with all three top bits set is a step, not a value:
+/// `[100, 0xe032, 25600]` is 100 to 25600 in steps of 50. The low 13 bits are
+/// the step.
+pub const DPI_STEP_FLAG: u16 = 0xe000;
+
+/// One sensor on every mouse this driver knows. Multi-sensor devices exist.
+pub const DEFAULT_SENSOR: u8 = 0;
+
+// ---------------------------------------------------- 0x8060 ReportRate ---
+//
+// Rates travel as polling intervals in milliseconds; `Profile` wants Hz.
+
+/// `[] -> [flags]`: bit n set means an interval of n + 1 ms is supported.
+pub const RATE_GET_LIST: u8 = 0x00;
+/// `[] -> [ms]`
+pub const RATE_GET: u8 = 0x01;
+/// `[ms] -> []`. The G502 refuses it in onboard mode with error 2,
+/// `INVALID_ARGUMENT`; it only works in host mode (0x8100).
+pub const RATE_SET: u8 = 0x02;
 
 /// Wired answers in about 1 ms, but a sleeping receiver device can take
 /// hundreds. Sized for the slow case; it only matters when no reply is coming.
@@ -146,6 +185,79 @@ impl Message {
     }
 }
 
+// ------------------------------------------------------------ decoding ---
+
+/// Expand a `getSensorDpiList` reply into every selectable DPI, ascending.
+///
+/// `params` is the whole reply, sensor index first. Stops at `00 00` or the
+/// end. A step entry needs a value on both sides, and a step of zero is junk.
+/// No values at all is an error too: a sensor with no DPI is a bad reply.
+pub fn parse_dpi_list(params: &[u8]) -> Result<Vec<u32>> {
+    todo!()
+}
+
+/// A `getSensorDpi` reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SensorDpi {
+    pub sensor: u8,
+    pub current: u16,
+    /// What the sensor resets to. Some firmware sends 0 here.
+    pub default: u16,
+}
+
+impl SensorDpi {
+    /// `params` is the whole reply, sensor index first.
+    pub fn parse(params: &[u8]) -> Result<Self> {
+        todo!()
+    }
+}
+
+/// Supported rates in Hz, ascending, from a `getReportRateList` flags byte.
+pub fn parse_report_rate_list(flags: u8) -> Vec<u32> {
+    todo!()
+}
+
+/// 1 ms is 1000 Hz. Integer division, so 3 ms is 333 Hz. Zero is an error.
+pub fn interval_to_hz(ms: u8) -> Result<u32> {
+    todo!()
+}
+
+/// The inverse of [`interval_to_hz`]: only rates it can produce are accepted,
+/// so 333 is 3 ms and 300 is an error rather than a silent round.
+pub fn hz_to_interval(hz: u32) -> Result<u8> {
+    todo!()
+}
+
+// --------------------------------------------------------------- state ---
+
+/// Indices for the features this driver uses, looked up once per probe.
+/// `None` means the device lacks it, which is not an error.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Features {
+    pub adjustable_dpi: Option<u8>,
+    pub report_rate: Option<u8>,
+}
+
+/// What a device without onboard profiles holds right now. Fields stay
+/// `None`/empty for a feature the device lacks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostState {
+    pub dpi: Option<SensorDpi>,
+    pub dpis: Vec<u32>,
+    /// Hz.
+    pub report_rate: Option<u32>,
+    pub report_rates: Vec<u32>,
+}
+
+impl HostState {
+    /// The one synthetic profile: index 0, active, one active and default
+    /// resolution at the current DPI, and the current report rate. No buttons
+    /// or LEDs until `0x8100`/`0x8070`.
+    pub fn to_profile(&self) -> Profile {
+        todo!()
+    }
+}
+
 /// A HID++ conversation with one device.
 pub struct Hidpp20<'a> {
     pub hidraw: &'a mut HidrawDevice,
@@ -211,6 +323,63 @@ impl<'a> Hidpp20<'a> {
         }
     }
 
+    /// The G502 has two nodes with one vid/pid; only one has page `0xff00`
+    /// with report `0x10`.
+    pub fn speaks_hidpp(hidraw: &HidrawDevice) -> Result<bool> {
+        todo!()
+    }
+
+    /// The decision half of [`Hidpp20::speaks_hidpp`], apart from the ioctl
+    /// so tests can feed it captured descriptors.
+    pub fn is_hidpp_descriptor(descriptor: &ReportDescriptor) -> bool {
+        todo!()
+    }
+
+    /// One `feature_index` lookup per field.
+    pub fn features(&mut self) -> Result<Features> {
+        todo!()
+    }
+
+    /// `feature` is the device's index for [`FEATURE_ADJUSTABLE_DPI`].
+    pub fn sensor_count(&mut self, feature: u8) -> Result<u8> {
+        todo!()
+    }
+
+    pub fn sensor_dpi_list(&mut self, feature: u8, sensor: u8) -> Result<Vec<u32>> {
+        todo!()
+    }
+
+    pub fn sensor_dpi(&mut self, feature: u8, sensor: u8) -> Result<SensorDpi> {
+        todo!()
+    }
+
+    /// The reply carries nothing, so confirm with [`Hidpp20::sensor_dpi`] if
+    /// it matters.
+    pub fn set_sensor_dpi(&mut self, feature: u8, sensor: u8, dpi: u16) -> Result<()> {
+        todo!()
+    }
+
+    /// `feature` is the device's index for [`FEATURE_REPORT_RATE`]. Hz, ascending.
+    pub fn report_rates(&mut self, feature: u8) -> Result<Vec<u32>> {
+        todo!()
+    }
+
+    /// Hz.
+    pub fn report_rate(&mut self, feature: u8) -> Result<u32> {
+        todo!()
+    }
+
+    /// Hz; goes out as an interval via [`hz_to_interval`]. Fails in onboard
+    /// mode on the G502; see [`RATE_SET`].
+    pub fn set_report_rate(&mut self, feature: u8, hz: u32) -> Result<()> {
+        todo!()
+    }
+
+    /// Reads each feature in `features` that is present, on [`DEFAULT_SENSOR`].
+    pub fn read_state(&mut self, features: &Features) -> Result<HostState> {
+        todo!()
+    }
+
     fn is_reply_to(reply: &Message, request: &Message) -> bool {
         if reply.device_index != request.device_index {
             return false;
@@ -235,7 +404,28 @@ impl Driver for Hidpp20Driver {
 
     /// Discover features, then build profiles, resolutions, buttons and LEDs.
     /// `FEATURE_ONBOARD_PROFILES` decides real profiles or one synthetic one.
+    /// For now always the synthetic one, from [`HostState::to_profile`].
     fn probe(&self, ctx: ProbeContext<'_>) -> Result<ProbeResult> {
+        todo!()
+    }
+}
+
+/// Remembers what the device held at the last probe, reload or commit, so
+/// `commit` writes only what changed.
+pub struct Hidpp20Backend {
+    pub device_index: u8,
+    pub features: Features,
+    pub state: HostState,
+}
+
+impl DeviceBackend for Hidpp20Backend {
+    /// Writes DPI and report rate if they differ from `state`, then updates it.
+    fn commit(&mut self, device: &mut Device, hidraw: &mut HidrawDevice) -> Result<()> {
+        todo!()
+    }
+
+    /// Re-reads the state and rebuilds the profile. Drops staged changes.
+    fn reload(&mut self, device: &mut Device, hidraw: &mut HidrawDevice) -> Result<()> {
         todo!()
     }
 }

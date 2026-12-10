@@ -19,7 +19,7 @@ use libmouser::driver::keychron::{
 use libmouser::driver::hidpp20::{
     DEVICE_INDEX_WIRED, FEATURE_ADJUSTABLE_DPI, FEATURE_COLOR_LED_EFFECTS,
     FEATURE_DEVICE_FW_VERSION, FEATURE_FEATURE_SET, FEATURE_ONBOARD_PROFILES, FEATURE_REPORT_RATE,
-    FEATURE_ROOT, Hidpp20, Message,
+    FEATURE_ROOT, Hidpp20, Hidpp20Driver, Message,
 };
 use libmouser::enumerate::{HotplugEvent, Monitor, enumerate};
 use libmouser::hid::HID_MAX_DESCRIPTOR_SIZE;
@@ -465,6 +465,461 @@ fn request_fails_rather_than_hanging_on_a_node_that_never_answers() {
             panic!("the worker thread panicked; its message is above")
         }
     }
+}
+
+// ================================================= HID++ feature layer ======
+//
+// Captures for 0x2201 AdjustableDpi and 0x8060 ReportRate, run against every
+// Logitech HID++ mouse reachable (the G502 wired, MX mice over Bluetooth, a
+// dj child node, or a receiver slot). Each prints its exchanges as Rust literals to paste into the
+// unit tests. Function numbers are literals on purpose: these pin the wire,
+// not our constants.
+//
+// Every fd on a node sees every reply, so tests here hold `hidpp_lock`.
+
+static HIDPP: Mutex<()> = Mutex::new(());
+
+fn hidpp_lock() -> MutexGuard<'static, ()> {
+    HIDPP.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Receivers speak HID++ 1.0 themselves; their paired mice are reached
+/// through them, by slot.
+const LOGITECH_RECEIVERS: [u16; 6] = [0xc52b, 0xc534, 0xc539, 0xc53f, 0xc547, 0xc548];
+
+/// One mouse to talk to: a node, and the device index that reaches it there.
+struct Target {
+    slug: String,
+    path: PathBuf,
+    index: u8,
+}
+
+/// Every attached Logitech HID++ mouse. A mouse with its own node (wired,
+/// Bluetooth, or a dj child) is used directly. A receiver's HID++ node is
+/// asked about slots 1..=6, for kernels where `hid-logitech-dj` doesn't claim
+/// it (Bolt `c548` on 7.3). With dj bound, a mouse can appear both ways.
+fn hidpp_targets() -> Vec<Target> {
+    let mut targets = Vec::new();
+    for node in enumerate().expect("enumerate should work on a live system") {
+        let Ok(mut dev) = HidrawDevice::open(&node.devnode) else {
+            let id = report_descriptor(&node.syspath).filter(|d| speaks_hidpp(d));
+            if id.is_some() && std::fs::read_to_string(node.syspath.join("device/uevent"))
+                .is_ok_and(|u| u.contains("0000046D"))
+            {
+                println!("// skipping {}: HID++ but no permission (udev rule?)", node.devnode.display());
+            }
+            continue;
+        };
+        let info = dev.info().clone();
+        if info.vendor != 0x046d || !report_descriptor(&node.syspath).is_some_and(|d| speaks_hidpp(&d)) {
+            continue;
+        }
+        if LOGITECH_RECEIVERS.contains(&info.product) {
+            for slot in 0x01..=0x06u8 {
+                let mut hidpp = Hidpp20::new(&mut dev, slot);
+                let ping = Message::short(slot, 0x00, 1, &[0x00, 0x00, 0x5a]).unwrap();
+                // A dozing Bolt mouse takes over REQUEST_TIMEOUT to wake (MX
+                // Master 3S), and the first ping only wakes it. Retry timeouts.
+                let mut result = hidpp.request(&ping);
+                for _ in 0..2 {
+                    if !matches!(result, Err(Error::Timeout { .. })) {
+                        break;
+                    }
+                    println!("// {} slot {slot}: timed out, retrying", node.devnode.display());
+                    result = hidpp.request(&ping);
+                }
+                match result {
+                    Ok(reply) => {
+                        let (major, minor) = (reply.params[0], reply.params[1]);
+                        let name = device_name(&mut hidpp)
+                            .unwrap_or_else(|| format!("RECEIVER_{:04X}_SLOT{slot}", info.product));
+                        println!("// {} slot {slot}: {name}, HID++ {major}.{minor}", node.devnode.display());
+                        targets.push(Target { slug: slug(&name), path: node.devnode.clone(), index: slot });
+                    }
+                    // Empty, or paired but asleep: HID++ 1.0 error from the receiver.
+                    Err(err) => println!("// {} slot {slot}: {err}", node.devnode.display()),
+                }
+            }
+        } else {
+            let index = reply_device_index(&mut dev);
+            targets.push(Target { slug: slug(&info.name), path: node.devnode, index });
+        }
+    }
+    targets
+}
+
+/// 0x0005 DeviceName: function 0 is the length, function 1 a chunk from an
+/// offset. Only to name receiver slots; `None` if the mouse lacks it.
+fn device_name(hidpp: &mut Hidpp20) -> Option<String> {
+    let index = hidpp.device_index;
+    let f = hidpp.feature_index(0x0005).ok()??;
+    let len = usize::from(hidpp.request(&Message::short(index, f, 0x00, &[]).ok()?).ok()?.params[0]);
+    let mut name = Vec::with_capacity(len);
+    while name.len() < len {
+        let chunk = hidpp.request(&Message::short(index, f, 0x01, &[name.len() as u8]).ok()?).ok()?;
+        let take = (len - name.len()).min(chunk.params.len());
+        if take == 0 {
+            break;
+        }
+        name.extend_from_slice(&chunk.params[..take]);
+    }
+    Some(String::from_utf8_lossy(&name).into_owned())
+}
+
+/// "Logitech G502 HERO Gaming Mouse" -> "G502_HERO", for constant names.
+fn slug(name: &str) -> String {
+    name.split_whitespace()
+        .map(|w| w.to_ascii_uppercase())
+        .filter(|w| !matches!(w.as_str(), "LOGITECH" | "GAMING" | "MOUSE"))
+        .map(|w| w.chars().filter(char::is_ascii_alphanumeric).collect::<String>())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
+/// `const NAME: [u8; N] = [0x.., ..];`, ready to paste.
+fn literal(name: &str, bytes: &[u8]) -> String {
+    let body: Vec<_> = bytes.iter().map(|b| format!("{b:#04x}")).collect();
+    format!("const {name}: [u8; {}] = [{}];", bytes.len(), body.join(", "))
+}
+
+/// The device index this node's replies carry: `0xff` wired and over
+/// Bluetooth, maybe a slot for a dj child. A raw ping, because `request`
+/// drops a reply whose index differs from the one it sent.
+fn reply_device_index(dev: &mut HidrawDevice) -> u8 {
+    const PING: u8 = 0x5a;
+    dev.write_output_report(&[0x10, DEVICE_INDEX_WIRED, 0x00, 0x1a, 0x00, 0x00, PING])
+        .expect("write the ping");
+    let mut buf = [0u8; 20];
+    for _ in 0..1024 {
+        let n = dev
+            .read_input_report_timeout(&mut buf, Duration::from_secs(2))
+            .expect("no answer to the ping; is the mouse awake?");
+        let r = &buf[..n];
+        if n >= 7 && matches!(r[0], 0x10 | 0x11) && r[2] == 0x00 && r[3] == 0x1a && r[6] == PING {
+            return r[1];
+        }
+    }
+    panic!("no ping reply among 1024 reports");
+}
+
+/// Send one exchange through `request` and print both sides as literals.
+fn capture(hidpp: &mut Hidpp20, name: &str, feature: u8, function: u8, params: &[u8]) -> Message {
+    let request = Message::short(hidpp.device_index, feature, function, params).unwrap();
+    let reply = hidpp
+        .request(&request)
+        .unwrap_or_else(|err| panic!("{name}: {err}"));
+    println!("{}", literal(&format!("{name}_REQUEST"), &request.to_bytes()));
+    println!("{}", literal(&format!("{name}_REPLY"), &reply.to_bytes()));
+    reply
+}
+
+#[test]
+#[ignore = "requires a Logitech HID++ mouse"]
+fn capture_dpi_and_report_rate_from_every_hidpp_mouse() {
+    let _guard = hidpp_lock();
+    let targets = hidpp_targets();
+    assert!(!targets.is_empty(), "no Logitech HID++ mouse reachable");
+
+    for Target { slug, path, index } in targets {
+        println!("\n// ---- {slug} at {}, device index {index:#04x}", path.display());
+        let mut dev = HidrawDevice::open(&path).expect("open");
+        let mut hidpp = Hidpp20::new(&mut dev, index);
+
+        let dpi = hidpp.feature_index(FEATURE_ADJUSTABLE_DPI).unwrap();
+        let rate = hidpp.feature_index(FEATURE_REPORT_RATE).unwrap();
+        println!("// AdjustableDpi {dpi:?}, ReportRate {rate:?}");
+
+        if let Some(f) = dpi {
+            let count = capture(&mut hidpp, &format!("{slug}_SENSOR_COUNT"), f, 0x00, &[]);
+            assert!(count.params[0] >= 1, "{slug}: no sensors");
+
+            let list = capture(&mut hidpp, &format!("{slug}_DPI_LIST"), f, 0x01, &[0x00]);
+            assert_eq!(list.params[0], 0x00, "{slug}: sensor index echoed");
+
+            let current = capture(&mut hidpp, &format!("{slug}_SENSOR_DPI"), f, 0x02, &[0x00]);
+            assert_eq!(current.params[0], 0x00, "{slug}: sensor index echoed");
+            let now = u16::from_be_bytes([current.params[1], current.params[2]]);
+            assert_ne!(now, 0, "{slug}: current DPI of 0");
+        }
+        if let Some(f) = rate {
+            let list = capture(&mut hidpp, &format!("{slug}_RATE_LIST"), f, 0x00, &[]);
+            assert_ne!(list.params[0], 0, "{slug}: no supported intervals");
+
+            let now = capture(&mut hidpp, &format!("{slug}_RATE"), f, 0x01, &[]);
+            let ms = now.params[0];
+            assert!(
+                ms >= 1 && list.params[0] & (1 << (ms - 1)) != 0,
+                "{slug}: current interval {ms} ms isn't in its own list {:#010b}",
+                list.params[0]
+            );
+        }
+    }
+}
+
+/// Decides whether 0x2201/0x8060 writes are enough or 0x8100 has to come
+/// first. Read-only. 0x8100 function 2 is getOnboardMode: 1 onboard, 2 host.
+#[test]
+#[ignore = "requires a Logitech HID++ mouse"]
+fn report_the_onboard_mode_of_every_hidpp_mouse() {
+    let _guard = hidpp_lock();
+    for Target { slug, path, index } in hidpp_targets() {
+        let mut dev = HidrawDevice::open(&path).expect("open");
+        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let Some(f) = hidpp.feature_index(FEATURE_ONBOARD_PROFILES).unwrap() else {
+            println!("{slug}: no OnboardProfiles, so 0x2201/0x8060 own the settings");
+            continue;
+        };
+        let reply = capture(&mut hidpp, &format!("{slug}_ONBOARD_MODE"), f, 0x02, &[]);
+        let mode = match reply.params[0] {
+            1 => "onboard",
+            2 => "host",
+            _ => "unknown",
+        };
+        println!("{slug}: mode {:#04x} ({mode})", reply.params[0]);
+    }
+}
+
+/// Writer: moves DPI to 800 (1600 if already there), reads back, restores.
+/// Volatile RAM only, and restored even if the middle fails.
+#[test]
+#[ignore = "writes DPI to every Logitech HID++ mouse, then restores it"]
+fn set_sensor_dpi_takes_effect_and_restores() {
+    let _guard = hidpp_lock();
+    for Target { slug, path, index } in hidpp_targets() {
+        let mut dev = HidrawDevice::open(&path).expect("open");
+        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let Some(f) = hidpp.feature_index(FEATURE_ADJUSTABLE_DPI).unwrap() else {
+            println!("{slug}: no AdjustableDpi");
+            continue;
+        };
+        let get = |h: &mut Hidpp20| {
+            let r = h.request(&Message::short(index, f, 0x02, &[0x00]).unwrap()).unwrap();
+            u16::from_be_bytes([r.params[1], r.params[2]])
+        };
+        let original = get(&mut hidpp);
+        let target: u16 = if original == 800 { 1600 } else { 800 };
+
+        let set = Message::short(index, f, 0x03, &[0x00, (target >> 8) as u8, target as u8]).unwrap();
+        let echoed = hidpp.request(&set);
+        let read_back = get(&mut hidpp);
+
+        let restore = Message::short(index, f, 0x03, &[0x00, (original >> 8) as u8, original as u8]).unwrap();
+        hidpp.request(&restore).expect("restore the original DPI");
+        assert_eq!(get(&mut hidpp), original, "{slug}: DPI not restored");
+
+        // The G502 replies with zeroed params, not the echo the spec suggests,
+        // so the read-back is the only proof. Printed, not asserted, per mouse.
+        let echoed = echoed.unwrap_or_else(|err| panic!("{slug}: setSensorDpi refused: {err}"));
+        println!("{}", literal(&format!("{slug}_SET_DPI_REQUEST"), &set.to_bytes()));
+        println!("{}", literal(&format!("{slug}_SET_DPI_REPLY"), &echoed.to_bytes()));
+        println!("{slug}: {original} -> {target}, read back {read_back}");
+        assert_eq!(read_back, target, "{slug}: getSensorDpi didn't see the write");
+    }
+}
+
+/// Writer, and an experiment: the G502 may refuse 0x8060 writes in onboard
+/// mode. Prints which; fails only if the original rate isn't restored.
+#[test]
+#[ignore = "writes the report rate to every Logitech HID++ mouse, then restores it"]
+fn set_report_rate_in_the_current_mode() {
+    let _guard = hidpp_lock();
+    for Target { slug, path, index } in hidpp_targets() {
+        let mut dev = HidrawDevice::open(&path).expect("open");
+        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let Some(f) = hidpp.feature_index(FEATURE_REPORT_RATE).unwrap() else {
+            println!("{slug}: no ReportRate");
+            continue;
+        };
+        let flags = hidpp.request(&Message::short(index, f, 0x00, &[]).unwrap()).unwrap().params[0];
+        let get = |h: &mut Hidpp20| h.request(&Message::short(index, f, 0x01, &[]).unwrap()).unwrap().params[0];
+        let original = get(&mut hidpp);
+        let Some(target) = (1..=8u8).find(|&ms| ms != original && flags & (1 << (ms - 1)) != 0) else {
+            println!("{slug}: only one supported interval ({flags:#010b})");
+            continue;
+        };
+
+        let set = Message::short(index, f, 0x02, &[target]).unwrap();
+        let outcome = hidpp.request(&set);
+        let read_back = get(&mut hidpp);
+        if read_back != original {
+            hidpp
+                .request(&Message::short(index, f, 0x02, &[original]).unwrap())
+                .expect("restore the original rate");
+        }
+        assert_eq!(get(&mut hidpp), original, "{slug}: rate not restored");
+
+        println!("{}", literal(&format!("{slug}_SET_RATE_REQUEST"), &set.to_bytes()));
+        match outcome {
+            Ok(reply) => {
+                println!("{}", literal(&format!("{slug}_SET_RATE_REPLY"), &reply.to_bytes()));
+                println!("{slug}: {original} ms -> {target} ms accepted, read back {read_back} ms");
+            }
+            Err(err) => println!("{slug}: {original} ms -> {target} ms refused: {err}"),
+        }
+    }
+}
+
+// ------------------------------------------------- Hidpp20 driver, G502 ---
+//
+// The driver end to end. Expected values are the captures above, decoded by
+// hand: 100..=25600 by 50, rates 125/250/500/1000 Hz.
+
+/// Raw `getSensorDpi(0)` through `request`, independent of the driver.
+fn g502_raw_dpi(dev: &mut HidrawDevice) -> u16 {
+    let mut hidpp = Hidpp20::new(dev, DEVICE_INDEX_WIRED);
+    let f = hidpp.feature_index(FEATURE_ADJUSTABLE_DPI).unwrap().unwrap();
+    let r = hidpp.request(&Message::short(DEVICE_INDEX_WIRED, f, 0x02, &[0x00]).unwrap()).unwrap();
+    u16::from_be_bytes([r.params[1], r.params[2]])
+}
+
+fn g502_raw_set_dpi(dev: &mut HidrawDevice, dpi: u16) {
+    let mut hidpp = Hidpp20::new(dev, DEVICE_INDEX_WIRED);
+    let f = hidpp.feature_index(FEATURE_ADJUSTABLE_DPI).unwrap().unwrap();
+    let [hi, lo] = dpi.to_be_bytes();
+    hidpp.request(&Message::short(DEVICE_INDEX_WIRED, f, 0x03, &[0x00, hi, lo]).unwrap()).unwrap();
+}
+
+#[test]
+#[ignore = "requires the G502"]
+fn hidpp20_methods_read_what_the_captures_show() {
+    let _guard = hidpp_lock();
+    let mut dev = g502_hidpp_device();
+    let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
+
+    let features = hidpp.features().unwrap();
+    let dpi = features.adjustable_dpi.expect("the G502 has 0x2201");
+    let rate = features.report_rate.expect("the G502 has 0x8060");
+
+    assert_eq!(hidpp.sensor_count(dpi).unwrap(), 1);
+    assert_eq!(
+        hidpp.sensor_dpi_list(dpi, 0).unwrap(),
+        (100..=25600).step_by(50).collect::<Vec<u32>>()
+    );
+    let current = hidpp.sensor_dpi(dpi, 0).unwrap();
+    assert_eq!(current.sensor, 0);
+    assert_eq!(current.default, 1000);
+    assert_eq!(hidpp.report_rates(rate).unwrap(), vec![125, 250, 500, 1000]);
+    assert!([125, 250, 500, 1000].contains(&hidpp.report_rate(rate).unwrap()));
+}
+
+#[test]
+#[ignore = "requires an MX Master 3S on a Bolt receiver"]
+fn hidpp20_methods_work_through_a_receiver_slot() {
+    // Same methods, a receiver node, device index = slot. Captured: 0x2201 at
+    // some index, no 0x8060, 200..=8000 by 50.
+    let _guard = hidpp_lock();
+    let target = hidpp_targets()
+        .into_iter()
+        .find(|t| t.slug == "MX_MASTER_3S")
+        .expect("no MX Master 3S reachable; wiggle it to wake it");
+    assert_ne!(target.index, DEVICE_INDEX_WIRED, "expected a receiver slot");
+    let mut dev = HidrawDevice::open(&target.path).unwrap();
+    let mut hidpp = Hidpp20::new(&mut dev, target.index);
+
+    let features = hidpp.features().unwrap();
+    assert_eq!(features.report_rate, None, "the MX Master 3S has no 0x8060");
+    let dpi = features.adjustable_dpi.expect("the MX Master 3S has 0x2201");
+
+    assert_eq!(hidpp.sensor_count(dpi).unwrap(), 1);
+    assert_eq!(
+        hidpp.sensor_dpi_list(dpi, 0).unwrap(),
+        (200..=8000).step_by(50).collect::<Vec<u32>>()
+    );
+    assert_eq!(hidpp.sensor_dpi(dpi, 0).unwrap().default, 1000);
+
+    let state = hidpp.read_state(&features).unwrap();
+    assert!(state.dpi.is_some());
+    assert_eq!(state.report_rate, None);
+    assert!(state.report_rates.is_empty());
+}
+
+#[test]
+#[ignore = "requires the G502 in onboard mode"]
+fn hidpp20_set_report_rate_is_refused_in_onboard_mode() {
+    // Captured: `10 ff 0b 2a 02` answers error 2, INVALID_ARGUMENT, and the
+    // rate doesn't move. If this starts passing a write, the mode changed.
+    let _guard = hidpp_lock();
+    let mut dev = g502_hidpp_device();
+    let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
+    let rate = hidpp.feature_index(FEATURE_REPORT_RATE).unwrap().unwrap();
+    let before = hidpp.report_rate(rate).unwrap();
+    let target = if before == 500 { 1000 } else { 500 };
+
+    let result = hidpp.set_report_rate(rate, target);
+    if result.is_ok() {
+        hidpp.set_report_rate(rate, before).expect("restore");
+    }
+    assert!(
+        matches!(result, Err(Error::Hidpp { code: 2, .. })),
+        "expected INVALID_ARGUMENT, got {result:?}"
+    );
+    assert_eq!(hidpp.report_rate(rate).unwrap(), before);
+}
+
+#[test]
+#[ignore = "requires the G502"]
+fn hidpp20_probe_claims_only_the_hidpp_node_and_reads_it() {
+    let _guard = hidpp_lock();
+    let db = DeviceDb::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
+        .expect("device database");
+    let entry = db.find(BusType::Usb, G502.0, G502.1).expect("a .device entry for the G502");
+
+    let mut claimed = Vec::new();
+    for path in nodes_for(G502.0, G502.1) {
+        let mut dev = HidrawDevice::open(&path).expect("open");
+        match Hidpp20Driver.probe(ProbeContext { entry, hidraw: &mut dev }) {
+            Ok(result) => claimed.push((path, result.device)),
+            Err(err @ Error::ProbeFailed { .. }) => println!("{}: {err}", path.display()),
+            Err(err) => panic!("{}: {err}", path.display()),
+        }
+    }
+    assert_eq!(claimed.len(), 1, "claimed {:?}", claimed.iter().map(|c| &c.0).collect::<Vec<_>>());
+    let (path, device) = claimed.pop().unwrap();
+    assert_eq!(Some(path.clone()), hidpp_node(G502.0, G502.1), "claimed the wrong node");
+
+    let raw_dpi = g502_raw_dpi(&mut HidrawDevice::open(&path).unwrap());
+
+    assert_eq!(device.name, "Logitech G502 Hero");
+    assert_eq!(device.driver, "hidpp20");
+    assert_eq!(device.devnode.as_deref(), Some(path.as_path()));
+    assert_eq!(device.profiles.len(), 1, "synthetic until 0x8100");
+
+    let profile = &device.profiles[0];
+    assert!(profile.is_active);
+    assert_eq!(profile.resolutions.len(), 1);
+    assert_eq!(profile.resolutions[0].dpi, Dpi::Single(u32::from(raw_dpi)));
+    assert_eq!(profile.resolutions[0].dpis.len(), 511);
+    assert_eq!(profile.report_rates, vec![125, 250, 500, 1000]);
+    assert!(profile.report_rates.contains(&profile.report_rate));
+}
+
+#[test]
+#[ignore = "writes DPI to the G502 through commit, then restores it"]
+fn hidpp20_commit_writes_a_changed_dpi() {
+    let _guard = hidpp_lock();
+    let db = DeviceDb::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
+        .expect("device database");
+    let entry = db.find(BusType::Usb, G502.0, G502.1).unwrap();
+    let mut dev = g502_hidpp_device();
+    let original = g502_raw_dpi(&mut dev);
+    let target: u16 = if original == 800 { 1600 } else { 800 };
+
+    let mut result = Hidpp20Driver.probe(ProbeContext { entry, hidraw: &mut dev }).expect("probe");
+    result.device.profile_mut(0).unwrap().resolution_mut(0).unwrap()
+        .set_dpi(Dpi::Single(u32::from(target))).unwrap();
+    let committed = result.backend.commit(&mut result.device, &mut dev);
+    let read_back = g502_raw_dpi(&mut dev);
+
+    g502_raw_set_dpi(&mut dev, original);
+    assert_eq!(g502_raw_dpi(&mut dev), original, "DPI not restored");
+
+    committed.expect("commit");
+    assert_eq!(read_back, target, "commit didn't reach the device");
+    assert!(!result.device.is_dirty(), "commit clears dirty");
+
+    // Nothing changed now, so a second commit must not need the device.
+    result.backend.commit(&mut result.device, &mut dev).expect("no-op commit");
 }
 
 // ====================================================== Zelotes C-18 ======
