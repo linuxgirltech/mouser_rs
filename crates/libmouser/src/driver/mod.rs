@@ -8,6 +8,7 @@ use std::sync::Arc;
 use crate::db::DeviceEntry;
 use crate::device::Device;
 use crate::driver::c18::C18Driver;
+use crate::driver::keychron::KeychronDriver;
 use crate::error::{Result, Error};
 use crate::hid::HidrawDevice;
 
@@ -71,6 +72,7 @@ impl DriverRegistry {
     pub fn with_builtin() -> Self {
         let mut registry = Self::new();
         registry.register(Arc::new(C18Driver));
+        registry.register(Arc::new(KeychronDriver));
         registry
     }
 

@@ -19,9 +19,11 @@ KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="12c9", ATTRS{idProduct
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046d", ATTRS{idProduct}=="c52b", TAG+="uaccess"
 
 # Keychron M5 8K (3434:d048). Covers all five nodes, including a keyboard one.
-# QMK/VIA rules often grant this already; stated here so tests don't depend on it.
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3434", ATTRS{idProduct}=="d048", TAG+="uaccess"
 
 # Keychron Ultra-Link 8K (3434:d028), the M5 8K's 2.4G dongle. Five nodes,
 # including a keyboard one.
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3434", ATTRS{idProduct}=="d028", TAG+="uaccess"
+
+# Keychron M6 1K (3434:d03f), Covers all nodes, including a keyboard one.
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3434", ATTRS{idProduct}=="d03f", TAG+="uaccess"

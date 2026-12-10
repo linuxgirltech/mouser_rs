@@ -2130,6 +2130,54 @@ fn a_changed_dpi_sends_the_whole_table() {
     assert!(!device.is_dirty());
 }
 
+/// Profile 1 active, stage 3 of 1400 1800 2400, as read: three resolutions,
+/// not five.
+fn read_three_stage_device() -> (Device, KeychronBackend) {
+    let now = info(&BASE_INFO_3_STAGES);
+    let mut device = Device::new(ModelId::new(BusType::Usb, 0x3434, 0xd048), "Keychron M5 8K", "keychron");
+    device.profiles = profiles(&now, 3, &eight_buttons()).expect("profiles");
+    let backend = KeychronBackend { dialect: Dialect::EightK, base_info: now };
+    (device, backend)
+}
+
+/// Count `03` on the wire, so the mouse keeps three stages. The unused slots
+/// carry copies of the last level, as the mouse stores them. 1450 = `0x05aa`.
+#[test]
+fn a_three_stage_dpi_change_keeps_three_stages() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = read_three_stage_device();
+    device.profiles[0].resolutions[0].set_dpi(Dpi::Single(1450)).expect("stage");
+    reply(&mouse, &ack(0x40));
+
+    backend.commit(&mut device, &mut node).expect("commit");
+
+    assert_eq!(
+        sent(&mouse),
+        frame(
+            0xb5,
+            &[0x40, 0x02, 0x02, 0x02, 0xaa, 0x05, 0x08, 0x07, 0x60, 0x09, 0x60, 0x09, 0x60, 0x09, 0x03],
+            SHORT_LEN
+        )
+    );
+    assert_nothing_sent(&mouse);
+    assert!(!device.is_dirty());
+}
+
+/// The cache holds all five slots, padded the way base info would read back.
+/// Otherwise the next commit compares against slots the mouse doesn't have.
+#[test]
+fn a_three_stage_commit_pads_the_cache_like_the_mouse() {
+    let (mut node, mouse) = fake_mouse();
+    let (mut device, mut backend) = read_three_stage_device();
+    device.profiles[0].resolutions[0].set_dpi(Dpi::Single(1450)).expect("stage");
+    reply(&mouse, &ack(0x40));
+
+    backend.commit(&mut device, &mut node).expect("commit");
+
+    assert_eq!(backend.base_info.dpi, [1450, 1800, 2400, 2400, 2400]);
+    assert_eq!(backend.base_info.active_dpi, 2);
+}
+
 /// 2000 Hz to 1000 Hz is rate index 2: the captured `SET_POLLING_1000`.
 #[test]
 fn a_changed_report_rate_sends_its_index() {

@@ -846,8 +846,6 @@ impl<'a> Keychron<'a> {
 }
 
 // ------------------------------------------------------------------- driver ---
-
-/// Not in `DriverRegistry::with_builtin` until probe works.
 pub struct KeychronDriver;
 
 impl Driver for KeychronDriver {
@@ -895,7 +893,37 @@ impl DeviceBackend for KeychronBackend {
         device: &mut crate::device::Device,
         hidraw: &mut HidrawDevice,
     ) -> Result<()> {
-        todo!()
+        if !device.is_dirty() {
+            return Ok(())
+        }
+        for profile in device.profiles.iter() {
+            if profile.has_changes() && !profile.is_active {
+                return Err(Error::invalid("profile", format!("profile {} has staged changes, only the active profile can be written; switch to it first", profile.index)));
+            }
+        }
+        let active = device.profiles.iter().position(|p| p.is_active).ok_or_else(|| Error::invalid("profile", "no active profile".to_string()))?;
+        let profile = &device.profiles[active];
+        let active_resolution = profile.resolutions.iter().position(|r| r.is_active).ok_or_else(|| Error::invalid("active resolution", "no active resolution".to_string()))?;
+        let active_report_rate = REPORT_RATES.iter().position(|&hz| hz == profile.report_rate).ok_or_else(|| Error::invalid("report rate", format!("{} Hz isn't one of {:?}",profile.report_rate, profile.report_rates)))?;
+        let mut mouse = Keychron::new(hidraw, self.dialect);
+        let dpi_changed = profile.resolutions.iter().any(|r| r.is_dirty) || active_resolution != usize::from(self.base_info.active_dpi);
+        let buttons = profile.buttons.iter().zip(OBSERVED_BUTTON_INDICES).filter(|(button, _)| button.is_dirty).map(|(button, index)| encode_button(&button.action).map(|raw| (index, raw))).collect::<Result<Vec<_>>>()?;
+        if dpi_changed {
+            let levels = profile.resolutions.iter().map(|r| u16::try_from(r.dpi.x()).map_err(|_| Error::invalid("dpi", "no valid dpi".to_string()))).collect::<Result<Vec<u16>>>()?;
+            let last = levels.last().copied().ok_or_else(|| Error::InvalidValue { field: "dpi", message: "no dpi stages".to_string() })?;
+            mouse.set_dpi(&levels, active_resolution as u8)?;
+            self.base_info.active_dpi = active_resolution as u8;
+            self.base_info.dpi = std::array::from_fn(|slot| levels.get(slot).copied().unwrap_or(last));
+        }
+        for (index, raw) in buttons {
+            mouse.set_button(index, raw)?;
+        }
+        if active_report_rate != usize::from(self.base_info.polling_wired) {
+            mouse.set_report_rate(active_report_rate as u8)?;
+            self.base_info.polling_wired = active_report_rate as u8;
+        }
+        device.clear_dirty();
+        Ok(())
     }
 
     /// Base info plus one `OP_GET_BUTTON` per button. Drops staged changes.
