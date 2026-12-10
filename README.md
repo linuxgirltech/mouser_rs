@@ -7,19 +7,50 @@ devices.
 - **`libmouser`** — device model, `.device` database, hidraw access, drivers.
 - **`mouserd`** — exposes it over D-Bus.
 
+## Status
+
+**Pre-alpha, closing in on the first alpha (`0.1.0-alpha`).** The library
+side works on real hardware; the D-Bus daemon is the main piece left.
+
+| Driver     | Devices                                   | State                                   |
+|------------|-------------------------------------------|-----------------------------------------|
+| `c18`      | Zelotes C-18                              | Working: DPI stages, buttons, LEDs      |
+| `keychron` | Keychron M5 8K, Ultra-Link 8K receiver    | Working: DPI, report rate, buttons, profiles; 8K and 1K dialects |
+| `hidpp20`  | Logitech G502 Hero, MX Master family, MX Vertical | Protocol framing done; `probe` not yet, so not registered |
+
+### Road to alpha
+
+- [x] `types.rs` wire conversions
+- [x] `.device` parsing (`db.rs`)
+- [x] hidraw ioctls, report descriptor parsing
+- [x] udev enumeration and hotplug
+- [x] `c18` and `keychron` drivers, hardware-tested
+- [x] `Device` validation seam, reload, active profile switching
+- [ ] `mouserd` startup: probe, serve the object tree, take the bus name
+- [ ] D-Bus interfaces: `Manager`, `Device`, `Profile`, `Resolution`, `Button`, `Led`
+- [ ] Piper drives a C-18 and a Keychron end to end
+- [ ] `hidpp20` probe and feature discovery
+
+Expect breaking changes until the alpha tag. Don't package it yet.
 
 ## Layout
 
 ```
 crates/libmouser/src/
-  types.rs        wire values - D-Bus discriminants, filled in
+  types.rs        wire values - D-Bus discriminants
   device.rs       Device/Profile/Resolution/Button/Led; set_* are the
                   validation seam
   db.rs           .device file parsing
   hid.rs          hidraw ioctls
+  descriptor.rs   HID report descriptor parsing
+  hid_usage.rs    HID usage tables, keycode mapping
   enumerate.rs    udev discovery + hotplug
   driver/mod.rs   Driver + DeviceBackend traits, registry
+  driver/c18.rs       Zelotes C-18
+  driver/keychron.rs  Keychron (8K and 1K dialects)
   driver/hidpp20.rs   Logitech HID++ 2.0
+crates/libmouser/examples/   c18, keychron - poke a real device
+crates/libmouser/tests/      unit, integration, hardware (#[ignore]d)
 crates/mouserd/src/
   names.rs        bus name, paths - one file to flip for ratbagd compat
   state.rs        shared state
@@ -29,31 +60,32 @@ devices/          .device database entries
 docs/             D-Bus API reference, driver notes
 ```
 
-## Where to start
+## Building and testing
 
 ```bash
 cargo build
-cargo test        # no tests yet - that is also yours
+cargo test --workspace
 ```
 
-Then `docs/driver-notes.md`. It covers what kind of driver this is (userspace
-hidraw, not a kernel module), which of your devices to start with and why, how
-to observe what the hardware is actually doing, and the HID++ 2.0 behaviours
-that are not obvious from the wire format.
+Hardware tests need a plugged-in device and the dev udev rule from `data/`:
 
-Suggested order of work:
+```bash
+cargo test -p libmouser --test hardware -- --ignored --nocapture
+```
 
-1. `types.rs` conversions — pure functions, no hardware, immediate feedback.
-2. `db.rs` — parse the files in `devices/`. Still no hardware.
-3. `hid.rs` — the ioctls. First real contact; `HIDIOCGRAWINFO` on your G502
-   returning `046d:c08b` is the milestone.
-4. `driver/hidpp20.rs` — `Message` framing, then feature discovery. Log the
-   whole feature table before modelling anything.
-5. `device.rs` validation, then the `mouserd` D-Bus layer.
+The examples read the database from `devices/` by default; point
+`LIBMOUSER_DATA_DIR` elsewhere to override:
 
-`ratbagctl` is already installed and is a working implementation of the same
-thing — use it as an oracle. Don't run it and `mouserd` against one device at
-the same time.
+```bash
+cargo run -p libmouser --example keychron
+```
+
+`docs/driver-notes.md` covers what kind of driver this is (userspace hidraw,
+not a kernel module), how to observe what the hardware is actually doing, and
+the protocol behaviours that are not obvious from the wire format.
+
+`ratbagctl` is a working implementation of the same thing — use it as an
+oracle. Don't run it and `mouserd` against one device at the same time.
 
 ## Compatibility
 
