@@ -67,6 +67,8 @@ pub const DPI_STEP_FLAG: u16 = 0xe000;
 /// One sensor on every mouse this driver knows. Multi-sensor devices exist.
 pub const DEFAULT_SENSOR: u8 = 0;
 
+pub const DPI_STEP_SIZE: u16 = 0x1fff;
+
 // ---------------------------------------------------- 0x8060 ReportRate ---
 //
 // Rates travel as polling intervals in milliseconds; `Profile` wants Hz.
@@ -193,7 +195,42 @@ impl Message {
 /// end. A step entry needs a value on both sides, and a step of zero is junk.
 /// No values at all is an error too: a sensor with no DPI is a bad reply.
 pub fn parse_dpi_list(params: &[u8]) -> Result<Vec<u32>> {
-    todo!()
+    let Some((_sensor, rest)) = params.split_first() else {
+        return Err(Error::invalid("dpi list", "empty reply".to_owned()));
+    };
+    let mut bytes = rest.chunks_exact(2)
+                        .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                        .take_while(|&v| v != 0);
+    let mut dpi_list = Vec::new();
+
+    while let Some(entry) = bytes.next() {
+        if entry & DPI_STEP_FLAG != DPI_STEP_FLAG {
+            dpi_list.push(u32::from(entry));
+            continue;
+        }
+
+        let size = entry & 0x1fff;
+        if size == 0 {
+            return Err(Error::InvalidValue { field: "dpi list", message: "invalid step".to_owned() });
+        }
+        let bottom = dpi_list.last().copied().ok_or_else(|| Error::InvalidValue { field: "dpi list", message: "step with nothing before it".to_string() })?;
+        let top = bytes.next().ok_or_else(|| Error::InvalidValue { field: "dpi list", message: "step with nothing after it".to_string() }).map(u32::from)?;
+
+        if top <= bottom {
+            return Err(Error::InvalidValue { field: "dpi list", message: "always has to be ascending".to_owned() })
+        }
+
+        dpi_list.extend((bottom + u32::from(size)..=top).step_by(usize::from(size)));
+
+        if dpi_list.last() != Some(&top) {
+            dpi_list.push(top);
+        }
+    }
+    if dpi_list.is_empty() {
+        return Err(Error::InvalidValue { field: "dpi list", message: "no values".to_owned() });
+    }
+
+    Ok(dpi_list)
 }
 
 /// A `getSensorDpi` reply.
@@ -208,24 +245,42 @@ pub struct SensorDpi {
 impl SensorDpi {
     /// `params` is the whole reply, sensor index first.
     pub fn parse(params: &[u8]) -> Result<Self> {
-        todo!()
+        let &[sensor, cur_hi, cur_lo, def_hi, def_lo, ..] = params else {
+            return Err(Error::invalid("sensor dpi", format!("{} bytes, need 5", params.len())));
+        };
+        let current = u16::from_be_bytes([cur_hi, cur_lo]);
+        let default = u16::from_be_bytes([def_hi, def_lo]);
+        Ok(Self { sensor, current, default })
     }
 }
 
 /// Supported rates in Hz, ascending, from a `getReportRateList` flags byte.
 pub fn parse_report_rate_list(flags: u8) -> Vec<u32> {
-    todo!()
+    (0u8..8).rev()
+        .filter(|n| flags & (1 << n) != 0)
+        .map(|n| interval_to_hz(n + 1).expect("n + 1 is never 0"))
+        .collect()
 }
 
 /// 1 ms is 1000 Hz. Integer division, so 3 ms is 333 Hz. Zero is an error.
 pub fn interval_to_hz(ms: u8) -> Result<u32> {
-    todo!()
+    if ms == 0 {
+        return Err(Error::InvalidValue { field: "interval", message: "cannot be 0 ms".to_owned() });
+    }
+    Ok(1000 / (u32::from(ms)))
 }
 
 /// The inverse of [`interval_to_hz`]: only rates it can produce are accepted,
 /// so 333 is 3 ms and 300 is an error rather than a silent round.
 pub fn hz_to_interval(hz: u32) -> Result<u8> {
-    todo!()
+    if hz == 0 {
+        return Err(Error::invalid("report rate", "cannot be 0 Hz".to_owned()));
+    }
+    let ms = u8::try_from(1000 / hz).map_err(|_| Error::invalid("ms", format!("{hz} Hz is slower than a 255 ms interval")))?;
+    if interval_to_hz(ms)? != hz {
+        return Err(Error::invalid("report rate", "no interval gives exactly {hz} Hz"));
+    }
+    Ok(ms)
 }
 
 // --------------------------------------------------------------- state ---

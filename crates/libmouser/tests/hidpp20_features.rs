@@ -214,6 +214,22 @@ fn a_zero_step_is_rejected_rather_than_looping_forever() {
 }
 
 #[test]
+fn a_range_whose_top_is_below_its_bottom_is_rejected() {
+    // SPEC: 1000, step 50, 400. Unchecked, the empty range plus the top push
+    // gives [1000, 400], breaking the ascending promise `set_dpi` relies on.
+    let list = [0x00, 0x03, 0xe8, 0xe0, 0x32, 0x01, 0x90, 0x00, 0x00];
+    assert!(parse_dpi_list(&list).is_err());
+}
+
+#[test]
+fn a_range_whose_top_equals_its_bottom_is_rejected() {
+    // SPEC: 400, step 50, 400. A zero-width range is junk too; accepted, it
+    // would only work by the `last() != top` check hiding the duplicate.
+    let list = [0x00, 0x01, 0x90, 0xe0, 0x32, 0x01, 0x90, 0x00, 0x00];
+    assert!(parse_dpi_list(&list).is_err());
+}
+
+#[test]
 fn an_empty_list_is_rejected() {
     assert!(parse_dpi_list(&[0x00, 0x00, 0x00]).is_err(), "terminator only");
     assert!(parse_dpi_list(&[0x00]).is_err(), "sensor index only");
