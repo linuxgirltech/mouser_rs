@@ -12,6 +12,7 @@
 
 use std::time::{Duration, Instant};
 
+use crate::{Dpi, Resolution};
 use crate::descriptor::ReportDescriptor;
 use crate::device::{Device, Profile};
 use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult};
@@ -309,7 +310,18 @@ impl HostState {
     /// resolution at the current DPI, and the current report rate. No buttons
     /// or LEDs until `0x8100`/`0x8070`.
     pub fn to_profile(&self) -> Profile {
-        todo!()
+        let mut profile = Profile::new(0);
+        profile.is_active = true;
+        profile.is_dirty = false;
+        profile.report_rate = self.report_rate.unwrap_or(0);
+        profile.report_rates = self.report_rates.clone();
+        if let Some(sensor) = &self.dpi {
+            let mut res = Resolution::new(0, Dpi::Single(u32::from(sensor.current)), self.dpis.clone());
+            res.is_active = true;
+            res.is_default = true;
+            profile.resolutions.push(res);
+        }
+        profile
     }
 }
 
@@ -381,13 +393,14 @@ impl<'a> Hidpp20<'a> {
     /// The G502 has two nodes with one vid/pid; only one has page `0xff00`
     /// with report `0x10`.
     pub fn speaks_hidpp(hidraw: &HidrawDevice) -> Result<bool> {
-        todo!()
+        let descriptor = ReportDescriptor::parse(&hidraw.report_descriptor()?)?;
+        Ok(Self::is_hidpp_descriptor(&descriptor))
     }
 
     /// The decision half of [`Hidpp20::speaks_hidpp`], apart from the ioctl
     /// so tests can feed it captured descriptors.
     pub fn is_hidpp_descriptor(descriptor: &ReportDescriptor) -> bool {
-        todo!()
+        descriptor.has_usage_page(CONFIG_USAGE_PAGE) && descriptor.has_report(REPORT_ID_SHORT)
     }
 
     /// One `feature_index` lookup per field.
