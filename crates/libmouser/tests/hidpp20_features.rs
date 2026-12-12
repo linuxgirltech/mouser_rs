@@ -230,6 +230,14 @@ fn a_range_whose_top_equals_its_bottom_is_rejected() {
 }
 
 #[test]
+fn a_step_cannot_be_the_top_of_a_range() {
+    // SPEC: 100, step 50, step 50. Read as a value, 0xe032 is 57394, which is
+    // above 100, so only the flag check stops ~1100 invented DPIs.
+    let list = [0x00, 0x00, 0x64, 0xe0, 0x32, 0xe0, 0x32, 0x00, 0x00];
+    assert!(parse_dpi_list(&list).is_err());
+}
+
+#[test]
 fn an_empty_list_is_rejected() {
     assert!(parse_dpi_list(&[0x00, 0x00, 0x00]).is_err(), "terminator only");
     assert!(parse_dpi_list(&[0x00]).is_err(), "sensor index only");

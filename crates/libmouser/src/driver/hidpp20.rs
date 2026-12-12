@@ -68,7 +68,7 @@ pub const DPI_STEP_FLAG: u16 = 0xe000;
 /// One sensor on every mouse this driver knows. Multi-sensor devices exist.
 pub const DEFAULT_SENSOR: u8 = 0;
 
-pub const DPI_STEP_SIZE: u16 = 0x1fff;
+pub const DPI_STEP_MASK: u16 = 0x1fff;
 
 // ---------------------------------------------------- 0x8060 ReportRate ---
 //
@@ -203,34 +203,37 @@ pub fn parse_dpi_list(params: &[u8]) -> Result<Vec<u32>> {
                         .map(|c| u16::from_be_bytes([c[0], c[1]]))
                         .take_while(|&v| v != 0);
     let mut dpi_list = Vec::new();
-
     while let Some(entry) = bytes.next() {
         if entry & DPI_STEP_FLAG != DPI_STEP_FLAG {
-            dpi_list.push(u32::from(entry));
+            let value = u32::from(entry);
+            if dpi_list.last().is_some_and(|&last| value <= last) {
+                return Err(Error::InvalidValue { field: "dpi list", message: format!("{entry:#06x} must be greater than previous value") })
+            }
+            dpi_list.push(value);
             continue;
         }
-
-        let size = entry & 0x1fff;
+        let size = entry & DPI_STEP_MASK;
         if size == 0 {
             return Err(Error::InvalidValue { field: "dpi list", message: "invalid step".to_owned() });
         }
         let bottom = dpi_list.last().copied().ok_or_else(|| Error::InvalidValue { field: "dpi list", message: "step with nothing before it".to_string() })?;
-        let top = bytes.next().ok_or_else(|| Error::InvalidValue { field: "dpi list", message: "step with nothing after it".to_string() }).map(u32::from)?;
-
-        if top <= bottom {
-            return Err(Error::InvalidValue { field: "dpi list", message: "always has to be ascending".to_owned() })
+        let top = bytes.next().ok_or_else(|| Error::InvalidValue { field: "dpi list", message: "step with nothing after it".to_string() })?;
+        if top & DPI_STEP_FLAG == DPI_STEP_FLAG {
+            return Err(Error::InvalidValue { field: "dpi list", message: format!("{top:#06x}: a step can't be the top of a range") });
         }
-
+        let top = u32::from(top);
+        
+        if top <= bottom {
+            return Err(Error::InvalidValue { field: "dpi list", message: "always has to be ascending".to_string() })
+        }
         dpi_list.extend((bottom + u32::from(size)..=top).step_by(usize::from(size)));
-
         if dpi_list.last() != Some(&top) {
             dpi_list.push(top);
         }
     }
     if dpi_list.is_empty() {
-        return Err(Error::InvalidValue { field: "dpi list", message: "no values".to_owned() });
+        return Err(Error::InvalidValue { field: "dpi list", message: "no values".to_string() });
     }
-
     Ok(dpi_list)
 }
 
@@ -279,7 +282,7 @@ pub fn hz_to_interval(hz: u32) -> Result<u8> {
     }
     let ms = u8::try_from(1000 / hz).map_err(|_| Error::invalid("ms", format!("{hz} Hz is slower than a 255 ms interval")))?;
     if interval_to_hz(ms)? != hz {
-        return Err(Error::invalid("report rate", "no interval gives exactly {hz} Hz"));
+        return Err(Error::invalid("report rate", format!("no interval gives exactly {hz} Hz")));
     }
     Ok(ms)
 }
@@ -312,7 +315,6 @@ impl HostState {
     pub fn to_profile(&self) -> Profile {
         let mut profile = Profile::new(0);
         profile.is_active = true;
-        profile.is_dirty = false;
         profile.report_rate = self.report_rate.unwrap_or(0);
         profile.report_rates = self.report_rates.clone();
         if let Some(sensor) = &self.dpi {
