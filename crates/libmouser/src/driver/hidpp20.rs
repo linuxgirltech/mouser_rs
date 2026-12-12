@@ -207,24 +207,24 @@ pub fn parse_dpi_list(params: &[u8]) -> Result<Vec<u32>> {
         if entry & DPI_STEP_FLAG != DPI_STEP_FLAG {
             let value = u32::from(entry);
             if dpi_list.last().is_some_and(|&last| value <= last) {
-                return Err(Error::InvalidValue { field: "dpi list", message: format!("{entry:#06x} must be greater than previous value") })
+                return Err(Error::invalid("dpi list", format!("{entry:#06x} must be greater than previous value")));
             }
             dpi_list.push(value);
             continue;
         }
         let size = entry & DPI_STEP_MASK;
         if size == 0 {
-            return Err(Error::InvalidValue { field: "dpi list", message: "invalid step".to_owned() });
+            return Err(Error::invalid("dpi list", "invalid step"));
         }
-        let bottom = dpi_list.last().copied().ok_or_else(|| Error::InvalidValue { field: "dpi list", message: "step with nothing before it".to_string() })?;
-        let top = bytes.next().ok_or_else(|| Error::InvalidValue { field: "dpi list", message: "step with nothing after it".to_string() })?;
+        let bottom = dpi_list.last().copied().ok_or_else(|| Error::invalid("dpi list", "step with nothing before it"))?;
+        let top = bytes.next().ok_or_else(|| Error::invalid("dpi list", "step with nothing after it"))?;
         if top & DPI_STEP_FLAG == DPI_STEP_FLAG {
-            return Err(Error::InvalidValue { field: "dpi list", message: format!("{top:#06x}: a step can't be the top of a range") });
+            return Err(Error::invalid("dpi list", format!("{top:#06x}: a step can't be the top of a range")));
         }
         let top = u32::from(top);
         
         if top <= bottom {
-            return Err(Error::InvalidValue { field: "dpi list", message: "always has to be ascending".to_string() })
+            return Err(Error::invalid("dpi list", "always has to be ascending"));
         }
         dpi_list.extend((bottom + u32::from(size)..=top).step_by(usize::from(size)));
         if dpi_list.last() != Some(&top) {
@@ -232,7 +232,7 @@ pub fn parse_dpi_list(params: &[u8]) -> Result<Vec<u32>> {
         }
     }
     if dpi_list.is_empty() {
-        return Err(Error::InvalidValue { field: "dpi list", message: "no values".to_string() });
+        return Err(Error::invalid("dpi list", "no values"));
     }
     Ok(dpi_list)
 }
@@ -269,7 +269,7 @@ pub fn parse_report_rate_list(flags: u8) -> Vec<u32> {
 /// 1 ms is 1000 Hz. Integer division, so 3 ms is 333 Hz. Zero is an error.
 pub fn interval_to_hz(ms: u8) -> Result<u32> {
     if ms == 0 {
-        return Err(Error::InvalidValue { field: "interval", message: "cannot be 0 ms".to_owned() });
+        return Err(Error::invalid("interval", "cannot be 0 ms"));
     }
     Ok(1000 / (u32::from(ms)))
 }

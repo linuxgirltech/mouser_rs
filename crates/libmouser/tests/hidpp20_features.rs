@@ -238,6 +238,35 @@ fn a_step_cannot_be_the_top_of_a_range() {
 }
 
 #[test]
+fn explicit_values_out_of_order_are_rejected() {
+    // SPEC: 800, 400. No range involved, so only the per-push check sees it.
+    let list = [0x00, 0x03, 0x20, 0x01, 0x90, 0x00, 0x00];
+    assert!(parse_dpi_list(&list).is_err());
+}
+
+#[test]
+fn a_repeated_explicit_value_is_rejected() {
+    // SPEC: 800, 800. Strictly greater, not greater-or-equal.
+    let list = [0x00, 0x03, 0x20, 0x03, 0x20, 0x00, 0x00];
+    assert!(parse_dpi_list(&list).is_err());
+}
+
+#[test]
+fn a_value_below_the_top_of_a_preceding_range_is_rejected() {
+    // SPEC: 100, step 50, 1000, 500. 500 is above the range's bottom, so a
+    // check against the last explicit value instead of `last()` misses it.
+    let list = [0x00, 0x00, 0x64, 0xe0, 0x32, 0x03, 0xe8, 0x01, 0xf4, 0x00, 0x00];
+    assert!(parse_dpi_list(&list).is_err());
+}
+
+#[test]
+fn a_value_repeating_the_top_of_a_range_is_rejected() {
+    // SPEC: 100, step 50, 1000, 1000. The range already pushed 1000.
+    let list = [0x00, 0x00, 0x64, 0xe0, 0x32, 0x03, 0xe8, 0x03, 0xe8, 0x00, 0x00];
+    assert!(parse_dpi_list(&list).is_err());
+}
+
+#[test]
 fn an_empty_list_is_rejected() {
     assert!(parse_dpi_list(&[0x00, 0x00, 0x00]).is_err(), "terminator only");
     assert!(parse_dpi_list(&[0x00]).is_err(), "sensor index only");
