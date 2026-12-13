@@ -151,12 +151,20 @@ impl Context {
             Error::UnknownDevice(ModelId::new(bus, vendor, product).to_string())
         })?;
 
-        let mut result = self.registry.probe(entry, &mut hidraw)?;
+        let mut result = self.registry.probe(entry, &mut hidraw, None)?;
         result.device.devnode = Some(path.to_path_buf());
 
         let index = self.devices.len();
         self.devices.push(ManagedDevice::from_probe(result, hidraw));
         Ok(index)
+    }
+
+    /// A Bolt receiver's node: one device per paired slot whose wireless PID
+    /// is in the database, each on its own fd to the node. Returns the new
+    /// devices' indices. A paired device that's asleep is skipped, not an
+    /// error; a receiver with nothing usable gives an empty `Vec`.
+    pub fn add_receiver(&mut self, path: impl AsRef<Path>) -> Result<Vec<usize>> {
+        todo!()
     }
 
     /// Drop the device probed from `devnode`. Returns whether one went.
