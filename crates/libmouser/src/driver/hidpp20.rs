@@ -12,9 +12,11 @@
 
 use std::time::{Duration, Instant};
 
-use crate::Error;
-use crate::driver::{Driver, ProbeContext, ProbeResult};
-use crate::error::Result;
+use crate::{Dpi, ModelId, Resolution};
+use crate::descriptor::ReportDescriptor;
+use crate::device::{Device, Profile};
+use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult};
+use crate::error::{Error, Result};
 use crate::hid::HidrawDevice;
 
 pub const REPORT_ID_SHORT: u8 = 0x10;
@@ -39,6 +41,46 @@ pub const FEATURE_ONBOARD_PROFILES: u16 = 0x8100;
 
 /// The HID++ collection's usage page. Compare exactly.
 const CONFIG_USAGE_PAGE: u16 = 0xff00;
+
+// ------------------------------------------------- 0x2201 AdjustableDpi ---
+//
+// Every function but the count takes a sensor index; the getters echo it in
+// params[0].
+// Values are big-endian. Volatile: the device forgets them on a power cycle,
+// and in onboard mode the stored profile can override them.
+
+/// `[] -> [count]`
+pub const DPI_GET_SENSOR_COUNT: u8 = 0x00;
+/// `[sensor] -> [sensor, dpi BE, dpi BE, ..]`, ended by `00 00` or the report.
+pub const DPI_GET_SENSOR_DPI_LIST: u8 = 0x01;
+/// `[sensor] -> [sensor, current BE, default BE]`
+pub const DPI_GET_SENSOR_DPI: u8 = 0x02;
+/// `[sensor, dpi BE] -> [sensor, dpi BE]` on the MX Master 3S, all zeros on
+/// the G502: don't trust the reply. Works on the G502 in onboard mode too,
+/// until the next profile switch or DPI button.
+pub const DPI_SET_SENSOR_DPI: u8 = 0x03;
+
+/// A list entry with all three top bits set is a step, not a value:
+/// `[100, 0xe032, 25600]` is 100 to 25600 in steps of 50. The low 13 bits are
+/// the step.
+pub const DPI_STEP_FLAG: u16 = 0xe000;
+
+/// One sensor on every mouse this driver knows. Multi-sensor devices exist.
+pub const DEFAULT_SENSOR: u8 = 0;
+
+pub const DPI_STEP_MASK: u16 = 0x1fff;
+
+// ---------------------------------------------------- 0x8060 ReportRate ---
+//
+// Rates travel as polling intervals in milliseconds; `Profile` wants Hz.
+
+/// `[] -> [flags]`: bit n set means an interval of n + 1 ms is supported.
+pub const RATE_GET_LIST: u8 = 0x00;
+/// `[] -> [ms]`
+pub const RATE_GET: u8 = 0x01;
+/// `[ms] -> []`. The G502 refuses it in onboard mode with error 2,
+/// `INVALID_ARGUMENT`; it only works in host mode (0x8100).
+pub const RATE_SET: u8 = 0x02;
 
 /// Wired answers in about 1 ms, but a sleeping receiver device can take
 /// hundreds. Sized for the slow case; it only matters when no reply is coming.
@@ -146,6 +188,145 @@ impl Message {
     }
 }
 
+// ------------------------------------------------------------ decoding ---
+
+/// Expand a `getSensorDpiList` reply into every selectable DPI, ascending.
+///
+/// `params` is the whole reply, sensor index first. Stops at `00 00` or the
+/// end. A step entry needs a value on both sides, and a step of zero is junk.
+/// No values at all is an error too: a sensor with no DPI is a bad reply.
+pub fn parse_dpi_list(params: &[u8]) -> Result<Vec<u32>> {
+    let Some((_sensor, rest)) = params.split_first() else {
+        return Err(Error::invalid("dpi list", "empty reply".to_owned()));
+    };
+    let mut bytes = rest.chunks_exact(2)
+                        .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                        .take_while(|&v| v != 0);
+    let mut dpi_list = Vec::new();
+    while let Some(entry) = bytes.next() {
+        if entry & DPI_STEP_FLAG != DPI_STEP_FLAG {
+            let value = u32::from(entry);
+            if dpi_list.last().is_some_and(|&last| value <= last) {
+                return Err(Error::invalid("dpi list", format!("{entry:#06x} must be greater than previous value")));
+            }
+            dpi_list.push(value);
+            continue;
+        }
+        let size = entry & DPI_STEP_MASK;
+        if size == 0 {
+            return Err(Error::invalid("dpi list", "invalid step"));
+        }
+        let bottom = dpi_list.last().copied().ok_or_else(|| Error::invalid("dpi list", "step with nothing before it"))?;
+        let top = bytes.next().ok_or_else(|| Error::invalid("dpi list", "step with nothing after it"))?;
+        if top & DPI_STEP_FLAG == DPI_STEP_FLAG {
+            return Err(Error::invalid("dpi list", format!("{top:#06x}: a step can't be the top of a range")));
+        }
+        let top = u32::from(top);
+        
+        if top <= bottom {
+            return Err(Error::invalid("dpi list", "always has to be ascending"));
+        }
+        dpi_list.extend((bottom + u32::from(size)..=top).step_by(usize::from(size)));
+        if dpi_list.last() != Some(&top) {
+            dpi_list.push(top);
+        }
+    }
+    if dpi_list.is_empty() {
+        return Err(Error::invalid("dpi list", "no values"));
+    }
+    Ok(dpi_list)
+}
+
+/// A `getSensorDpi` reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SensorDpi {
+    pub sensor: u8,
+    pub current: u16,
+    /// What the sensor resets to. Some firmware sends 0 here.
+    pub default: u16,
+}
+
+impl SensorDpi {
+    /// `params` is the whole reply, sensor index first.
+    pub fn parse(params: &[u8]) -> Result<Self> {
+        let &[sensor, cur_hi, cur_lo, def_hi, def_lo, ..] = params else {
+            return Err(Error::invalid("sensor dpi", format!("{} bytes, need 5", params.len())));
+        };
+        let current = u16::from_be_bytes([cur_hi, cur_lo]);
+        let default = u16::from_be_bytes([def_hi, def_lo]);
+        Ok(Self { sensor, current, default })
+    }
+}
+
+/// Supported rates in Hz, ascending, from a `getReportRateList` flags byte.
+pub fn parse_report_rate_list(flags: u8) -> Vec<u32> {
+    (0u8..8).rev()
+        .filter(|n| flags & (1 << n) != 0)
+        .map(|n| interval_to_hz(n + 1).expect("n + 1 is never 0"))
+        .collect()
+}
+
+/// 1 ms is 1000 Hz. Integer division, so 3 ms is 333 Hz. Zero is an error.
+pub fn interval_to_hz(ms: u8) -> Result<u32> {
+    if ms == 0 {
+        return Err(Error::invalid("interval", "cannot be 0 ms"));
+    }
+    Ok(1000 / (u32::from(ms)))
+}
+
+/// The inverse of [`interval_to_hz`]: only rates it can produce are accepted,
+/// so 333 is 3 ms and 300 is an error rather than a silent round.
+pub fn hz_to_interval(hz: u32) -> Result<u8> {
+    if hz == 0 {
+        return Err(Error::invalid("report rate", "cannot be 0 Hz".to_owned()));
+    }
+    let ms = u8::try_from(1000 / hz).map_err(|_| Error::invalid("ms", format!("{hz} Hz is slower than a 255 ms interval")))?;
+    if interval_to_hz(ms)? != hz {
+        return Err(Error::invalid("report rate", format!("no interval gives exactly {hz} Hz")));
+    }
+    Ok(ms)
+}
+
+// --------------------------------------------------------------- state ---
+
+/// Indices for the features this driver uses, looked up once per probe.
+/// `None` means the device lacks it, which is not an error.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Features {
+    pub adjustable_dpi: Option<u8>,
+    pub report_rate: Option<u8>,
+}
+
+/// What a device without onboard profiles holds right now. Fields stay
+/// `None`/empty for a feature the device lacks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostState {
+    pub dpi: Option<SensorDpi>,
+    pub dpis: Vec<u32>,
+    /// Hz.
+    pub report_rate: Option<u32>,
+    pub report_rates: Vec<u32>,
+}
+
+impl HostState {
+    /// The one synthetic profile: index 0, active, one active and default
+    /// resolution at the current DPI, and the current report rate. No buttons
+    /// or LEDs until `0x8100`/`0x8070`.
+    pub fn to_profile(&self) -> Profile {
+        let mut profile = Profile::new(0);
+        profile.is_active = true;
+        profile.report_rate = self.report_rate.unwrap_or(0);
+        profile.report_rates = self.report_rates.clone();
+        if let Some(sensor) = &self.dpi {
+            let mut res = Resolution::new(0, Dpi::Single(u32::from(sensor.current)), self.dpis.clone());
+            res.is_active = true;
+            res.is_default = true;
+            profile.resolutions.push(res);
+        }
+        profile
+    }
+}
+
 /// A HID++ conversation with one device.
 pub struct Hidpp20<'a> {
     pub hidraw: &'a mut HidrawDevice,
@@ -211,6 +392,91 @@ impl<'a> Hidpp20<'a> {
         }
     }
 
+    /// The G502 has two nodes with one vid/pid; only one has page `0xff00`
+    /// with report `0x10`.
+    pub fn speaks_hidpp(hidraw: &HidrawDevice) -> Result<bool> {
+        let descriptor = ReportDescriptor::parse(&hidraw.report_descriptor()?)?;
+        Ok(Self::is_hidpp_descriptor(&descriptor))
+    }
+
+    /// The decision half of [`Hidpp20::speaks_hidpp`], apart from the ioctl
+    /// so tests can feed it captured descriptors.
+    pub fn is_hidpp_descriptor(descriptor: &ReportDescriptor) -> bool {
+        descriptor.has_usage_page(CONFIG_USAGE_PAGE) && descriptor.has_report(REPORT_ID_SHORT)
+    }
+
+    /// One `feature_index` lookup per field.
+    pub fn features(&mut self) -> Result<Features> {
+        let adjustable_dpi = self.feature_index(FEATURE_ADJUSTABLE_DPI)?;
+        let report_rate = self.feature_index(FEATURE_REPORT_RATE)?;
+        Ok(Features { adjustable_dpi, report_rate })
+    }
+
+    /// `feature` is the device's index for [`FEATURE_ADJUSTABLE_DPI`].
+    pub fn sensor_count(&mut self, feature: u8) -> Result<u8> {
+        let msg = Message::short(self.device_index, feature, DPI_GET_SENSOR_COUNT, &[])?;
+        let reply = self.request(&msg)?;
+        Ok(reply.params[0])
+    }
+
+    pub fn sensor_dpi_list(&mut self, feature: u8, sensor: u8) -> Result<Vec<u32>> {
+        let msg = Message::short(self.device_index, feature, DPI_GET_SENSOR_DPI_LIST, &[sensor])?;
+        let reply = self.request(&msg)?;
+        parse_dpi_list(&reply.params)
+    }
+
+    pub fn sensor_dpi(&mut self, feature: u8, sensor: u8) -> Result<SensorDpi> {
+        let msg = Message::short(self.device_index, feature, DPI_GET_SENSOR_DPI, &[sensor])?;
+        let reply = self.request(&msg)?;
+        SensorDpi::parse(&reply.params)
+    }
+
+    /// The reply carries nothing, so confirm with [`Hidpp20::sensor_dpi`] if
+    /// it matters.
+    pub fn set_sensor_dpi(&mut self, feature: u8, sensor: u8, dpi: u16) -> Result<()> {
+        let [hi, lo] = dpi.to_be_bytes();
+        let msg = Message::short(self.device_index, feature, DPI_SET_SENSOR_DPI, &[sensor, hi, lo])?;
+        self.request(&msg)?;
+        Ok(())
+    }
+
+    /// `feature` is the device's index for [`FEATURE_REPORT_RATE`]. Hz, ascending.
+    pub fn report_rates(&mut self, feature: u8) -> Result<Vec<u32>> {
+        let msg = Message::short(self.device_index, feature, RATE_GET_LIST, &[])?;
+        let reply = self.request(&msg)?;
+        Ok(parse_report_rate_list(reply.params[0]))
+    }
+
+    /// Hz.
+    pub fn report_rate(&mut self, feature: u8) -> Result<u32> {
+        let msg = Message::short(self.device_index, feature, RATE_GET, &[])?;
+        let reply = self.request(&msg)?;
+        interval_to_hz(reply.params[0])
+    }
+
+    /// Hz; goes out as an interval via [`hz_to_interval`]. Fails in onboard
+    /// mode on the G502; see [`RATE_SET`].
+    pub fn set_report_rate(&mut self, feature: u8, hz: u32) -> Result<()> {
+        let ms = hz_to_interval(hz)?;
+        let msg = Message::short(self.device_index, feature, RATE_SET, &[ms])?;
+        self.request(&msg)?;
+        Ok(())
+    }
+
+    /// Reads each feature in `features` that is present, on [`DEFAULT_SENSOR`].
+    pub fn read_state(&mut self, features: &Features) -> Result<HostState> {
+        let mut state = HostState::default();
+        if let Some(feature) = features.adjustable_dpi {
+            state.dpi = Some(self.sensor_dpi(feature, DEFAULT_SENSOR)?);
+            state.dpis = self.sensor_dpi_list(feature, DEFAULT_SENSOR)?;
+        }
+        if let Some(feature) = features.report_rate {
+            state.report_rate = Some(self.report_rate(feature)?);
+            state.report_rates = self.report_rates(feature)?;
+        }
+        Ok(state)
+    }
+
     fn is_reply_to(reply: &Message, request: &Message) -> bool {
         if reply.device_index != request.device_index {
             return false;
@@ -225,7 +491,6 @@ impl<'a> Hidpp20<'a> {
     }
 }
 
-/// Not registered in `DriverRegistry::with_builtin` until `probe` works.
 pub struct Hidpp20Driver;
 
 impl Driver for Hidpp20Driver {
@@ -235,8 +500,73 @@ impl Driver for Hidpp20Driver {
 
     /// Discover features, then build profiles, resolutions, buttons and LEDs.
     /// `FEATURE_ONBOARD_PROFILES` decides real profiles or one synthetic one.
+    /// For now always the synthetic one, from [`HostState::to_profile`].
     fn probe(&self, ctx: ProbeContext<'_>) -> Result<ProbeResult> {
-        todo!()
+        if !Hidpp20::speaks_hidpp(ctx.hidraw)? {
+            return Err(Error::ProbeFailed { driver: self.id().to_owned(), message: "not the configuration interface".to_owned() });
+        }
+        let device_index = DEVICE_INDEX_WIRED;
+        let mut mouse = Hidpp20::new(ctx.hidraw, device_index);
+        let features = mouse.features()?;
+        let state = mouse.read_state(&features)?;
+        let info = ctx.hidraw.info();
+        let mut device = Device::new(
+            ModelId::new(info.bus, info.vendor, info.product),
+            ctx.entry.name.clone(),
+            self.id()
+        );
+        device.device_type = ctx.entry.device_type;
+        device.devnode = Some(ctx.hidraw.path().to_path_buf());
+        device.profiles = vec![state.to_profile()];
+        let backend = Hidpp20Backend { device_index, features, state };
+        Ok(ProbeResult { device, backend: Box::new(backend) })
+    }
+}
+
+/// Remembers what the device held at the last probe, reload or commit, so
+/// `commit` writes only what changed.
+pub struct Hidpp20Backend {
+    pub device_index: u8,
+    pub features: Features,
+    pub state: HostState,
+}
+
+impl DeviceBackend for Hidpp20Backend {
+    /// Writes DPI and report rate if they differ from `state`, then updates it.
+    fn commit(&mut self, device: &mut Device, hidraw: &mut HidrawDevice) -> Result<()> {
+        if !device.is_dirty() {
+            return Ok(());
+        }
+        let active_profile = device.active_profile().ok_or_else(|| Error::invalid("active profile", "no active profile on device"))?;
+        let hz = active_profile.report_rate;
+        let mut mouse = Hidpp20::new(hidraw, self.device_index);
+        if let Some(feature) = self.features.adjustable_dpi {
+            let resolution = active_profile.resolutions.iter().find(|r| r.is_active).ok_or_else(|| Error::invalid("resolution", "no valid active resolution"))?;
+            let dpi = u16::try_from(resolution.dpi.x()).map_err(|_| Error::invalid("dpi", "unable to get dpi"))?;
+            if self.state.dpi.map(|s| s.current) != Some(dpi) {
+                mouse.set_sensor_dpi(feature, DEFAULT_SENSOR, dpi)?;
+                if let Some(s) = &mut self.state.dpi {
+                    s.current = dpi;
+                }
+            }
+        }
+        if let Some(feature) = self.features.report_rate && self.state.report_rate != Some(hz) {
+            mouse.set_report_rate(feature, hz)?;
+            self.state.report_rate = Some(hz);
+        }
+        device.clear_dirty();
+        Ok(())
+    }
+
+    /// Re-reads the state and rebuilds the profile. Drops staged changes.
+    fn reload(&mut self, device: &mut Device, hidraw: &mut HidrawDevice) -> Result<()> {
+        let device_index = self.device_index;
+        let mut mouse = Hidpp20::new(hidraw, device_index);
+        let state = mouse.read_state(&self.features)?;
+        let profiles = vec![state.to_profile()];
+        device.profiles = profiles;
+        self.state = state;
+        Ok(())
     }
 }
 

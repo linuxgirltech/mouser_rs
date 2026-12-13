@@ -18,6 +18,14 @@ KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="12c9", ATTRS{idProduct
 # never sees it. This grants every device paired to the receiver.
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046d", ATTRS{idProduct}=="c52b", TAG+="uaccess"
 
+# Logitech Bolt Receiver (046d:c548), for MX mice paired to it. hid-logitech-dj
+# doesn't claim Bolt on 7.3, so there's no child node: HID++ goes to the
+# receiver's own interface 2 with the mouse addressed by slot. Scoped to that
+# interface: 0 and 1 carry the keyboard collections of anything paired. The
+# usb_id builtin is needed because ATTRS can't match vid/pid and interface
+# number together (they live on different parent devices).
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", IMPORT{builtin}="usb_id", ENV{ID_USB_VENDOR_ID}=="046d", ENV{ID_USB_MODEL_ID}=="c548", ENV{ID_USB_INTERFACE_NUM}=="02", TAG+="uaccess"
+
 # Keychron M5 8K (3434:d048). Covers all five nodes, including a keyboard one.
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3434", ATTRS{idProduct}=="d048", TAG+="uaccess"
 
