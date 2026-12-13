@@ -491,7 +491,6 @@ impl<'a> Hidpp20<'a> {
     }
 }
 
-/// Not registered in `DriverRegistry::with_builtin` until `probe` works.
 pub struct Hidpp20Driver;
 
 impl Driver for Hidpp20Driver {
@@ -503,9 +502,9 @@ impl Driver for Hidpp20Driver {
     /// `FEATURE_ONBOARD_PROFILES` decides real profiles or one synthetic one.
     /// For now always the synthetic one, from [`HostState::to_profile`].
     fn probe(&self, ctx: ProbeContext<'_>) -> Result<ProbeResult> {
-        if !Hidpp20::speaks_hidpp(ctx.hidraw)?  {
+        if !Hidpp20::speaks_hidpp(ctx.hidraw)? {
             return Err(Error::ProbeFailed { driver: self.id().to_owned(), message: "not the configuration interface".to_owned() });
-        };
+        }
         let device_index = DEVICE_INDEX_WIRED;
         let mut mouse = Hidpp20::new(ctx.hidraw, device_index);
         let features = mouse.features()?;
@@ -535,7 +534,28 @@ pub struct Hidpp20Backend {
 impl DeviceBackend for Hidpp20Backend {
     /// Writes DPI and report rate if they differ from `state`, then updates it.
     fn commit(&mut self, device: &mut Device, hidraw: &mut HidrawDevice) -> Result<()> {
-        todo!()
+        if !device.is_dirty() {
+            return Ok(());
+        }
+        let active_profile = device.active_profile().ok_or_else(|| Error::invalid("active profile", "no active profile on device"))?;
+        let hz = active_profile.report_rate;
+        let mut mouse = Hidpp20::new(hidraw, self.device_index);
+        if let Some(feature) = self.features.adjustable_dpi {
+            let resolution = active_profile.resolutions.iter().find(|r| r.is_active).ok_or_else(|| Error::invalid("resolution", "no valid active resolution"))?;
+            let dpi = u16::try_from(resolution.dpi.x()).map_err(|_| Error::invalid("dpi", "unable to get dpi"))?;
+            if self.state.dpi.map(|s| s.current) != Some(dpi) {
+                mouse.set_sensor_dpi(feature, DEFAULT_SENSOR, dpi)?;
+                if let Some(s) = &mut self.state.dpi {
+                    s.current = dpi;
+                }
+            }
+        }
+        if let Some(feature) = self.features.report_rate && self.state.report_rate != Some(hz) {
+            mouse.set_report_rate(feature, hz)?;
+            self.state.report_rate = Some(hz);
+        }
+        device.clear_dirty();
+        Ok(())
     }
 
     /// Re-reads the state and rebuilds the profile. Drops staged changes.

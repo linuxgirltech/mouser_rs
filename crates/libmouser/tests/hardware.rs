@@ -520,12 +520,21 @@ fn hidpp_targets() -> Vec<Target> {
                 let ping = Message::short(slot, 0x00, 1, &[0x00, 0x00, 0x5a]).unwrap();
                 // A dozing Bolt mouse takes over REQUEST_TIMEOUT to wake (MX
                 // Master 3S), and the first ping only wakes it. Retry timeouts.
+                // Right after the receiver is plugged in, a paired mouse that
+                // hasn't relinked yet answers HID++ 1.0 error 4, CONNECT_FAIL,
+                // straight away; give it a moment and retry that too.
                 let mut result = hidpp.request(&ping);
                 for _ in 0..2 {
-                    if !matches!(result, Err(Error::Timeout { .. })) {
-                        break;
+                    match result {
+                        Err(Error::Timeout { .. }) => {
+                            println!("// {} slot {slot}: timed out, retrying", node.devnode.display());
+                        }
+                        Err(Error::Hidpp { code: 4, .. }) => {
+                            println!("// {} slot {slot}: not linked yet, retrying", node.devnode.display());
+                            std::thread::sleep(Duration::from_millis(500));
+                        }
+                        _ => break,
                     }
-                    println!("// {} slot {slot}: timed out, retrying", node.devnode.display());
                     result = hidpp.request(&ping);
                 }
                 match result {
@@ -541,8 +550,12 @@ fn hidpp_targets() -> Vec<Target> {
                 }
             }
         } else {
-            let index = reply_device_index(&mut dev);
-            targets.push(Target { slug: slug(&info.name), path: node.devnode, index });
+            // A dj child of a Unifying receiver gets its own node, and stays
+            // silent while the mouse sleeps. Skip it like an asleep slot.
+            match reply_device_index(&mut dev) {
+                Some(index) => targets.push(Target { slug: slug(&info.name), path: node.devnode, index }),
+                None => println!("// {}: no answer to the ping; asleep?", node.devnode.display()),
+            }
         }
     }
     targets
@@ -586,18 +599,20 @@ fn literal(name: &str, bytes: &[u8]) -> String {
 /// The device index this node's replies carry: `0xff` wired and over
 /// Bluetooth, maybe a slot for a dj child. A raw ping, because `request`
 /// drops a reply whose index differs from the one it sent.
-fn reply_device_index(dev: &mut HidrawDevice) -> u8 {
+fn reply_device_index(dev: &mut HidrawDevice) -> Option<u8> {
     const PING: u8 = 0x5a;
     dev.write_output_report(&[0x10, DEVICE_INDEX_WIRED, 0x00, 0x1a, 0x00, 0x00, PING])
         .expect("write the ping");
     let mut buf = [0u8; 20];
     for _ in 0..1024 {
-        let n = dev
-            .read_input_report_timeout(&mut buf, Duration::from_secs(2))
-            .expect("no answer to the ping; is the mouse awake?");
+        let n = match dev.read_input_report_timeout(&mut buf, Duration::from_secs(2)) {
+            Ok(n) => n,
+            Err(Error::Timeout { .. }) => return None,
+            Err(err) => panic!("reading the ping reply: {err}"),
+        };
         let r = &buf[..n];
         if n >= 7 && matches!(r[0], 0x10 | 0x11) && r[2] == 0x00 && r[3] == 0x1a && r[6] == PING {
-            return r[1];
+            return Some(r[1]);
         }
     }
     panic!("no ping reply among 1024 reports");
@@ -920,6 +935,36 @@ fn hidpp20_commit_writes_a_changed_dpi() {
 
     // Nothing changed now, so a second commit must not need the device.
     result.backend.commit(&mut result.device, &mut dev).expect("no-op commit");
+}
+
+#[test]
+#[ignore = "requires the G502"]
+fn hidpp20_commit_leaves_an_unchanged_dpi_alone() {
+    // Probe, move the DPI behind the driver's back (the DPI button), then set
+    // the probed DPI again: dirty, but no different from `state`. Commit must
+    // not write it, or it undoes the button press.
+    let _guard = hidpp_lock();
+    let db = DeviceDb::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
+        .expect("device database");
+    let entry = db.find(BusType::Usb, G502.0, G502.1).unwrap();
+    let mut dev = g502_hidpp_device();
+    let original = g502_raw_dpi(&mut dev);
+    let behind: u16 = if original == 800 { 1600 } else { 800 };
+
+    let mut result = Hidpp20Driver.probe(ProbeContext { entry, hidraw: &mut dev }).expect("probe");
+    g502_raw_set_dpi(&mut dev, behind);
+    result.device.profile_mut(0).unwrap().resolution_mut(0).unwrap()
+        .set_dpi(Dpi::Single(u32::from(original))).unwrap();
+    assert!(result.device.is_dirty(), "set_dpi marks dirty even for the same value");
+    let committed = result.backend.commit(&mut result.device, &mut dev);
+    let read_back = g502_raw_dpi(&mut dev);
+
+    g502_raw_set_dpi(&mut dev, original);
+    assert_eq!(g502_raw_dpi(&mut dev), original, "DPI not restored");
+
+    committed.expect("commit");
+    assert_eq!(read_back, behind, "commit wrote a DPI that matched state");
+    assert!(!result.device.is_dirty(), "commit clears dirty even with nothing to send");
 }
 
 #[test]

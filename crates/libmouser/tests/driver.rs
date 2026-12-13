@@ -34,10 +34,11 @@ fn a_new_registry_knows_no_drivers() {
 }
 
 #[test]
-fn the_builtin_registry_holds_exactly_c18_and_keychron() {
+fn the_builtin_registry_holds_exactly_c18_hidpp20_and_keychron() {
     // Update as drivers are registered. An unregistered one shows up as UnknownDriver.
+    // BTreeMap keys, so sorted, not registration order.
     let ids: Vec<&str> = DriverRegistry::with_builtin().ids().collect();
-    assert_eq!(ids, ["c18", "keychron"]);
+    assert_eq!(ids, ["c18", "hidpp20", "keychron"]);
 }
 
 #[test]
