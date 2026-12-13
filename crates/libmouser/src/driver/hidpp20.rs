@@ -12,7 +12,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::{Dpi, Resolution};
+use crate::{Dpi, ModelId, Resolution};
 use crate::descriptor::ReportDescriptor;
 use crate::device::{Device, Profile};
 use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult};
@@ -407,20 +407,28 @@ impl<'a> Hidpp20<'a> {
 
     /// One `feature_index` lookup per field.
     pub fn features(&mut self) -> Result<Features> {
-        todo!()
+        let adjustable_dpi = self.feature_index(FEATURE_ADJUSTABLE_DPI)?;
+        let report_rate = self.feature_index(FEATURE_REPORT_RATE)?;
+        Ok(Features { adjustable_dpi, report_rate })
     }
 
     /// `feature` is the device's index for [`FEATURE_ADJUSTABLE_DPI`].
     pub fn sensor_count(&mut self, feature: u8) -> Result<u8> {
-        todo!()
+        let msg = Message::short(self.device_index, feature, DPI_GET_SENSOR_COUNT, &[])?;
+        let reply = self.request(&msg)?;
+        Ok(reply.params[0])
     }
 
     pub fn sensor_dpi_list(&mut self, feature: u8, sensor: u8) -> Result<Vec<u32>> {
-        todo!()
+        let msg = Message::short(self.device_index, feature, DPI_GET_SENSOR_DPI_LIST, &[sensor])?;
+        let reply = self.request(&msg)?;
+        parse_dpi_list(&reply.params)
     }
 
     pub fn sensor_dpi(&mut self, feature: u8, sensor: u8) -> Result<SensorDpi> {
-        todo!()
+        let msg = Message::short(self.device_index, feature, DPI_GET_SENSOR_DPI, &[sensor])?;
+        let reply = self.request(&msg)?;
+        SensorDpi::parse(&reply.params)
     }
 
     /// The reply carries nothing, so confirm with [`Hidpp20::sensor_dpi`] if
@@ -431,12 +439,16 @@ impl<'a> Hidpp20<'a> {
 
     /// `feature` is the device's index for [`FEATURE_REPORT_RATE`]. Hz, ascending.
     pub fn report_rates(&mut self, feature: u8) -> Result<Vec<u32>> {
-        todo!()
+        let msg = Message::short(self.device_index, feature, RATE_GET_LIST, &[])?;
+        let reply = self.request(&msg)?;
+        Ok(parse_report_rate_list(reply.params[0]))
     }
 
     /// Hz.
     pub fn report_rate(&mut self, feature: u8) -> Result<u32> {
-        todo!()
+        let msg = Message::short(self.device_index, feature, RATE_GET, &[])?;
+        let reply = self.request(&msg)?;
+        interval_to_hz(reply.params[0])
     }
 
     /// Hz; goes out as an interval via [`hz_to_interval`]. Fails in onboard
@@ -447,7 +459,16 @@ impl<'a> Hidpp20<'a> {
 
     /// Reads each feature in `features` that is present, on [`DEFAULT_SENSOR`].
     pub fn read_state(&mut self, features: &Features) -> Result<HostState> {
-        todo!()
+        let mut state = HostState::default();
+        if let Some(feature) = features.adjustable_dpi {
+            state.dpi = Some(self.sensor_dpi(feature, DEFAULT_SENSOR)?);
+            state.dpis = self.sensor_dpi_list(feature, DEFAULT_SENSOR)?;
+        }
+        if let Some(feature) = features.report_rate {
+            state.report_rate = Some(self.report_rate(feature)?);
+            state.report_rates = self.report_rates(feature)?;
+        }
+        Ok(state)
     }
 
     fn is_reply_to(reply: &Message, request: &Message) -> bool {
@@ -476,7 +497,24 @@ impl Driver for Hidpp20Driver {
     /// `FEATURE_ONBOARD_PROFILES` decides real profiles or one synthetic one.
     /// For now always the synthetic one, from [`HostState::to_profile`].
     fn probe(&self, ctx: ProbeContext<'_>) -> Result<ProbeResult> {
-        todo!()
+        if !Hidpp20::speaks_hidpp(ctx.hidraw)?  {
+            return Err(Error::ProbeFailed { driver: self.id().to_owned(), message: "not the configuration interface".to_owned() });
+        };
+        let device_index = DEVICE_INDEX_WIRED;
+        let mut mouse = Hidpp20::new(ctx.hidraw, device_index);
+        let features = mouse.features()?;
+        let state = mouse.read_state(&features)?;
+        let info = ctx.hidraw.info();
+        let mut device = Device::new(
+            ModelId::new(info.bus, info.vendor, info.product),
+            ctx.entry.name.clone(),
+            self.id()
+        );
+        device.device_type = ctx.entry.device_type;
+        device.devnode = Some(ctx.hidraw.path().to_path_buf());
+        device.profiles = vec![state.to_profile()];
+        let backend = Hidpp20Backend { device_index, features, state };
+        Ok(ProbeResult { device, backend: Box::new(backend) })
     }
 }
 
@@ -496,7 +534,13 @@ impl DeviceBackend for Hidpp20Backend {
 
     /// Re-reads the state and rebuilds the profile. Drops staged changes.
     fn reload(&mut self, device: &mut Device, hidraw: &mut HidrawDevice) -> Result<()> {
-        todo!()
+        let device_index = DEVICE_INDEX_WIRED;
+        let mut mouse = Hidpp20::new(hidraw, device_index);
+        let features = mouse.features()?;
+        let state = mouse.read_state(&features)?;
+        let profiles = vec![state.to_profile()];
+        self.state = state;
+        Ok(())
     }
 }
 
