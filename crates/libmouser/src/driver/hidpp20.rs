@@ -434,7 +434,10 @@ impl<'a> Hidpp20<'a> {
     /// The reply carries nothing, so confirm with [`Hidpp20::sensor_dpi`] if
     /// it matters.
     pub fn set_sensor_dpi(&mut self, feature: u8, sensor: u8, dpi: u16) -> Result<()> {
-        todo!()
+        let [hi, lo] = dpi.to_be_bytes();
+        let msg = Message::short(self.device_index, feature, DPI_SET_SENSOR_DPI, &[sensor, hi, lo])?;
+        self.request(&msg)?;
+        Ok(())
     }
 
     /// `feature` is the device's index for [`FEATURE_REPORT_RATE`]. Hz, ascending.
@@ -454,7 +457,10 @@ impl<'a> Hidpp20<'a> {
     /// Hz; goes out as an interval via [`hz_to_interval`]. Fails in onboard
     /// mode on the G502; see [`RATE_SET`].
     pub fn set_report_rate(&mut self, feature: u8, hz: u32) -> Result<()> {
-        todo!()
+        let ms = hz_to_interval(hz)?;
+        let msg = Message::short(self.device_index, feature, RATE_SET, &[ms])?;
+        self.request(&msg)?;
+        Ok(())
     }
 
     /// Reads each feature in `features` that is present, on [`DEFAULT_SENSOR`].
@@ -534,11 +540,11 @@ impl DeviceBackend for Hidpp20Backend {
 
     /// Re-reads the state and rebuilds the profile. Drops staged changes.
     fn reload(&mut self, device: &mut Device, hidraw: &mut HidrawDevice) -> Result<()> {
-        let device_index = DEVICE_INDEX_WIRED;
+        let device_index = self.device_index;
         let mut mouse = Hidpp20::new(hidraw, device_index);
-        let features = mouse.features()?;
-        let state = mouse.read_state(&features)?;
+        let state = mouse.read_state(&self.features)?;
         let profiles = vec![state.to_profile()];
+        device.profiles = profiles;
         self.state = state;
         Ok(())
     }

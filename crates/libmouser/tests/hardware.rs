@@ -922,6 +922,37 @@ fn hidpp20_commit_writes_a_changed_dpi() {
     result.backend.commit(&mut result.device, &mut dev).expect("no-op commit");
 }
 
+#[test]
+#[ignore = "requires the G502"]
+fn hidpp20_reload_picks_up_a_change_made_behind_its_back() {
+    // Probe, move the DPI with a raw write (as the DPI button or another
+    // program would), stage an unrelated change, reload. The Device must show
+    // the device's DPI, not the probe-time one or the staged one.
+    let _guard = hidpp_lock();
+    let db = DeviceDb::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
+        .expect("device database");
+    let entry = db.find(BusType::Usb, G502.0, G502.1).unwrap();
+    let mut dev = g502_hidpp_device();
+    let original = g502_raw_dpi(&mut dev);
+    let behind: u16 = if original == 800 { 1600 } else { 800 };
+    let staged: u16 = if behind == 1200 { 2400 } else { 1200 };
+
+    let mut result = Hidpp20Driver.probe(ProbeContext { entry, hidraw: &mut dev }).expect("probe");
+    g502_raw_set_dpi(&mut dev, behind);
+    result.device.profile_mut(0).unwrap().resolution_mut(0).unwrap()
+        .set_dpi(Dpi::Single(u32::from(staged))).unwrap();
+    let reloaded = result.backend.reload(&mut result.device, &mut dev);
+
+    g502_raw_set_dpi(&mut dev, original);
+    assert_eq!(g502_raw_dpi(&mut dev), original, "DPI not restored");
+
+    reloaded.expect("reload");
+    let res = &result.device.profiles[0].resolutions[0];
+    assert_eq!(res.dpi, Dpi::Single(u32::from(behind)), "reload kept a stale or staged DPI");
+    assert_eq!(res.dpis.len(), 511);
+    assert!(!result.device.is_dirty(), "reload drops staged changes");
+}
+
 // ====================================================== Zelotes C-18 ======
 
 /// The Zelotes C-18, a SOAI rebadge.
