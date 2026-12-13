@@ -13,6 +13,9 @@
 //! Only Bolt is handled here. Unifying receivers are bound by
 //! `hid-logitech-dj`, which gives each paired device a hidraw node of its own.
 
+use std::time::{Duration, Instant};
+
+use crate::driver::hidpp20::Message;
 use crate::error::{Result, Error};
 use crate::hid::HidrawDevice;
 
@@ -65,6 +68,12 @@ pub const ERR_RESOURCE_ERROR: u8 = 0x09;
 pub const FIRST_SLOT: u8 = 1;
 pub const LAST_SLOT: u8 = 6;
 
+pub const REPORT_ID_SHORT: u8 = 0x10;
+pub const REPORT_ID_LONG: u8 = 0x11;
+
+pub const LONG_LEN: usize = 20;
+pub const REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
+pub const MAX_SKIPPED_REPORTS: usize = 1024;
 /// One paired device, as the receiver remembers it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pairing {
@@ -85,11 +94,11 @@ pub fn parse_bolt_pairing(slot: u8, reply: &[u8]) -> Result<Option<Pairing>> {
         return Err(Error::invalid("slot", format!("{slot} is out of range 1..=6")));
     }
     match reply {
+        [0x11, RECEIVER_INDEX, READ_LONG_REGISTER, REG_RECEIVER_INFO, ..] if reply.len() != LONG_LEN => Err(Error::invalid("reply", format!("{} bytes, a long report is {LONG_LEN} length", reply.len()))),
         [0x11, RECEIVER_INDEX, READ_LONG_REGISTER, REG_RECEIVER_INFO, sub, data @ ..] => {
             if *sub != BOLT_PAIRING_INFO + slot {
                 return Err(Error::invalid("slot", "invalid paring info"));
             }
-
             let [kind, wpid_lo, wpid_hi, ..] = data else {
                 return Err(Error::invalid("data", "invalid data from reply"));
             };
@@ -111,10 +120,30 @@ pub fn parse_bolt_pairing(slot: u8, reply: &[u8]) -> Result<Option<Pairing>> {
 /// report, success or HID++ 1.0 error, whole. Skips anything that isn't
 /// the answer, the way `Hidpp20::request` does.
 pub fn read_long_register(hidraw: &mut HidrawDevice, register: u8, sub: u8) -> Result<Vec<u8>> {
-    todo!()
+    let msg = Message { report_id: REPORT_ID_SHORT, device_index: RECEIVER_INDEX, feature_index: READ_LONG_REGISTER, function: register, params: vec![sub, 0, 0] };
+    hidraw.write_output_report(&msg.to_bytes())?;
+    let deadline = Instant::now() + REQUEST_TIMEOUT;
+    let mut buf = [0u8; LONG_LEN];
+    for _ in 0..MAX_SKIPPED_REPORTS {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let n = hidraw.read_input_report_timeout(&mut buf, remaining)?;
+        let reply = &buf[..n];
+        match reply {
+            [REPORT_ID_LONG, RECEIVER_INDEX, READ_LONG_REGISTER, r, s, ..] if *r == register && *s == sub => return Ok(reply.to_vec()),
+            [REPORT_ID_SHORT, RECEIVER_INDEX, HIDPP10_ERROR, READ_LONG_REGISTER, r, ..] if *r == register => return Ok(reply.to_vec()),
+            _ => continue,
+        }
+    }
+    Err(Error::Other(format!("no reply to register {register:#04x} after {MAX_SKIPPED_REPORTS} reports")))
 }
 
 /// Every occupied slot, lowest first. Works with the devices asleep.
 pub fn paired_devices(hidraw: &mut HidrawDevice) -> Result<Vec<Pairing>> {
-    todo!()
+    let mut found = Vec::new();
+    for slot in FIRST_SLOT..=LAST_SLOT {
+        let reply = read_long_register(hidraw, REG_RECEIVER_INFO, BOLT_PAIRING_INFO + slot)?;
+        let pairing = parse_bolt_pairing(slot, &reply)?;
+        found.extend(pairing);
+    }
+    Ok(found)
 }

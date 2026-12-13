@@ -950,8 +950,10 @@ fn hidpp20_probe_claims_only_the_hidpp_node_and_reads_it() {
         .expect("device database");
     let entry = db.find(BusType::Usb, G502.0, G502.1).expect("a .device entry for the G502");
 
+    let nodes = nodes_for(G502.0, G502.1);
+    assert!(!nodes.is_empty(), "no hidraw node for the G502; is it plugged in?");
     let mut claimed = Vec::new();
-    for path in nodes_for(G502.0, G502.1) {
+    for path in nodes {
         let mut dev = HidrawDevice::open(&path).expect("open");
         match Hidpp20Driver.probe(ProbeContext { entry, hidraw: &mut dev, slot: None }) {
             Ok(result) => claimed.push((path, result.device)),
@@ -1099,7 +1101,11 @@ fn read_long_register_returns_the_captured_pairing() {
     let _guard = hidpp_lock();
     let mut dev = HidrawDevice::open(bolt_receiver_path()).unwrap();
     let reply = read_long_register(&mut dev, REG_RECEIVER_INFO, BOLT_PAIRING_INFO + 1).unwrap();
-    assert_eq!(&reply[..8], &[0x11, 0xff, 0x83, 0xb5, 0x51, 0x42, 0x34, 0xb0]);
+    // Byte 5's high nibble is link state and has read 0x4_ and 0x0_ on the
+    // same pairing, so only the kind nibble is pinned.
+    assert_eq!(&reply[..5], &[0x11, 0xff, 0x83, 0xb5, 0x51]);
+    assert_eq!(reply[5] & 0x0f, 0x02);
+    assert_eq!(&reply[6..8], &[0x34, 0xb0]);
 }
 
 #[test]
@@ -1161,6 +1167,11 @@ fn context_add_receiver_adds_the_mx_master_3s() {
     let device = ctx.devices()[added[0]].device();
     assert_eq!(device.name, "Logitech MX Master 3S");
     assert_eq!(device.devnode.as_deref(), Some(path.as_path()));
+    // The mouse's wireless PID on the receiver's bus, not the receiver's c548.
+    assert_eq!(
+        (device.model.bus, device.model.vendor, device.model.product),
+        (BusType::Usb, 0x046d, 0xb034)
+    );
 }
 
 #[test]

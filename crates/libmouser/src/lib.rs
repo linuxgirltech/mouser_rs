@@ -41,6 +41,8 @@ pub use types::{
 
 use std::path::{Path, PathBuf};
 
+use crate::driver::receiver;
+
 /// A probed device: its configuration, and the backend that writes it.
 pub struct ManagedDevice {
     device: Device,
@@ -164,7 +166,28 @@ impl Context {
     /// devices' indices. A paired device that's asleep is skipped, not an
     /// error; a receiver with nothing usable gives an empty `Vec`.
     pub fn add_receiver(&mut self, path: impl AsRef<Path>) -> Result<Vec<usize>> {
-        todo!()
+        let path = path.as_ref();
+        let mut hidraw = HidrawDevice::open(path)?;
+        let pairings = receiver::paired_devices(&mut hidraw)?;
+        let mut indicies = Vec::new();
+        for pairing in pairings {
+            let info = hidraw.info();
+            let (bus, vendor) = (info.bus, info.vendor);
+            let Some(entry) = self.db.find(bus, vendor, pairing.wpid) else { continue };
+            let mut slot_hidraw = HidrawDevice::open(&path)?;
+            match self.registry.probe(entry, &mut slot_hidraw, Some(pairing.slot)) {
+                Ok(mut result) => {
+                    result.device.devnode = Some(path.to_path_buf());
+                    let index = self.devices.len();
+                    self.devices.push(ManagedDevice::from_probe(result, slot_hidraw));
+                    indicies.push(index);
+                }
+                Err(_) => {
+                    continue;
+                }
+            }
+        }
+        Ok(indicies)
     }
 
     /// Drop the device probed from `devnode`. Returns whether one went.

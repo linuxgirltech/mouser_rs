@@ -90,6 +90,14 @@ fn a_truncated_reply_is_rejected_not_indexed_past() {
 }
 
 #[test]
+fn a_long_report_cut_short_is_rejected_even_with_the_fields_present() {
+    // SPEC: 8 of 20 bytes. Header, kind and wpid are all there, so only a
+    // length check catches it. A bad `n` in `&buf[..n]` would look like this.
+    assert!(parse_bolt_pairing(1, &SLOT1_PAIRING[..8]).is_err());
+    assert!(parse_bolt_pairing(1, &SLOT1_PAIRING[..19]).is_err(), "one byte short");
+}
+
+#[test]
 fn a_reply_from_a_paired_device_is_not_the_receiver() {
     // SPEC: device index 0x01 instead of 0xff; that's the mouse talking.
     let mut reply = SLOT1_PAIRING;

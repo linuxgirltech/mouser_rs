@@ -505,7 +505,7 @@ impl Driver for Hidpp20Driver {
         if !Hidpp20::speaks_hidpp(ctx.hidraw)? {
             return Err(Error::ProbeFailed { driver: self.id().to_owned(), message: "not the configuration interface".to_owned() });
         }
-        let device_index = ctx.slot.ok_or_else(|| Error::invalid("device index", "not the correct device index"))?;
+        let device_index = ctx.slot.unwrap_or(DEVICE_INDEX_WIRED);
         let mut mouse = Hidpp20::new(ctx.hidraw, device_index);
         let features = mouse.features()?;
         let state = mouse.read_state(&features)?;
