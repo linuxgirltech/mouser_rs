@@ -180,32 +180,29 @@ impl Context {
         let info = hidraw.info();
         let (bus, vendor) = (info.bus, info.vendor);
         drop(hidraw);
-        for pairing in pairings {
+        'pairing: for pairing in pairings {
             let Some(entry) = self.db.find(bus, vendor, pairing.wpid) else {
-                continue;
+                continue 'pairing;
             };
-            for attempt in 1..=2 {
-                let mut slot_hidraw = HidrawDevice::open(path)?;
-                match self
-                    .registry
-                    .probe(entry, &mut slot_hidraw, Some(pairing.slot))
-                {
-                    Ok(mut result) => {
-                        result.device.devnode = Some(path.to_path_buf());
-                        result.device.model.product = pairing.wpid;
-                        let index = self.devices.len();
-                        self.devices.push(ManagedDevice::from_probe(
-                            result,
-                            slot_hidraw,
-                            Some(pairing.slot),
-                        ));
-                        indices.push(index);
-                        break;
-                    }
-                    Err(Error::Timeout { .. }) if attempt == 1 => continue,
-                    Err(_) => {
-                        break;
-                    }
+            let mut slot_hidraw = HidrawDevice::open(path)?;
+            match self
+                .registry
+                .probe(entry, &mut slot_hidraw, Some(pairing.slot))
+            {
+                Ok(mut result) => {
+                    result.device.devnode = Some(path.to_path_buf());
+                    result.device.model.product = pairing.wpid;
+                    let index = self.devices.len();
+                    self.devices.push(ManagedDevice::from_probe(
+                        result,
+                        slot_hidraw,
+                        Some(pairing.slot),
+                    ));
+                    indices.push(index);
+                }
+                Err(Error::Timeout { .. }) => continue 'pairing,
+                Err(_) => {
+                    continue 'pairing; 
                 }
             }
         }
@@ -277,7 +274,6 @@ impl Context {
                         tracing::warn!(node = %node.devnode.display(), %err, "Receiver failed");
                     }
                 }
-                continue;
             } else {
                 match self.add_hidraw(&node.devnode) {
                     Ok(_) => added += 1,

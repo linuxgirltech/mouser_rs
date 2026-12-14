@@ -268,7 +268,9 @@ pub fn parse_dpi_list(params: &[u8]) -> Result<Vec<u32>> {
         return Err(Error::invalid("dpi list", "empty reply".to_owned()));
     };
     let mut bytes = rest
-        .as_chunks::<2>().0.iter()
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_be_bytes([c[0], c[1]]))
         .take_while(|&v| v != 0);
     let mut dpi_list = Vec::new();
@@ -442,16 +444,26 @@ impl<'a> Hidpp20<'a> {
     /// back to ~15 ms. Three tries cover 1.5 s. A device error (CONNECT_FAIL
     /// from a receiver whose mouse is out of range) is an answer, not retried.
     pub fn wake(&mut self) -> Result<(u8, u8)> {
-        let ping = Message::short(self.device_index, PING_GET, ROOT_GET_PROTOCOL_VERSION, &[0, 0, PING_DATA])?;
+        let ping = Message::short(
+            self.device_index,
+            PING_GET,
+            ROOT_GET_PROTOCOL_VERSION,
+            &[0, 0, PING_DATA],
+        )?;
         for _ in 0..3 {
             match self.request(&ping) {
-                Ok(reply) if reply.params[2] == PING_DATA => return Ok((reply.params[0], reply.params[1])),
+                Ok(reply) if reply.params[2] == PING_DATA => {
+                    return Ok((reply.params[0], reply.params[1]));
+                }
                 Ok(_) => continue,
                 Err(Error::Timeout { .. }) => continue,
                 Err(err) => return Err(err),
             }
         }
-        Err(Error::Timeout { path: self.hidraw.path().to_path_buf(), waited: REQUEST_TIMEOUT * 3 })
+        Err(Error::Timeout {
+            path: self.hidraw.path().to_path_buf(),
+            waited: REQUEST_TIMEOUT * 3,
+        })
     }
 
     /// Skips notifications (wrong device index or function), up to a limit.

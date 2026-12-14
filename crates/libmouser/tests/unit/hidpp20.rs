@@ -375,7 +375,9 @@ const SLOT: u8 = 0x01;
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn serial() -> std::sync::MutexGuard<'static, ()> {
-    SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn fake_node() -> (HidrawDevice, UnixDatagram) {
@@ -611,7 +613,11 @@ fn wake_returns_the_protocol_version() {
     let ping = device.join().unwrap();
 
     assert_eq!(version, (4, 5));
-    assert_eq!(ping[..3], [0x10, SLOT, 0x00], "short, this slot, root feature");
+    assert_eq!(
+        ping[..3],
+        [0x10, SLOT, 0x00],
+        "short, this slot, root feature"
+    );
     assert_eq!(ping[3] >> 4, 0x01, "getProtocolVersion");
     assert_eq!(ping[6], 0x5a, "the ping byte");
 }
