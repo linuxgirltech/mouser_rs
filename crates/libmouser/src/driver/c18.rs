@@ -2,15 +2,14 @@
 
 use std::time::Duration;
 
-
-use crate::{ActionType, LedMode};
-use crate::device::{Device, Profile, Resolution, Button, Led};
-use crate::types::{ButtonAction, ColorDepth, ModelId, Dpi, SpecialAction};
 use crate::descriptor::ReportDescriptor;
+use crate::device::{Button, Device, Led, Profile, Resolution};
 use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult};
-use crate::error::{Result, Error};
+use crate::error::{Error, Result};
 use crate::hid::HidrawDevice;
 use crate::hid_usage;
+use crate::types::{ButtonAction, ColorDepth, Dpi, ModelId, SpecialAction};
+use crate::{ActionType, LedMode};
 
 // ------------------------------------------------------------ capabilities ---
 
@@ -19,7 +18,6 @@ pub const NUM_BUTTONS: usize = 11;
 
 pub const NUM_RESOLUTIONS: usize = 5;
 pub const NUM_LEDS: usize = 1;
-
 
 pub const MAX_MACRO_KEYS: usize = 96;
 
@@ -51,12 +49,10 @@ pub const OP_PREPARE_BUTTON_TABLE: u8 = 0x0d;
 /// b1 is the macro ID here, not a profile.
 pub const OP_PREPARE_EXT_DATA: u8 = 0x0f;
 
-
 /// Always 0x88. Meaning unknown.
 pub const BEGIN_ARG: u8 = 0x88;
 
 pub const PREPARE_ARG: u8 = 0x80;
-
 
 /// The device drops commands sent faster than this.
 pub const PACKET_DELAY: Duration = Duration::from_millis(20);
@@ -93,16 +89,18 @@ pub const DPI_CALIBRATION: [(u32, u8); 16] = [
 /// Bytes 7-9 and 40-63 are undecoded. Copy them, don't rebuild them.
 pub const DPI_DEFAULT: [[u8; PAYLOAD_LEN]; NUM_PROFILES] = [
     [
-        0x0f, 0x00, 0x1e, 0x0a, 0x19, 0x19, 0x05, 0x04, 0x06, 0x10, 0x64, 0x64, 0x01, 0xc0, 0xf0, 0x03,
-        0x01, 0x01, 0x19, 0x19, 0x22, 0x39, 0x5c, 0xd0, 0xf3, 0x5c, 0x73, 0x00, 0x22, 0x39, 0x5c, 0xd0,
-        0xf3, 0x5c, 0x73, 0x00, 0x1f, 0xff, 0x00, 0x00, 0x31, 0x00, 0x00, 0x00, 0x31, 0x00, 0x00, 0x00,
-        0x31, 0x31, 0x31, 0x00, 0x31, 0x00, 0x31, 0x00, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31,
+        0x0f, 0x00, 0x1e, 0x0a, 0x19, 0x19, 0x05, 0x04, 0x06, 0x10, 0x64, 0x64, 0x01, 0xc0, 0xf0,
+        0x03, 0x01, 0x01, 0x19, 0x19, 0x22, 0x39, 0x5c, 0xd0, 0xf3, 0x5c, 0x73, 0x00, 0x22, 0x39,
+        0x5c, 0xd0, 0xf3, 0x5c, 0x73, 0x00, 0x1f, 0xff, 0x00, 0x00, 0x31, 0x00, 0x00, 0x00, 0x31,
+        0x00, 0x00, 0x00, 0x31, 0x31, 0x31, 0x00, 0x31, 0x00, 0x31, 0x00, 0x31, 0x31, 0x31, 0x31,
+        0x31, 0x31, 0x31, 0x31,
     ],
     [
-        0x0f, 0x00, 0x1e, 0x0a, 0x19, 0x19, 0x05, 0x01, 0x01, 0x03, 0x64, 0x64, 0x01, 0xc0, 0xf0, 0x03,
-        0x01, 0x01, 0x19, 0x19, 0x22, 0x39, 0x5c, 0xd0, 0xf3, 0x5c, 0x73, 0x00, 0x22, 0x39, 0x5c, 0xd0,
-        0xf3, 0x5c, 0x73, 0x00, 0x1f, 0xff, 0x00, 0x00, 0x00, 0x00, 0x31, 0x00, 0x00, 0x31, 0x00, 0x00,
-        0x31, 0x00, 0x00, 0x31, 0x00, 0x00, 0x31, 0x00, 0x00, 0x31, 0x00, 0x00, 0x31, 0x00, 0x00, 0x31,
+        0x0f, 0x00, 0x1e, 0x0a, 0x19, 0x19, 0x05, 0x01, 0x01, 0x03, 0x64, 0x64, 0x01, 0xc0, 0xf0,
+        0x03, 0x01, 0x01, 0x19, 0x19, 0x22, 0x39, 0x5c, 0xd0, 0xf3, 0x5c, 0x73, 0x00, 0x22, 0x39,
+        0x5c, 0xd0, 0xf3, 0x5c, 0x73, 0x00, 0x1f, 0xff, 0x00, 0x00, 0x00, 0x00, 0x31, 0x00, 0x00,
+        0x31, 0x00, 0x00, 0x31, 0x00, 0x00, 0x31, 0x00, 0x00, 0x31, 0x00, 0x00, 0x31, 0x00, 0x00,
+        0x31, 0x00, 0x00, 0x31,
     ],
 ];
 
@@ -118,10 +116,9 @@ pub const BUTTON_DEFAULT: [u8; PAYLOAD_LEN] = [
 pub const DPI_STAGE_OFFSETS: [(usize, usize); NUM_RESOLUTIONS] =
     [(20, 28), (21, 29), (22, 30), (23, 31), (24, 32)];
 
-
 pub const LED_EFFECT_TAIL: [u8; 24] = [
-    0x31, 0x00, 0x00, 0x00, 0x31, 0x00, 0x00, 0x00, 0x31, 0x31, 0x31, 0x00,
-    0x31, 0x00, 0x31, 0x00, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31,
+    0x31, 0x00, 0x00, 0x00, 0x31, 0x00, 0x00, 0x00, 0x31, 0x31, 0x31, 0x00, 0x31, 0x00, 0x31, 0x00,
+    0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31,
 ];
 
 /// Upstream searches for the 19 19 05 marker, but it's always at byte 4.
@@ -129,27 +126,66 @@ const LED_MODE_AT: usize = 7;
 
 const LED_TAIL_AT: usize = 40;
 
-
 /// Button 11 sits between 6 and 7.
 const BUTTON_SLOT_OFFSETS: [usize; NUM_BUTTONS] = [0, 4, 8, 12, 16, 20, 32, 36, 40, 44, 24];
-
 
 /// Compare exactly: the keyboard interface's vendor page is 0xff01.
 const CONFIG_USAGE_PAGE: u16 = 0xff00;
 
 const SPECIAL_ACTIONS: [(RawAction, SpecialAction); 7] = [
-    (RawAction { kind: 0x0007, value: 0x0001 }, SpecialAction::ResolutionUp),
-    (RawAction { kind: 0x0007, value: 0x0002 }, SpecialAction::ResolutionDown),
-    (RawAction { kind: 0x0007, value: 0x0003 }, SpecialAction::ResolutionCycleUp),
-    (RawAction { kind: 0x0008, value: 0x0001 }, SpecialAction::ProfileUp),
-    (RawAction { kind: 0x0008, value: 0x0002 }, SpecialAction::ProfileDown),
-    (RawAction { kind: 0x0008, value: 0x0003 }, SpecialAction::ProfileCycleUp),
+    (
+        RawAction {
+            kind: 0x0007,
+            value: 0x0001,
+        },
+        SpecialAction::ResolutionUp,
+    ),
+    (
+        RawAction {
+            kind: 0x0007,
+            value: 0x0002,
+        },
+        SpecialAction::ResolutionDown,
+    ),
+    (
+        RawAction {
+            kind: 0x0007,
+            value: 0x0003,
+        },
+        SpecialAction::ResolutionCycleUp,
+    ),
+    (
+        RawAction {
+            kind: 0x0008,
+            value: 0x0001,
+        },
+        SpecialAction::ProfileUp,
+    ),
+    (
+        RawAction {
+            kind: 0x0008,
+            value: 0x0002,
+        },
+        SpecialAction::ProfileDown,
+    ),
+    (
+        RawAction {
+            kind: 0x0008,
+            value: 0x0003,
+        },
+        SpecialAction::ProfileCycleUp,
+    ),
     // Delay 50 ms, twice: the factory double-click.
-    (RawAction { kind: 0xf00a, value: 0x0232 }, SpecialAction::DoubleClick),
+    (
+        RawAction {
+            kind: 0xf00a,
+            value: 0x0232,
+        },
+        SpecialAction::DoubleClick,
+    ),
 ];
 
 // ----------------------------------------------------------------- helpers ---
-
 
 fn checksum(bytes: &[u8; COMMAND_LEN - 1]) -> u8 {
     let sum = bytes.iter().copied().fold(0u8, u8::wrapping_add);
@@ -181,7 +217,10 @@ fn dpi_from_byte(byte: u8) -> u32 {
 fn polling_interval(hz: u32) -> Result<u8> {
     let report_rates = self::REPORT_RATES;
     if !report_rates.contains(&hz) {
-        return Err(Error::invalid("ReportRate", format!("{hz} Hz is not one of {report_rates:?}")));
+        return Err(Error::invalid(
+            "ReportRate",
+            format!("{hz} Hz is not one of {report_rates:?}"),
+        ));
     }
     Ok((1000 / hz) as u8)
 }
@@ -190,7 +229,10 @@ fn polling_interval(hz: u32) -> Result<u8> {
 fn wire_profile(index: u32) -> Result<u8> {
     let profiles = self::NUM_PROFILES as u32;
     if index >= profiles {
-        return Err(Error::NoSuchIndex { kind: "profile", index });
+        return Err(Error::NoSuchIndex {
+            kind: "profile",
+            index,
+        });
     }
     Ok((index + 1) as u8)
 }
@@ -221,7 +263,8 @@ fn fill_tail(config: &mut [u8; PAYLOAD_LEN], rgb: [u8; 3]) {
 fn patched_led(config: &mut [u8; PAYLOAD_LEN], led: &Led) {
     let (tier, on) = brightness_tier(led.brightness);
     // Each channel is on or off; the device has one level per tier
-    let rgb = [led.color.red, led.color.green, led.color.blue].map(|color| if color > 0 { on } else { 0 });
+    let rgb = [led.color.red, led.color.green, led.color.blue]
+        .map(|color| if color > 0 { on } else { 0 });
     let mode_bytes = match led.mode {
         LedMode::Off => {
             fill_tail(config, [0, 0, 0]);
@@ -233,11 +276,19 @@ fn patched_led(config: &mut [u8; PAYLOAD_LEN], led: &Led) {
         }
         LedMode::Breathing => {
             fill_tail(config, rgb);
-            [0x02, effect_speed(led.effect_duration, 0x04, 0x08, 0x0c), 0x0a]
+            [
+                0x02,
+                effect_speed(led.effect_duration, 0x04, 0x08, 0x0c),
+                0x0a,
+            ]
         }
         LedMode::Cycle => {
             config[LED_TAIL_AT..].copy_from_slice(&LED_EFFECT_TAIL);
-            [0x06, effect_speed(led.effect_duration, 0x3c, 0x5f, 0x78), 0x0a]
+            [
+                0x06,
+                effect_speed(led.effect_duration, 0x3c, 0x5f, 0x78),
+                0x0a,
+            ]
         }
     };
     config[LED_MODE_AT..LED_MODE_AT + 3].copy_from_slice(&mode_bytes);
@@ -253,9 +304,9 @@ struct RawAction {
 
 fn read_slot(table: &[u8; PAYLOAD_LEN], button: usize) -> RawAction {
     let o = BUTTON_SLOT_OFFSETS[button];
-    RawAction { 
-        kind: u16::from_le_bytes([table[o], table[o + 1]]), 
-        value: u16::from_le_bytes([table[o + 2], table[o + 3]]), 
+    RawAction {
+        kind: u16::from_le_bytes([table[o], table[o + 1]]),
+        value: u16::from_le_bytes([table[o + 2], table[o + 3]]),
     }
 }
 
@@ -280,14 +331,19 @@ fn decode_action(raw: RawAction) -> ButtonAction {
         _ => SPECIAL_ACTIONS
             .iter()
             .find(|(r, _)| *r == raw)
-            .map_or(ButtonAction::Unknown, |&(_, special)| ButtonAction::Special(special)),
+            .map_or(ButtonAction::Unknown, |&(_, special)| {
+                ButtonAction::Special(special)
+            }),
     }
 }
 
 fn encode_action(action: &ButtonAction) -> Result<RawAction> {
     match action {
         ButtonAction::None => Ok(RawAction { kind: 0, value: 0 }),
-        ButtonAction::Button(n @ 1..=5) => Ok(RawAction { kind: 0x0001, value: 0x00ef + *n as u16 }),
+        ButtonAction::Button(n @ 1..=5) => Ok(RawAction {
+            kind: 0x0001,
+            value: 0x00ef + *n as u16,
+        }),
         ButtonAction::Button(n) => Err(Error::invalid(
             "Mapping",
             format!("the C18 has native clicks for buttons 1-5, not {n}"),
@@ -298,12 +354,17 @@ fn encode_action(action: &ButtonAction) -> Result<RawAction> {
             .map(|&(raw, _)| raw)
             .ok_or(Error::Unsupported("that special action on the C18")),
         ButtonAction::Key(k) => hid_usage::keyboard_from_keycode(*k)
-                                    .map(|usage| RawAction { kind: 0x0000, value: u16::from(usage) })
-                                    .or_else(|| {
-                                        hid_usage::consumer_from_keycode(*k)
-                                            .map(|usage| RawAction { kind: 0x0003, value: usage })
-                                    })
-                                    .ok_or(Error::Unsupported("that key on the C18")),
+            .map(|usage| RawAction {
+                kind: 0x0000,
+                value: u16::from(usage),
+            })
+            .or_else(|| {
+                hid_usage::consumer_from_keycode(*k).map(|usage| RawAction {
+                    kind: 0x0003,
+                    value: usage,
+                })
+            })
+            .ok_or(Error::Unsupported("that key on the C18")),
         ButtonAction::Macro(_) => Err(Error::Unsupported("C18 macro bindings (not ported yet)")),
         ButtonAction::Unknown => Err(Error::invalid("Mapping", "cannot write an unknown action")),
     }
@@ -330,8 +391,8 @@ impl Command {
     pub fn to_bytes(&self) -> [u8; COMMAND_LEN] {
         let head = [self.opcode, self.b1, self.b2, 0, 0, 0, 0];
         let mut bytes = [0u8; COMMAND_LEN];
-        bytes[..COMMAND_LEN -1].copy_from_slice(&head);
-        bytes[COMMAND_LEN -1] = checksum(&head);
+        bytes[..COMMAND_LEN - 1].copy_from_slice(&head);
+        bytes[COMMAND_LEN - 1] = checksum(&head);
         bytes
     }
 }
@@ -358,7 +419,10 @@ impl<'a> C18<'a> {
         let bytes = command.to_bytes();
         let written = self.hidraw.set_feature_report(&bytes)?;
         if written != COMMAND_LEN {
-            return Err(Error::Commit(format!("opcode {:#04x}: write {written} of {COMMAND_LEN} bytes", command.opcode)));
+            return Err(Error::Commit(format!(
+                "opcode {:#04x}: write {written} of {COMMAND_LEN} bytes",
+                command.opcode
+            )));
         }
         std::thread::sleep(PACKET_DELAY);
         Ok(())
@@ -371,7 +435,10 @@ impl<'a> C18<'a> {
         report[1..].copy_from_slice(payload);
         let written = self.hidraw.write_output_report(&report)?;
         if written != report.len() {
-            return Err(Error::Commit(format!("payload: wrote {written} of {} bytes ", report.len())));
+            return Err(Error::Commit(format!(
+                "payload: wrote {written} of {} bytes ",
+                report.len()
+            )));
         }
         std::thread::sleep(PACKET_DELAY);
         Ok(())
@@ -417,7 +484,10 @@ impl Driver for C18Driver {
     /// Upstream retries 10 times at 300 ms: the node isn't ready the moment it appears.
     fn probe(&self, ctx: ProbeContext<'_>) -> Result<ProbeResult> {
         if !C18::speaks_c18(ctx.hidraw)? {
-            return Err(Error::ProbeFailed { driver: self.id().to_owned(), message: "not the configuration interface".to_owned() });
+            return Err(Error::ProbeFailed {
+                driver: self.id().to_owned(),
+                message: "not the configuration interface".to_owned(),
+            });
         }
 
         let backend = C18Backend::factory();
@@ -455,16 +525,26 @@ impl Driver for C18Driver {
                 profile.buttons.push(button);
             }
             for i in 0..NUM_LEDS {
-                let modes = [LedMode::Off, LedMode::On, LedMode::Breathing, LedMode::Cycle]
-                    .map(|m| m as u32)
-                    .to_vec();
-                profile.leds.push(Led::new(i as u32, modes, ColorDepth::Rgb888));
+                let modes = [
+                    LedMode::Off,
+                    LedMode::On,
+                    LedMode::Breathing,
+                    LedMode::Cycle,
+                ]
+                .map(|m| m as u32)
+                .to_vec();
+                profile
+                    .leds
+                    .push(Led::new(i as u32, modes, ColorDepth::Rgb888));
             }
 
             device.profiles.push(profile);
         }
 
-        Ok(ProbeResult { device, backend: Box::new(backend) })
+        Ok(ProbeResult {
+            device,
+            backend: Box::new(backend),
+        })
     }
 }
 
@@ -507,7 +587,7 @@ impl DeviceBackend for C18Backend {
                     write_slot(table, button.index as usize, encode_action(&button.action)?);
                 }
             }
-            
+
             for (res, &(x, y)) in profile.resolutions.iter().zip(&DPI_STAGE_OFFSETS) {
                 if res.is_dirty {
                     let byte = dpi_to_byte(res.dpi.x());

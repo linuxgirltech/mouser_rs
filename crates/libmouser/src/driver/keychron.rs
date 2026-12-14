@@ -33,11 +33,11 @@ use std::time::{Duration, Instant};
 
 use crate::descriptor::ReportDescriptor;
 use crate::device::Profile;
-use crate::{ActionType, Button, Device, Dpi, ModelId, Resolution, hid_usage};
-use crate::types::ButtonAction;
 use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult};
 use crate::error::{Error, Result};
 use crate::hid::HidrawDevice;
+use crate::types::ButtonAction;
+use crate::{ActionType, Button, Device, Dpi, ModelId, Resolution, hid_usage};
 
 // ------------------------------------------------------------- identifying ---
 
@@ -241,7 +241,6 @@ pub const BUTTON_KIND_CONSUMER: u8 = 0x03;
 // Still guesses: 5 (`01`/`02`/`03`; the M6 labels `02` next DPI, `03`
 // previous, but not whether they wrap), 9 (no data, disable?).
 
-
 /// `62 <index> 00 <kind> <data, 3>`
 pub const BUTTON_KIND: usize = 3;
 pub const BUTTON_DATA: usize = 4;
@@ -300,10 +299,16 @@ impl Dialect {
     /// `Error::Unsupported` for anything but `EightK`, before any bytes go out.
     pub fn check_supported(self) -> Result<()> {
         match self {
-            Dialect::OneK => Err(Error::Unsupported("the 8k dialect this driver implements; it speaks 1K")),
-            Dialect::FourK => Err(Error::Unsupported("the 8K dialect this driver implements; it speaks 4K - report id 0, 64-byte buffers, trailing checksum")),
-            Dialect::EightKNordic => Err(Error::Unsupported("the 8K dialect this driver implements; it speaks 8K-Nordic - report id 0, 64-byte buffers, trailing checksum")),
-            Dialect::EightK => Ok(())
+            Dialect::OneK => Err(Error::Unsupported(
+                "the 8k dialect this driver implements; it speaks 1K",
+            )),
+            Dialect::FourK => Err(Error::Unsupported(
+                "the 8K dialect this driver implements; it speaks 4K - report id 0, 64-byte buffers, trailing checksum",
+            )),
+            Dialect::EightKNordic => Err(Error::Unsupported(
+                "the 8K dialect this driver implements; it speaks 8K-Nordic - report id 0, 64-byte buffers, trailing checksum",
+            )),
+            Dialect::EightK => Ok(()),
         }
     }
 }
@@ -391,9 +396,19 @@ impl DialectSpec {
 
 /// M5 8K, 2026-11-29 and 2026-12-05.
 pub const EIGHT_K: DialectSpec = DialectSpec {
-    transport: Transport::Reports { ack_report: REPORT_SHORT_IN },
-    long: ChannelSpec { out_report: REPORT_LONG_OUT, in_report: REPORT_LONG_IN, payload_len: LONG_LEN },
-    short: ChannelSpec { out_report: REPORT_SHORT_OUT, in_report: REPORT_SHORT_IN, payload_len: SHORT_LEN },
+    transport: Transport::Reports {
+        ack_report: REPORT_SHORT_IN,
+    },
+    long: ChannelSpec {
+        out_report: REPORT_LONG_OUT,
+        in_report: REPORT_LONG_IN,
+        payload_len: LONG_LEN,
+    },
+    short: ChannelSpec {
+        out_report: REPORT_SHORT_OUT,
+        in_report: REPORT_SHORT_IN,
+        payload_len: SHORT_LEN,
+    },
     get_descriptor: (Channel::Short, OP_GET_DESCRIPTOR),
     get_base_info: (Channel::Long, OP_GET_BASE_INFO),
     rate_count: 6,
@@ -405,8 +420,16 @@ pub const EIGHT_K: DialectSpec = DialectSpec {
 /// M6, 2026-12-07. Full-speed USB, so 1000 Hz is the ceiling.
 pub const ONE_K: DialectSpec = DialectSpec {
     transport: Transport::Feature,
-    long: ChannelSpec { out_report: REPORT_1K_LONG, in_report: REPORT_1K_LONG, payload_len: LONG_LEN_1K },
-    short: ChannelSpec { out_report: REPORT_1K_SHORT, in_report: REPORT_1K_SHORT, payload_len: SHORT_LEN_1K },
+    long: ChannelSpec {
+        out_report: REPORT_1K_LONG,
+        in_report: REPORT_1K_LONG,
+        payload_len: LONG_LEN_1K,
+    },
+    short: ChannelSpec {
+        out_report: REPORT_1K_SHORT,
+        in_report: REPORT_1K_SHORT,
+        payload_len: SHORT_LEN_1K,
+    },
     get_descriptor: (Channel::Short, OP_GET_DESCRIPTOR_1K),
     get_base_info: (Channel::Short, OP_GET_BASE_INFO_1K),
     rate_count: 3,
@@ -441,16 +464,21 @@ impl Request {
     pub fn new(channel: Channel, opcode: u8, args: &[u8]) -> Result<Self> {
         let capacity = Channel::payload_len(channel) - 1;
         if args.len() > capacity {
-            return Err(Error::invalid("args", format!("{} bytes do not fit {capacity} on {channel:?}", args.len())));
+            return Err(Error::invalid(
+                "args",
+                format!("{} bytes do not fit {capacity} on {channel:?}", args.len()),
+            ));
         }
-        Ok(Self { channel, opcode, args: args.to_vec() })
+        Ok(Self {
+            channel,
+            opcode,
+            args: args.to_vec(),
+        })
     }
 
     /// `[opcode, ..args]`, zero-padded. The report ID goes separately.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut bytes = vec![
-            self.opcode
-        ];
+        let mut bytes = vec![self.opcode];
         bytes.extend_from_slice(&self.args);
         bytes.resize(self.channel.payload_len(), 0);
         bytes
@@ -503,7 +531,10 @@ impl BaseInfo {
     /// Polling rate is the high nibble (2000 to 1000 Hz moved `32 32` to `22 22`).
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         if bytes.len() < INFO_SENSOR + 1 {
-            return Err(Error::invalid("base info", format!("{} bytes, need {}", bytes.len(), INFO_SENSOR + 1)));
+            return Err(Error::invalid(
+                "base info",
+                format!("{} bytes, need {}", bytes.len(), INFO_SENSOR + 1),
+            ));
         }
 
         let active_profile = bytes[INFO_ACTIVE_PROFILE];
@@ -512,17 +543,18 @@ impl BaseInfo {
         let active_dpi = bytes[INFO_ACTIVE_DPI];
         let sensor = bytes[INFO_SENSOR];
         let lift_off = sensor & LIFT_OFF_MASK;
-        let sensor_flags = sensor >> SENSOR_FLAGS_SHIFT; 
-        let dpi: [u16; NUM_RESOLUTIONS] = core::array::from_fn(|i| le_u16(bytes, INFO_DPI_TABLE + 2 * i));
-        
-        Ok(Self { 
-            active_profile, 
-            polling_wired, 
-            polling_wireless, 
-            active_dpi, 
-            dpi, 
-            lift_off, 
-            sensor_flags 
+        let sensor_flags = sensor >> SENSOR_FLAGS_SHIFT;
+        let dpi: [u16; NUM_RESOLUTIONS] =
+            core::array::from_fn(|i| le_u16(bytes, INFO_DPI_TABLE + 2 * i));
+
+        Ok(Self {
+            active_profile,
+            polling_wired,
+            polling_wireless,
+            active_dpi,
+            dpi,
+            lift_off,
+            sensor_flags,
         })
     }
 }
@@ -540,7 +572,10 @@ pub struct Descriptor {
 impl Descriptor {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         if bytes.len() < DESC_FW_MAJOR + 1 {
-            return Err(Error::invalid("descriptor", format!("{} bytes, need {}", bytes.len(), DESC_FW_MAJOR + 1)));
+            return Err(Error::invalid(
+                "descriptor",
+                format!("{} bytes, need {}", bytes.len(), DESC_FW_MAJOR + 1),
+            ));
         }
 
         let protocol = le_u16(bytes, DESC_PROTOCOL);
@@ -549,13 +584,12 @@ impl Descriptor {
         let firmware_major = bytes[DESC_FW_MAJOR];
         let firmware_minor = bytes[DESC_FW_MINOR_PATCH] >> 4;
         let firmware_patch = bytes[DESC_FW_MINOR_PATCH] & 0x0f;
-        
-        Ok(Self { 
-            protocol, 
-            vendor, 
-            product, 
-            firmware: 
-                (firmware_major, firmware_minor, firmware_patch) 
+
+        Ok(Self {
+            protocol,
+            vendor,
+            product,
+            firmware: (firmware_major, firmware_minor, firmware_patch),
         })
     }
 }
@@ -572,7 +606,10 @@ impl RawButton {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let needed = BUTTON_DATA + BUTTON_DATA_LEN;
         if bytes.len() < needed {
-            return Err(Error::invalid("button", format!("{} bytes, need {}", bytes.len(), needed)));
+            return Err(Error::invalid(
+                "button",
+                format!("{} bytes, need {}", bytes.len(), needed),
+            ));
         }
 
         let kind = bytes[BUTTON_KIND];
@@ -586,13 +623,15 @@ impl RawButton {
 /// kind 0: its data is whatever was last written, not the factory default.
 pub fn decode_button(raw: RawButton) -> ButtonAction {
     match (raw.kind, raw.data) {
-        (BUTTON_KIND_MOUSE, [mask, _, _]) if mask.count_ones() == 1 => ButtonAction::Button(mask.trailing_zeros() + 1),
+        (BUTTON_KIND_MOUSE, [mask, _, _]) if mask.count_ones() == 1 => {
+            ButtonAction::Button(mask.trailing_zeros() + 1)
+        }
         (BUTTON_KIND_KEY, [0x00, usage, _]) => hid_usage::keycode_from_keyboard(usage)
-                                                .map(ButtonAction::Key)
-                                                .unwrap_or(ButtonAction::Unknown),
+            .map(ButtonAction::Key)
+            .unwrap_or(ButtonAction::Unknown),
         (BUTTON_KIND_CONSUMER, [usage, _, _]) => hid_usage::keycode_from_consumer(u16::from(usage))
-                                                .map(ButtonAction::Key)
-                                                .unwrap_or(ButtonAction::Unknown),
+            .map(ButtonAction::Key)
+            .unwrap_or(ButtonAction::Unknown),
         _ => ButtonAction::Unknown,
     }
 }
@@ -600,20 +639,44 @@ pub fn decode_button(raw: RawButton) -> ButtonAction {
 /// The wire form of `action`. `Err` when the device has no code we know for it.
 pub fn encode_button(action: &ButtonAction) -> Result<RawButton> {
     match action {
-        ButtonAction::Button(n @ 1..=8) => Ok(RawButton { kind: BUTTON_KIND_MOUSE, data: [1u8 << (*n - 1), 0x00, 0x00] }),
-        ButtonAction::Button(n) => Err(Error::invalid("button", format!("button {n} has no mask bit, the mouse kind holds buttons 1-8"))),
+        ButtonAction::Button(n @ 1..=8) => Ok(RawButton {
+            kind: BUTTON_KIND_MOUSE,
+            data: [1u8 << (*n - 1), 0x00, 0x00],
+        }),
+        ButtonAction::Button(n) => Err(Error::invalid(
+            "button",
+            format!("button {n} has no mask bit, the mouse kind holds buttons 1-8"),
+        )),
         ButtonAction::Key(k) => {
             let kb = hid_usage::keyboard_from_keycode(*k);
             let cons = hid_usage::consumer_from_keycode(*k);
             match (kb, cons) {
-                (Some(u), _) if u <= 0x65 => Ok(RawButton { kind: BUTTON_KIND_KEY, data: [0x00, u, 0x00] }),
-                (_, Some(u)) if u8::try_from(u).is_ok() => Ok(RawButton { kind: BUTTON_KIND_CONSUMER, data: [u as u8, 0x00, 0x00] }),
-                (Some(u), _) => Ok(RawButton{ kind: BUTTON_KIND_KEY, data: [0x00, u, 0x00] }), 
-                (None, Some(u)) => Err(Error::invalid("key", format!("keycode {k}: consumer usage {u:#06x} doesn't fit one byte"))),
-                (None, None) => Err(Error::invalid("key", format!("keycode {k} isn't in either usage table"))),
+                (Some(u), _) if u <= 0x65 => Ok(RawButton {
+                    kind: BUTTON_KIND_KEY,
+                    data: [0x00, u, 0x00],
+                }),
+                (_, Some(u)) if u8::try_from(u).is_ok() => Ok(RawButton {
+                    kind: BUTTON_KIND_CONSUMER,
+                    data: [u as u8, 0x00, 0x00],
+                }),
+                (Some(u), _) => Ok(RawButton {
+                    kind: BUTTON_KIND_KEY,
+                    data: [0x00, u, 0x00],
+                }),
+                (None, Some(u)) => Err(Error::invalid(
+                    "key",
+                    format!("keycode {k}: consumer usage {u:#06x} doesn't fit one byte"),
+                )),
+                (None, None) => Err(Error::invalid(
+                    "key",
+                    format!("keycode {k} isn't in either usage table"),
+                )),
             }
-        },
-        _ => Err(Error::invalid("button", format!("{action:?} has no wire form on this mouse"))),
+        }
+        _ => Err(Error::invalid(
+            "button",
+            format!("{action:?} has no wire form on this mouse"),
+        )),
     }
 }
 
@@ -623,25 +686,52 @@ pub fn encode_button(action: &ButtonAction) -> Result<RawButton> {
 /// can feed captured replies.
 pub fn profiles(info: &BaseInfo, dpi_count: usize, buttons: &[RawButton]) -> Result<Vec<Profile>> {
     if usize::from(info.active_profile) >= NUM_PROFILES {
-        return Err(Error::invalid("active profile", format!("{} is greater than {NUM_PROFILES}", info.active_profile)));
-    } 
+        return Err(Error::invalid(
+            "active profile",
+            format!("{} is greater than {NUM_PROFILES}", info.active_profile),
+        ));
+    }
     if usize::from(info.polling_wired) >= REPORT_RATES.len() {
-        return Err(Error::invalid("polling wired", format!("{} is past the last of {} rates", info.polling_wired, REPORT_RATES.len())));
-    } 
+        return Err(Error::invalid(
+            "polling wired",
+            format!(
+                "{} is past the last of {} rates",
+                info.polling_wired,
+                REPORT_RATES.len()
+            ),
+        ));
+    }
     if dpi_count > NUM_RESOLUTIONS {
-        return Err(Error::invalid("dpi count", format!("{dpi_count} is not in {NUM_RESOLUTIONS}")));
-    } 
+        return Err(Error::invalid(
+            "dpi count",
+            format!("{dpi_count} is not in {NUM_RESOLUTIONS}"),
+        ));
+    }
     if usize::from(info.active_dpi) >= dpi_count {
-        return Err(Error::invalid("active dpi", format!("{} is not in {dpi_count}", info.active_dpi)));
-    } 
+        return Err(Error::invalid(
+            "active dpi",
+            format!("{} is not in {dpi_count}", info.active_dpi),
+        ));
+    }
     if buttons.len() != OBSERVED_BUTTON_INDICES.len() {
-        return Err(Error::invalid("button", format!("button count {} doesn't match {}", buttons.len(), OBSERVED_BUTTON_INDICES.len())))
+        return Err(Error::invalid(
+            "button",
+            format!(
+                "button count {} doesn't match {}",
+                buttons.len(),
+                OBSERVED_BUTTON_INDICES.len()
+            ),
+        ));
     }
     let mut profile = Profile::new(u32::from(info.active_profile));
     profile.is_active = true;
     profile.report_rate = REPORT_RATES[usize::from(info.polling_wired)];
     profile.report_rates = REPORT_RATES.to_vec();
-    profile.angle_snapping = if info.sensor_flags & SENSOR_ANGLE_SNAP != 0 { 1 } else { 0 };
+    profile.angle_snapping = if info.sensor_flags & SENSOR_ANGLE_SNAP != 0 {
+        1
+    } else {
+        0
+    };
     let mut profiles = Vec::new();
     for p in 0..NUM_PROFILES {
         let mut placeholder = Profile::new(p as u32);
@@ -655,7 +745,9 @@ pub fn profiles(info: &BaseInfo, dpi_count: usize, buttons: &[RawButton]) -> Res
         res.is_default = i == usize::from(info.active_dpi);
         profile.resolutions.push(res);
     }
-    let action_types = [ActionType::Button, ActionType::Key].map(|t| t as u32).to_vec();
+    let action_types = [ActionType::Button, ActionType::Key]
+        .map(|t| t as u32)
+        .to_vec();
     for (i, &raw) in buttons.iter().enumerate() {
         let mut button = Button::new(i as u32, action_types.clone());
         button.action = decode_button(raw);
@@ -695,7 +787,9 @@ impl<'a> Keychron<'a> {
     pub fn config_dialect(descriptor: &ReportDescriptor) -> Option<Dialect> {
         if descriptor.has_usage_page(CONFIG_USAGE_PAGE) && descriptor.has_report(REPORT_LONG_OUT) {
             Some(Dialect::EightK)
-        } else if descriptor.has_usage_page(CONFIG_USAGE_PAGE_1K) && descriptor.has_report(REPORT_1K_SHORT) {
+        } else if descriptor.has_usage_page(CONFIG_USAGE_PAGE_1K)
+            && descriptor.has_report(REPORT_1K_SHORT)
+        {
             Some(Dialect::OneK)
         } else {
             None
@@ -711,7 +805,11 @@ impl<'a> Keychron<'a> {
         frame.extend_from_slice(&request.to_bytes());
         let written = self.hidraw.write_output_report(&frame)?;
         if written != frame.len() {
-            return Err(Error::Commit(format!("opcode {:#04x}: wrote {written} of {} bytes", request.opcode, frame.len())))
+            return Err(Error::Commit(format!(
+                "opcode {:#04x}: wrote {written} of {} bytes",
+                request.opcode,
+                frame.len()
+            )));
         }
         let deadline = Instant::now() + REQUEST_TIMEOUT;
         let mut buf = [0u8; LONG_LEN + 1];
@@ -719,7 +817,9 @@ impl<'a> Keychron<'a> {
             let remaining = deadline.saturating_duration_since(Instant::now());
             let n = self.hidraw.read_input_report_timeout(&mut buf, remaining)?;
             let report = &buf[..n];
-            let Some((&id, payload)) = report.split_first() else { continue };
+            let Some((&id, payload)) = report.split_first() else {
+                continue;
+            };
             if id != request.channel.in_report() {
                 continue;
             }
@@ -728,7 +828,10 @@ impl<'a> Keychron<'a> {
             };
             return Ok(payload.to_vec());
         }
-        Err(Error::Other(format!("no valid reply after skipping {MAX_SKIPPED_REPORTS} reports for opcode {:#04x}", request.opcode)))
+        Err(Error::Other(format!(
+            "no valid reply after skipping {MAX_SKIPPED_REPORTS} reports for opcode {:#04x}",
+            request.opcode
+        )))
     }
 
     /// ACKs arrive on [`REPORT_SHORT_IN`] whatever the channel. A non-zero status
@@ -739,7 +842,11 @@ impl<'a> Keychron<'a> {
         frame.extend_from_slice(&request.to_bytes());
         let written = self.hidraw.write_output_report(&frame)?;
         if written != frame.len() {
-            return Err(Error::Commit(format!("opcode {:#04x}: wrote {written} of {} bytes", request.opcode, frame.len())));
+            return Err(Error::Commit(format!(
+                "opcode {:#04x}: wrote {written} of {} bytes",
+                request.opcode,
+                frame.len()
+            )));
         }
         let deadline = Instant::now() + REQUEST_TIMEOUT;
         let mut buf = [0u8; LONG_LEN + 1];
@@ -747,20 +854,30 @@ impl<'a> Keychron<'a> {
             let remaining = deadline.saturating_duration_since(Instant::now());
             let n = self.hidraw.read_input_report_timeout(&mut buf, remaining)?;
             let report = &buf[..n];
-            let Some((&id, payload)) = report.split_first() else { continue };
+            let Some((&id, payload)) = report.split_first() else {
+                continue;
+            };
             if id != REPORT_SHORT_IN {
                 continue;
             }
-            let [ACK_MARKER, status, opcode, ..] = payload else { continue };
+            let [ACK_MARKER, status, opcode, ..] = payload else {
+                continue;
+            };
             if *opcode != request.opcode {
                 continue;
             } else if *status == ACK_OK {
                 return Ok(());
             } else {
-                return Err(Error::Commit(format!("opcode {:#04x} rejected, status {:#04x}", opcode, status)));
+                return Err(Error::Commit(format!(
+                    "opcode {:#04x} rejected, status {:#04x}",
+                    opcode, status
+                )));
             }
         }
-        Err(Error::Commit(format!("no valid reply after skipping {MAX_SKIPPED_REPORTS} reports for opcode {:#04x}", request.opcode)))
+        Err(Error::Commit(format!(
+            "no valid reply after skipping {MAX_SKIPPED_REPORTS} reports for opcode {:#04x}",
+            request.opcode
+        )))
     }
 
     pub fn descriptor(&mut self) -> Result<Descriptor> {
@@ -769,7 +886,7 @@ impl<'a> Keychron<'a> {
         Descriptor::parse(&payload)
     }
 
-    // Using a reference to a vector for request. Capture shows `00`   
+    // Using a reference to a vector for request. Capture shows `00`
     pub fn base_info(&mut self) -> Result<BaseInfo> {
         let request = Request::new(Channel::Long, OP_GET_BASE_INFO, &[])?;
         let payload = self.request(&request)?;
@@ -780,18 +897,33 @@ impl<'a> Keychron<'a> {
     /// Plain `u16` LE, no calibration.
     pub fn set_dpi(&mut self, levels: &[u16], active: u8) -> Result<()> {
         if levels.len() > NUM_RESOLUTIONS {
-            return Err(Error::invalid("dpi", format!("levels length {} doesn't line up with {NUM_RESOLUTIONS}", levels.len())));
+            return Err(Error::invalid(
+                "dpi",
+                format!(
+                    "levels length {} doesn't line up with {NUM_RESOLUTIONS}",
+                    levels.len()
+                ),
+            ));
         }
         if usize::from(active) >= levels.len() {
-            return Err(Error::invalid("active DPI level", format!("{active} is past the last of {} levels", levels.len())));
+            return Err(Error::invalid(
+                "active DPI level",
+                format!("{active} is past the last of {} levels", levels.len()),
+            ));
         };
         for (i, &level) in levels.iter().enumerate() {
             let dpi = u32::from(level);
             if !(DPI_MIN..=DPI_MAX).contains(&dpi) {
-                return Err(Error::invalid("dpi", format!("stage {i}: {dpi} is outside {DPI_MIN}..={DPI_MAX}")));
+                return Err(Error::invalid(
+                    "dpi",
+                    format!("stage {i}: {dpi} is outside {DPI_MIN}..={DPI_MAX}"),
+                ));
             }
             if dpi % DPI_STEP != 0 {
-                return Err(Error::invalid("dpi", format!("stage {i}: {dpi} is not a multiple of {DPI_STEP}")));
+                return Err(Error::invalid(
+                    "dpi",
+                    format!("stage {i}: {dpi} is not a multiple of {DPI_STEP}"),
+                ));
             }
         }
         let mut args = Vec::with_capacity(14);
@@ -808,9 +940,15 @@ impl<'a> Keychron<'a> {
 
     /// `index` is into [`REPORT_RATES`], not a rate in Hz.
     pub fn set_report_rate(&mut self, index: u8) -> Result<()> {
-        let spec = self.dialect.spec().ok_or(Error::Unsupported("unsupported dialect found"))?;
+        let spec = self
+            .dialect
+            .spec()
+            .ok_or(Error::Unsupported("unsupported dialect found"))?;
         if usize::from(index) >= spec.rate_count {
-            return Err(Error::invalid("report rate", format!("{index:#04x}: out of bound of {}", spec.rate_count)));
+            return Err(Error::invalid(
+                "report rate",
+                format!("{index:#04x}: out of bound of {}", spec.rate_count),
+            ));
         }
         let mut args = Vec::with_capacity(9);
         args.extend_from_slice(&[index; 2]);
@@ -822,7 +960,10 @@ impl<'a> Keychron<'a> {
     /// Switch profile. The wire carries the count alongside the index.
     pub fn set_active_profile(&mut self, index: u8) -> Result<()> {
         if usize::from(index) >= NUM_PROFILES {
-            return Err(Error::invalid("active profile", format!("{index:#04x} out of bounds {}", NUM_PROFILES)));
+            return Err(Error::invalid(
+                "active profile",
+                format!("{index:#04x} out of bounds {}", NUM_PROFILES),
+            ));
         }
         let count = NUM_PROFILES as u8;
         let args = [index, count];
@@ -839,7 +980,13 @@ impl<'a> Keychron<'a> {
 
     pub fn set_button(&mut self, index: u8, raw: RawButton) -> Result<()> {
         if index >= NUM_BUTTON_SLOTS {
-            return Err(Error::invalid("button index", format!("{index:#04x} is past the last slot, {:#04x}", NUM_BUTTON_SLOTS - 1)));
+            return Err(Error::invalid(
+                "button index",
+                format!(
+                    "{index:#04x} is past the last slot, {:#04x}",
+                    NUM_BUTTON_SLOTS - 1
+                ),
+            ));
         }
 
         let args = [index, 0x00, raw.kind, raw.data[0], raw.data[1], raw.data[2]];
@@ -852,7 +999,10 @@ impl<'a> Keychron<'a> {
         let raw = self.request(&request)?;
         let base_info = BaseInfo::parse(&raw)?;
         let stage_count = usize::from(raw[INFO_DPI_COUNT]);
-        let buttons = OBSERVED_BUTTON_INDICES.iter().map(|&i| self.button(i)).collect::<Result<Vec<_>>>()?;
+        let buttons = OBSERVED_BUTTON_INDICES
+            .iter()
+            .map(|&i| self.button(i))
+            .collect::<Result<Vec<_>>>()?;
         let all_profiles = self::profiles(&base_info, stage_count, &buttons)?;
 
         Ok((base_info, all_profiles))
@@ -871,10 +1021,13 @@ impl Driver for KeychronDriver {
     /// all five means visibly switching the user's profile. Decide on purpose.
     /// (The configurator sends `06` bare even on profile 2. `06 <n>` is untried.)
     fn probe(&self, ctx: ProbeContext<'_>) -> Result<ProbeResult> {
-        let Some(dialect) = Keychron::speaks_keychron(ctx.hidraw)? else { 
-            return Err(Error::ProbeFailed { driver: self.id().to_owned(), message: "not the configuration interface".to_owned() });
+        let Some(dialect) = Keychron::speaks_keychron(ctx.hidraw)? else {
+            return Err(Error::ProbeFailed {
+                driver: self.id().to_owned(),
+                message: "not the configuration interface".to_owned(),
+            });
         };
-        
+
         let mut mouse = Keychron::new(ctx.hidraw, dialect);
         let (base_info, profiles) = mouse.read_profiles()?;
 
@@ -882,14 +1035,17 @@ impl Driver for KeychronDriver {
         let mut device = Device::new(
             ModelId::new(info.bus, info.vendor, info.product),
             ctx.entry.name.clone(),
-            self.id()
+            self.id(),
         );
         device.device_type = ctx.entry.device_type;
         device.devnode = Some(ctx.hidraw.path().to_path_buf());
         device.profiles = profiles;
 
         let backend = KeychronBackend { dialect, base_info };
-        Ok(ProbeResult { device, backend: Box::new(backend) })
+        Ok(ProbeResult {
+            device,
+            backend: Box::new(backend),
+        })
     }
 }
 
@@ -907,26 +1063,71 @@ impl DeviceBackend for KeychronBackend {
         hidraw: &mut HidrawDevice,
     ) -> Result<()> {
         if !device.is_dirty() {
-            return Ok(())
+            return Ok(());
         }
         for profile in device.profiles.iter() {
             if profile.has_changes() && !profile.is_active {
-                return Err(Error::invalid("profile", format!("profile {} has staged changes, only the active profile can be written; switch to it first", profile.index)));
+                return Err(Error::invalid(
+                    "profile",
+                    format!(
+                        "profile {} has staged changes, only the active profile can be written; switch to it first",
+                        profile.index
+                    ),
+                ));
             }
         }
-        let active = device.profiles.iter().position(|p| p.is_active).ok_or_else(|| Error::invalid("profile", "no active profile".to_string()))?;
+        let active = device
+            .profiles
+            .iter()
+            .position(|p| p.is_active)
+            .ok_or_else(|| Error::invalid("profile", "no active profile".to_string()))?;
         let profile = &device.profiles[active];
-        let active_resolution = profile.resolutions.iter().position(|r| r.is_active).ok_or_else(|| Error::invalid("active resolution", "no active resolution".to_string()))?;
-        let active_report_rate = REPORT_RATES.iter().position(|&hz| hz == profile.report_rate).ok_or_else(|| Error::invalid("report rate", format!("{} Hz isn't one of {:?}",profile.report_rate, profile.report_rates)))?;
+        let active_resolution = profile
+            .resolutions
+            .iter()
+            .position(|r| r.is_active)
+            .ok_or_else(|| {
+                Error::invalid("active resolution", "no active resolution".to_string())
+            })?;
+        let active_report_rate = REPORT_RATES
+            .iter()
+            .position(|&hz| hz == profile.report_rate)
+            .ok_or_else(|| {
+                Error::invalid(
+                    "report rate",
+                    format!(
+                        "{} Hz isn't one of {:?}",
+                        profile.report_rate, profile.report_rates
+                    ),
+                )
+            })?;
         let mut mouse = Keychron::new(hidraw, self.dialect);
-        let dpi_changed = profile.resolutions.iter().any(|r| r.is_dirty) || active_resolution != usize::from(self.base_info.active_dpi);
-        let buttons = profile.buttons.iter().zip(OBSERVED_BUTTON_INDICES).filter(|(button, _)| button.is_dirty).map(|(button, index)| encode_button(&button.action).map(|raw| (index, raw))).collect::<Result<Vec<_>>>()?;
+        let dpi_changed = profile.resolutions.iter().any(|r| r.is_dirty)
+            || active_resolution != usize::from(self.base_info.active_dpi);
+        let buttons = profile
+            .buttons
+            .iter()
+            .zip(OBSERVED_BUTTON_INDICES)
+            .filter(|(button, _)| button.is_dirty)
+            .map(|(button, index)| encode_button(&button.action).map(|raw| (index, raw)))
+            .collect::<Result<Vec<_>>>()?;
         if dpi_changed {
-            let levels = profile.resolutions.iter().map(|r| u16::try_from(r.dpi.x()).map_err(|_| Error::invalid("dpi", "no valid dpi".to_string()))).collect::<Result<Vec<u16>>>()?;
-            let last = levels.last().copied().ok_or_else(|| Error::InvalidValue { field: "dpi", message: "no dpi stages".to_string() })?;
+            let levels = profile
+                .resolutions
+                .iter()
+                .map(|r| {
+                    u16::try_from(r.dpi.x())
+                        .map_err(|_| Error::invalid("dpi", "no valid dpi".to_string()))
+                })
+                .collect::<Result<Vec<u16>>>()?;
+            let last = levels.last().copied().ok_or_else(|| Error::InvalidValue {
+                field: "dpi",
+                message: "no dpi stages".to_string(),
+            })?;
             mouse.set_dpi(&levels, active_resolution as u8)?;
             self.base_info.active_dpi = active_resolution as u8;
-            self.base_info.dpi = std::array::from_fn(|slot| levels.get(slot).copied().unwrap_or(last));
+            self.base_info.dpi =
+                std::array::from_fn(|slot| levels.get(slot).copied().unwrap_or(last));
         }
         for (index, raw) in buttons {
             mouse.set_button(index, raw)?;
@@ -946,7 +1147,7 @@ impl DeviceBackend for KeychronBackend {
         hidraw: &mut HidrawDevice,
     ) -> Result<()> {
         let mut mouse = Keychron::new(hidraw, self.dialect);
-        let (base_info, new_profiles ) = mouse.read_profiles()?;
+        let (base_info, new_profiles) = mouse.read_profiles()?;
         device.profiles = new_profiles;
         self.base_info = base_info;
         Ok(())
@@ -959,7 +1160,10 @@ impl DeviceBackend for KeychronBackend {
         hidraw: &mut HidrawDevice,
         index: u32,
     ) -> Result<()> {
-        let i = u8::try_from(index).map_err(|_| Error::NoSuchIndex { kind: "profile", index })?;
+        let i = u8::try_from(index).map_err(|_| Error::NoSuchIndex {
+            kind: "profile",
+            index,
+        })?;
         Keychron::new(hidraw, self.dialect).set_active_profile(i)?;
         self.reload(device, hidraw)
     }

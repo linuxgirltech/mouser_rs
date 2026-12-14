@@ -103,7 +103,8 @@ impl HidrawDevice {
 
         unsafe { Self::ioctl(fd, req, buf.as_mut_ptr())? };
 
-        let str = CStr::from_bytes_until_nul(&buf).map_err(|_| Error::invalid(field, "no NUL terminator"))?;
+        let str = CStr::from_bytes_until_nul(&buf)
+            .map_err(|_| Error::invalid(field, "no NUL terminator"))?;
 
         Ok(str.to_string_lossy().into_owned())
     }
@@ -134,7 +135,13 @@ impl HidrawDevice {
         let name = Self::read_string_ioctl(fd, 0x04, "HID name")?;
         let phys = Self::read_string_ioctl(fd, 0x05, "HID phys")?;
 
-        Ok(HidInfo { bus: BusType::from_hid_bus(raw.bustype), vendor: raw.vendor as u16, product: raw.product as u16, name, phys })
+        Ok(HidInfo {
+            bus: BusType::from_hid_bus(raw.bustype),
+            vendor: raw.vendor as u16,
+            product: raw.product as u16,
+            name,
+            phys,
+        })
     }
 
     pub fn info(&self) -> &HidInfo {
@@ -154,14 +161,22 @@ impl HidrawDevice {
 
         const SIZE_REQ: u32 = ioc(IOC_READ, HID, 0x01, size_of::<libc::c_int>() as u32);
         let mut len: libc::c_int = 0;
-        
+
         unsafe { Self::ioctl(fd, SIZE_REQ, &raw mut len)? };
 
         if len < 0 || len > HID_MAX_DESCRIPTOR_SIZE as i32 {
-            return Err(Error::invalid("report descriptor length", format!("HIDIOCGRDESCSIZE returned {len}, outside 0..={HID_MAX_DESCRIPTOR_SIZE}")))
+            return Err(Error::invalid(
+                "report descriptor length",
+                format!("HIDIOCGRDESCSIZE returned {len}, outside 0..={HID_MAX_DESCRIPTOR_SIZE}"),
+            ));
         }
 
-        const DESC_REQ: u32 = ioc(IOC_READ, HID, 0x02, size_of::<HidrawReportDescriptor>() as u32);
+        const DESC_REQ: u32 = ioc(
+            IOC_READ,
+            HID,
+            0x02,
+            size_of::<HidrawReportDescriptor>() as u32,
+        );
         let mut desc = HidrawReportDescriptor {
             size: len as u32,
             value: [0; HID_MAX_DESCRIPTOR_SIZE],
@@ -174,16 +189,22 @@ impl HidrawDevice {
     /// `HIDIOCSFEATURE` / `HIDIOCGFEATURE`. Both `_IOWR`, so the buffer must be writable.
     fn feature_ioctl(fd: BorrowedFd<'_>, nr: u32, buf: &mut [u8]) -> Result<usize> {
         if buf.is_empty() {
-            return Err(Error::invalid("report length", "A Feature Report needs at least a report ID byte",));
+            return Err(Error::invalid(
+                "report length",
+                "A Feature Report needs at least a report ID byte",
+            ));
         }
         if buf.len() > IOC_SIZE_MAX as usize {
-            return Err(Error::invalid("report length", "Exceeds the 14-bit ioctl size field",));
+            return Err(Error::invalid(
+                "report length",
+                "Exceeds the 14-bit ioctl size field",
+            ));
         }
 
         let req = ioc(IOC_WRITE | IOC_READ, HID, nr, buf.len() as u32);
-        
+
         let n = unsafe { Self::ioctl(fd, req, buf.as_mut_ptr())? };
-        
+
         Ok(n as usize)
     }
 
@@ -191,7 +212,6 @@ impl HidrawDevice {
     pub fn set_feature_report(&mut self, data: &[u8]) -> Result<usize> {
         let mut owned = data.to_vec();
         Self::feature_ioctl(self.file.as_fd(), 0x06, &mut owned)
-
     }
 
     /// Set `buf[0]` to the report ID first; the report comes back in `buf`.
@@ -202,13 +222,17 @@ impl HidrawDevice {
     /// Write an output report. `data[0]` is the report ID.
     pub fn write_output_report(&mut self, data: &[u8]) -> Result<usize> {
         use std::io::Write;
-        self.file.write(data).map_err(|err| Error::io(&self.path, err))
+        self.file
+            .write(data)
+            .map_err(|err| Error::io(&self.path, err))
     }
 
     /// Blocks until the device sends something. See `read_input_report_timeout`.
     pub fn read_input_report(&mut self, buf: &mut [u8]) -> Result<usize> {
         use std::io::Read;
-        self.file.read(buf).map_err(|err| Error::io(&self.path, err))
+        self.file
+            .read(buf)
+            .map_err(|err| Error::io(&self.path, err))
     }
 
     /// [`Error::Timeout`] if nothing arrives. That's routine: writes to the G502's
@@ -216,9 +240,13 @@ impl HidrawDevice {
     ///
     /// Retry `EINTR` against a fixed deadline, not the original timeout. `POLLHUP`
     /// (an unplug) arrives unasked; check for it, or `read` returns `Ok(0)`.
-    pub fn read_input_report_timeout(&mut self, buf: &mut [u8], timeout: Duration) -> Result<usize> {
+    pub fn read_input_report_timeout(
+        &mut self,
+        buf: &mut [u8],
+        timeout: Duration,
+    ) -> Result<usize> {
         let deadline = Instant::now() + timeout;
-        loop  {
+        loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             let mut pfd = libc::pollfd {
                 fd: self.file.as_raw_fd(),
@@ -234,16 +262,22 @@ impl HidrawDevice {
                 }
                 return Err(Error::io(&self.path, err));
             } else if ready == 0 {
-                return Err(Error::Timeout { path: self.path.clone(), waited: timeout })
+                return Err(Error::Timeout {
+                    path: self.path.clone(),
+                    waited: timeout,
+                });
             } else {
                 let revents = pfd.revents;
-                let n = if revents & libc::POLLIN != 0{
+                let n = if revents & libc::POLLIN != 0 {
                     self.read_input_report(buf)?
                 } else {
                     0
                 };
                 if n == 0 {
-                    return Err(Error::io(&self.path, std::io::Error::from(std::io::ErrorKind::BrokenPipe)))
+                    return Err(Error::io(
+                        &self.path,
+                        std::io::Error::from(std::io::ErrorKind::BrokenPipe),
+                    ));
                 }
                 return Ok(n);
             }

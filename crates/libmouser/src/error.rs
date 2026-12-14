@@ -64,7 +64,11 @@ pub enum Error {
 
     /// The device answered a HID++ request with an error code.
     #[error("HID++ error {code} (feature index {feature_index:#04x}, function {function:#x})")]
-    Hidpp { feature_index: u8, function: u8, code: u8 },
+    Hidpp {
+        feature_index: u8,
+        function: u8,
+        code: u8,
+    },
 
     #[error("HID++ 1.0 error {code:#04x} (sub-ID {sub_id:#04x}, register {register:#04x})")]
     Hidpp10 { sub_id: u8, register: u8, code: u8 },

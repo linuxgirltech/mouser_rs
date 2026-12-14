@@ -81,7 +81,10 @@ fn device_type_parses_database_tokens() {
     );
     assert_eq!("other".parse::<DeviceType>().unwrap(), DeviceType::Other);
 
-    assert!("Mouse".parse::<DeviceType>().is_err(), "tokens are lowercase");
+    assert!(
+        "Mouse".parse::<DeviceType>().is_err(),
+        "tokens are lowercase"
+    );
     assert!("".parse::<DeviceType>().is_err());
     assert!("tablet".parse::<DeviceType>().is_err());
 
@@ -96,7 +99,10 @@ fn resolution_caps_export_set_bits_only() {
     assert_eq!(ResolutionCaps::DISABLE, 2);
 
     let none = ResolutionCaps::default();
-    assert!(none.to_wire().is_empty(), "no capabilities means an empty array");
+    assert!(
+        none.to_wire().is_empty(),
+        "no capabilities means an empty array"
+    );
 
     let xy = ResolutionCaps {
         separate_xy: true,
@@ -205,7 +211,10 @@ fn special_action_decodes_every_value_in_range() {
 #[test]
 fn special_action_rejects_values_outside_the_range() {
     assert!(SpecialAction::from_wire(SpecialAction::BASE + 0x13).is_none());
-    assert!(SpecialAction::from_wire(0).is_none(), "0 is not based at 1 << 30");
+    assert!(
+        SpecialAction::from_wire(0).is_none(),
+        "0 is not based at 1 << 30"
+    );
     assert!(SpecialAction::from_wire(1).is_none());
     assert!(SpecialAction::from_wire(u32::MAX).is_none());
 }
@@ -271,7 +280,12 @@ fn led_mode_wire_values() {
 
 #[test]
 fn led_mode_from_wire() {
-    for want in [LedMode::Off, LedMode::On, LedMode::Cycle, LedMode::Breathing] {
+    for want in [
+        LedMode::Off,
+        LedMode::On,
+        LedMode::Cycle,
+        LedMode::Breathing,
+    ] {
         assert_eq!(LedMode::from_wire(want as u32), Some(want));
     }
     assert_eq!(LedMode::from_wire(4), None);
@@ -312,7 +326,11 @@ fn color_depth_channel_ceilings() {
 
 #[test]
 fn color_accepts_values_at_the_ceiling() {
-    assert!(Color::new(255, 255, 255).validate(ColorDepth::Rgb888).is_ok());
+    assert!(
+        Color::new(255, 255, 255)
+            .validate(ColorDepth::Rgb888)
+            .is_ok()
+    );
     assert!(Color::new(0, 0, 0).validate(ColorDepth::Rgb888).is_ok());
     assert!(Color::new(1, 0, 1).validate(ColorDepth::Rgb111).is_ok());
 
@@ -335,7 +353,11 @@ fn color_rejects_each_channel_independently() {
     }
 
     assert!(Color::new(256, 0, 0).validate(ColorDepth::Rgb888).is_err());
-    assert!(Color::new(1, 0, 0).validate(ColorDepth::Monochrome).is_err());
+    assert!(
+        Color::new(1, 0, 0)
+            .validate(ColorDepth::Monochrome)
+            .is_err()
+    );
 }
 
 #[test]

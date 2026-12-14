@@ -47,7 +47,7 @@ impl DeviceMatch {
         Some(Self {
             bus,
             vendor,
-            product
+            product,
         })
     }
 }
@@ -105,7 +105,10 @@ impl DeviceEntry {
 
     /// Look a key up in a named section, for nested sub-sections.
     pub fn get_in(&self, section: &str, key: &str) -> Option<&str> {
-        self.driver_sections.get(section)?.get(key).map(String::as_str)
+        self.driver_sections
+            .get(section)?
+            .get(key)
+            .map(String::as_str)
     }
 
     pub fn get_u32(&self, key: &str) -> Option<u32> {
@@ -125,7 +128,8 @@ impl DeviceEntry {
     pub fn get_list(&self, key: &str) -> Vec<&str> {
         self.get(key)
             .map(|value| {
-                value.split(';')
+                value
+                    .split(';')
                     .map(str::trim)
                     .filter(|str| !str.is_empty())
                     .collect()
@@ -213,15 +217,16 @@ impl DeviceDb {
     /// Exact bus/vid/pid first, then vid/pid on any bus (Bluetooth sometimes reports USB IDs).
     pub fn find(&self, bus: BusType, vendor: u16, product: u16) -> Option<&DeviceEntry> {
         let exact = self.entries.iter().find(|event| {
-            event.matches
-                .iter()
-                .any(|message| message.bus == bus && message.vendor == vendor && message.product == product)
+            event.matches.iter().any(|message| {
+                message.bus == bus && message.vendor == vendor && message.product == product
+            })
         });
         exact.or_else(|| {
             self.entries.iter().find(|entry| {
-                entry.matches
+                entry
+                    .matches
                     .iter()
-                    .any(|message| message.vendor == vendor && message.product == product )
+                    .any(|message| message.vendor == vendor && message.product == product)
             })
         })
     }
@@ -248,7 +253,11 @@ fn parse_entry(path: &Path, text: &str) -> Result<DeviceEntry> {
             })?;
             section = name.trim().to_string();
             if section != "Device" && !section.starts_with("Driver/") {
-                return Err(Error::parse(path, line_num, format!("Unknown section `{section}`")));
+                return Err(Error::parse(
+                    path,
+                    line_num,
+                    format!("Unknown section `{section}`"),
+                ));
             }
             continue;
         }
@@ -262,7 +271,11 @@ fn parse_entry(path: &Path, text: &str) -> Result<DeviceEntry> {
 
         match section.as_str() {
             "" => {
-                return Err(Error::parse(path, line_num, "Key before any section header"));
+                return Err(Error::parse(
+                    path,
+                    line_num,
+                    "Key before any section header",
+                ));
             }
             "Device" => {
                 device.insert(key, value);
@@ -278,15 +291,24 @@ fn parse_entry(path: &Path, text: &str) -> Result<DeviceEntry> {
     }
 
     let required = |key: &str| -> Result<String> {
-        device.get(key).cloned().ok_or_else(|| Error::parse(path, 0,"`[Device]` is missing `{key}=`"))
+        device
+            .get(key)
+            .cloned()
+            .ok_or_else(|| Error::parse(path, 0, "`[Device]` is missing `{key}=`"))
     };
 
     let name = required("Name")?;
     let driver = required("Driver")?;
-    let device_type: DeviceType = required("DeviceType")?.parse().map_err(|err: Error| Error::parse(path, 0, err.to_string()))?;
+    let device_type: DeviceType = required("DeviceType")?
+        .parse()
+        .map_err(|err: Error| Error::parse(path, 0, err.to_string()))?;
     let match_value = required("DeviceMatch")?;
     let mut matches = Vec::new();
-    for token in match_value.split(';').map(str::trim).filter(|str| !str.is_empty()) {
+    for token in match_value
+        .split(';')
+        .map(str::trim)
+        .filter(|str| !str.is_empty())
+    {
         let parsed = DeviceMatch::parse(token).ok_or_else(|| {
             Error::parse(path, 0, format!("Malformed DeviceMatch token `{token}`"))
         })?;
@@ -302,7 +324,7 @@ fn parse_entry(path: &Path, text: &str) -> Result<DeviceEntry> {
         device_type,
         driver,
         matches,
-        driver_sections
+        driver_sections,
     })
 }
 

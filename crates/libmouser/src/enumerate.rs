@@ -15,9 +15,9 @@ pub struct HidrawNode {
 
 /// `None` with no `/dev` node yet (or one being torn down). Shared with [`Monitor::poll_event`].
 fn node_from_device(device: &udev::Device) -> Option<HidrawNode> {
-    Some(HidrawNode { 
-        devnode: device.devnode()?.to_path_buf(), 
-        syspath: device.syspath().to_path_buf() 
+    Some(HidrawNode {
+        devnode: device.devnode()?.to_path_buf(),
+        syspath: device.syspath().to_path_buf(),
     })
 }
 

@@ -10,7 +10,7 @@ use crate::device::Device;
 use crate::driver::c18::C18Driver;
 use crate::driver::hidpp20::Hidpp20Driver;
 use crate::driver::keychron::KeychronDriver;
-use crate::error::{Result, Error};
+use crate::error::{Error, Result};
 use crate::hid::HidrawDevice;
 
 pub mod c18;
@@ -57,7 +57,12 @@ pub trait DeviceBackend: Send + Sync {
     }
 
     /// Switch now rather than at commit, if the device can. Defaults to staging it.
-    fn set_active_profile(&mut self, device: &mut Device, hidraw: &mut HidrawDevice, index: u32) -> Result<()> {
+    fn set_active_profile(
+        &mut self,
+        device: &mut Device,
+        hidraw: &mut HidrawDevice,
+        index: u32,
+    ) -> Result<()> {
         let _ = hidraw;
         device.set_active_profile(index)
     }
@@ -96,12 +101,21 @@ impl DriverRegistry {
     }
 
     /// Probe `hidraw` with whichever driver `entry` names. `slot` as in [`ProbeContext`].
-    pub fn probe(&self, entry: &DeviceEntry, hidraw: &mut HidrawDevice, slot: Option<u8>) -> Result<ProbeResult> {
+    pub fn probe(
+        &self,
+        entry: &DeviceEntry,
+        hidraw: &mut HidrawDevice,
+        slot: Option<u8>,
+    ) -> Result<ProbeResult> {
         let driver = self
             .get(&entry.driver)
             .ok_or_else(|| Error::UnknownDriver(entry.driver.clone()))?;
 
-        driver.probe(ProbeContext { entry, hidraw, slot })
+        driver.probe(ProbeContext {
+            entry,
+            hidraw,
+            slot,
+        })
     }
 }
 

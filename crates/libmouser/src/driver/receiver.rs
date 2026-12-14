@@ -15,9 +15,12 @@
 
 use std::time::{Duration, Instant};
 
-use crate::driver::hidpp20::Message;
-use crate::error::{Result, Error};
+use crate::descriptor::ReportDescriptor;
+use crate::driver::hidpp20::{Hidpp20, Message};
+use crate::error::{Error, Result};
 use crate::hid::HidrawDevice;
+
+pub const LOGITECH_VENDOR: u16 = 0x046d;
 
 /// Bolt receivers. `hid-logitech-dj` on 7.3 doesn't know them, so
 /// `hid-generic` binds the receiver and the paired devices have no nodes.
@@ -91,11 +94,30 @@ pub struct Pairing {
 /// pairing for `slot` is an error, including a reply for another slot.
 pub fn parse_bolt_pairing(slot: u8, reply: &[u8]) -> Result<Option<Pairing>> {
     if !(FIRST_SLOT..=LAST_SLOT).contains(&slot) {
-        return Err(Error::invalid("slot", format!("{slot} is out of range 1..=6")));
+        return Err(Error::invalid(
+            "slot",
+            format!("{slot} is out of range 1..=6"),
+        ));
     }
     match reply {
-        [0x11, RECEIVER_INDEX, READ_LONG_REGISTER, REG_RECEIVER_INFO, ..] if reply.len() != LONG_LEN => Err(Error::invalid("reply", format!("{} bytes, a long report is {LONG_LEN} length", reply.len()))),
-        [0x11, RECEIVER_INDEX, READ_LONG_REGISTER, REG_RECEIVER_INFO, sub, data @ ..] => {
+        [
+            0x11,
+            RECEIVER_INDEX,
+            READ_LONG_REGISTER,
+            REG_RECEIVER_INFO,
+            ..,
+        ] if reply.len() != LONG_LEN => Err(Error::invalid(
+            "reply",
+            format!("{} bytes, a long report is {LONG_LEN} length", reply.len()),
+        )),
+        [
+            0x11,
+            RECEIVER_INDEX,
+            READ_LONG_REGISTER,
+            REG_RECEIVER_INFO,
+            sub,
+            data @ ..,
+        ] => {
             if *sub != BOLT_PAIRING_INFO + slot {
                 return Err(Error::invalid("slot", "invalid paring info"));
             }
@@ -106,13 +128,32 @@ pub fn parse_bolt_pairing(slot: u8, reply: &[u8]) -> Result<Option<Pairing>> {
             let kind = kind & PAIRING_KIND_MASK;
             Ok(Some(Pairing { slot, wpid, kind }))
         }
-        [0x10, RECEIVER_INDEX, HIDPP10_ERROR, READ_LONG_REGISTER, REG_RECEIVER_INFO, ERR_UNKNOWN_DEVICE, ..] => Ok(None),
-        [0x10, RECEIVER_INDEX, HIDPP10_ERROR, READ_LONG_REGISTER, REG_RECEIVER_INFO, code, ..] => Err(Error::Hidpp10 { 
-            sub_id: READ_LONG_REGISTER, 
-            register: REG_RECEIVER_INFO, 
-            code: *code }),
-        _ => Err(Error::invalid("pairing reply", format!("{reply:#02x?} is not {slot}'s pairing info"))),
-
+        [
+            0x10,
+            RECEIVER_INDEX,
+            HIDPP10_ERROR,
+            READ_LONG_REGISTER,
+            REG_RECEIVER_INFO,
+            ERR_UNKNOWN_DEVICE,
+            ..,
+        ] => Ok(None),
+        [
+            0x10,
+            RECEIVER_INDEX,
+            HIDPP10_ERROR,
+            READ_LONG_REGISTER,
+            REG_RECEIVER_INFO,
+            code,
+            ..,
+        ] => Err(Error::Hidpp10 {
+            sub_id: READ_LONG_REGISTER,
+            register: REG_RECEIVER_INFO,
+            code: *code,
+        }),
+        _ => Err(Error::invalid(
+            "pairing reply",
+            format!("{reply:#02x?} is not {slot}'s pairing info"),
+        )),
     }
 }
 
@@ -120,7 +161,13 @@ pub fn parse_bolt_pairing(slot: u8, reply: &[u8]) -> Result<Option<Pairing>> {
 /// report, success or HID++ 1.0 error, whole. Skips anything that isn't
 /// the answer, the way `Hidpp20::request` does.
 pub fn read_long_register(hidraw: &mut HidrawDevice, register: u8, sub: u8) -> Result<Vec<u8>> {
-    let msg = Message { report_id: REPORT_ID_SHORT, device_index: RECEIVER_INDEX, feature_index: READ_LONG_REGISTER, function: register, params: vec![sub, 0, 0] };
+    let msg = Message {
+        report_id: REPORT_ID_SHORT,
+        device_index: RECEIVER_INDEX,
+        feature_index: READ_LONG_REGISTER,
+        function: register,
+        params: vec![sub, 0, 0],
+    };
     hidraw.write_output_report(&msg.to_bytes())?;
     let deadline = Instant::now() + REQUEST_TIMEOUT;
     let mut buf = [0u8; LONG_LEN];
@@ -129,12 +176,25 @@ pub fn read_long_register(hidraw: &mut HidrawDevice, register: u8, sub: u8) -> R
         let n = hidraw.read_input_report_timeout(&mut buf, remaining)?;
         let reply = &buf[..n];
         match reply {
-            [REPORT_ID_LONG, RECEIVER_INDEX, READ_LONG_REGISTER, r, s, ..] if *r == register && *s == sub => return Ok(reply.to_vec()),
-            [REPORT_ID_SHORT, RECEIVER_INDEX, HIDPP10_ERROR, READ_LONG_REGISTER, r, ..] if *r == register => return Ok(reply.to_vec()),
+            [REPORT_ID_LONG, RECEIVER_INDEX, READ_LONG_REGISTER, r, s, ..]
+                if *r == register && *s == sub =>
+            {
+                return Ok(reply.to_vec());
+            }
+            [
+                REPORT_ID_SHORT,
+                RECEIVER_INDEX,
+                HIDPP10_ERROR,
+                READ_LONG_REGISTER,
+                r,
+                ..,
+            ] if *r == register => return Ok(reply.to_vec()),
             _ => continue,
         }
     }
-    Err(Error::Other(format!("no reply to register {register:#04x} after {MAX_SKIPPED_REPORTS} reports")))
+    Err(Error::Other(format!(
+        "no reply to register {register:#04x} after {MAX_SKIPPED_REPORTS} reports"
+    )))
 }
 
 /// Every occupied slot, lowest first. Works with the devices asleep.
@@ -146,4 +206,14 @@ pub fn paired_devices(hidraw: &mut HidrawDevice) -> Result<Vec<Pairing>> {
         found.extend(pairing);
     }
     Ok(found)
+}
+
+/// Whether `add_receiver` should have this node. A Bolt shows up as four
+/// hidraw nodes with the same vid/pid (keyboard, mouse, HID++, digitiser);
+/// only the one whose descriptor carries HID++ (page `0xff00`, report `0x10`)
+/// answers register reads. The rest stall the write with `EPIPE`.
+pub fn is_receiver_node(vendor: u16, product: u16, descriptor: &ReportDescriptor) -> bool {
+    vendor == LOGITECH_VENDOR
+        && BOLT_RECEIVERS.contains(&product)
+        && Hidpp20::is_hidpp_descriptor(descriptor)
 }

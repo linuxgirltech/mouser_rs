@@ -78,7 +78,14 @@ impl fmt::Display for ModelId {
         if self.bus == BusType::Unknown {
             return f.write_str("unknown");
         }
-        write!(f, "{}:{:04x}:{:04x}:{}", self.bus.as_token(), self.vendor, self.product, self.version)
+        write!(
+            f,
+            "{}:{:04x}:{:04x}:{}",
+            self.bus.as_token(),
+            self.vendor,
+            self.product,
+            self.version
+        )
     }
 }
 
@@ -98,7 +105,7 @@ impl FromStr for DeviceType {
         match s {
             "mouse" => Ok(DeviceType::Mouse),
             "keyboard" => Ok(DeviceType::Keyboard),
-            "other" => Ok(DeviceType::Other), 
+            "other" => Ok(DeviceType::Other),
             other => Err(Error::invalid("DeviceType", format!("unknown `{other}`"))),
         }
     }
@@ -120,7 +127,7 @@ impl ResolutionCaps {
     /// Render as the `au` array `Resolution.Capabilities` exports.
     pub fn to_wire(self) -> Vec<u32> {
         let mut vals = Vec::new();
-        
+
         if self.separate_xy {
             vals.push(Self::SEPARATE_XY);
         }
@@ -151,7 +158,7 @@ impl Dpi {
     pub fn y(self) -> u32 {
         match self {
             Dpi::Single(y) => y,
-            Dpi::Separate { y, .. } => y, 
+            Dpi::Separate { y, .. } => y,
         }
     }
 
@@ -159,7 +166,7 @@ impl Dpi {
     pub fn same_shape(self, other: Dpi) -> bool {
         matches!(
             (self, other),
-            (Dpi::Single(_), Dpi::Single(_)) | (Dpi::Separate { .. }, Dpi::Separate{ .. })
+            (Dpi::Single(_), Dpi::Single(_)) | (Dpi::Separate { .. }, Dpi::Separate { .. })
         )
     }
 }
@@ -354,7 +361,7 @@ impl ColorDepth {
         match self {
             ColorDepth::Monochrome => 0,
             ColorDepth::Rgb888 => 255,
-            ColorDepth::Rgb111 => 1
+            ColorDepth::Rgb111 => 1,
         }
     }
 
@@ -362,7 +369,7 @@ impl ColorDepth {
         Some(match value {
             0 => ColorDepth::Monochrome,
             1 => ColorDepth::Rgb888,
-            2 => ColorDepth::Rgb111, 
+            2 => ColorDepth::Rgb111,
             _ => return None,
         })
     }
@@ -385,9 +392,16 @@ impl Color {
     pub fn validate(self, depth: ColorDepth) -> Result<()> {
         let max = depth.max_channel();
 
-        for (name, value) in [("red", self.red), ("green", self.green), ("blue", self.blue),] {
+        for (name, value) in [
+            ("red", self.red),
+            ("green", self.green),
+            ("blue", self.blue),
+        ] {
             if value > max {
-                return Err(Error::invalid("Color", format!("`{name}` channel `{value}` exceeds maximum `{max}`"),));
+                return Err(Error::invalid(
+                    "Color",
+                    format!("`{name}` channel `{value}` exceeds maximum `{max}`"),
+                ));
             }
         }
         Ok(())

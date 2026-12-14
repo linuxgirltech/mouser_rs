@@ -91,7 +91,10 @@ fn the_registry_is_cloneable_and_shares_its_drivers() {
 
     let a = registry.get("hidpp20").unwrap();
     let b = clone.get("hidpp20").unwrap();
-    assert!(Arc::ptr_eq(&a, &b), "a clone shares the Arc, not a new driver");
+    assert!(
+        Arc::ptr_eq(&a, &b),
+        "a clone shares the Arc, not a new driver"
+    );
 }
 
 #[test]

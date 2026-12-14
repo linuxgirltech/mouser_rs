@@ -294,3 +294,238 @@ fn a_request_is_not_a_reply_to_itself() {
          what it wrote, and hidraw does not echo, so this is latent only"
     );
 }
+
+// ------------------------------------------------------- software IDs ---
+//
+// A dozing Bolt mouse answers its first request in 520-570 ms, past
+// REQUEST_TIMEOUT. The next request goes out, the late reply lands first,
+// and with one fixed software ID every getFeature looks the same
+// (`10 01 00 0a ..`), so it was taken as the answer. Captured on an MX Master
+// 3S: getFeature(0x2201) late with index 0x0d, then getFeature(0x8060)'s own
+// reply, 0x00. Rotating the ID per request is what tells them apart.
+
+#[test]
+fn software_ids_are_never_zero() {
+    // Zero is how the device marks a notification nobody asked for.
+    let counter = AtomicU8::new(0);
+    for _ in 0..1000 {
+        assert_ne!(next_software_id(&counter), 0);
+    }
+}
+
+#[test]
+fn software_ids_fit_in_the_low_nibble() {
+    // The high nibble is the function; an ID of 0x10 would change it.
+    let counter = AtomicU8::new(0);
+    for _ in 0..1000 {
+        let id = next_software_id(&counter);
+        assert!(id <= 0x0f, "{id:#04x} spills into the function nibble");
+    }
+}
+
+#[test]
+fn fifteen_ids_in_a_row_are_each_value_once() {
+    let counter = AtomicU8::new(0);
+    let mut ids: Vec<u8> = (0..15).map(|_| next_software_id(&counter)).collect();
+    ids.sort();
+    assert_eq!(ids, (1..=15).collect::<Vec<u8>>());
+}
+
+#[test]
+fn the_rotation_holds_past_the_counters_own_wraparound() {
+    // 1000 calls takes a u8 counter round several times. Every 15 in a row
+    // must still be distinct, including the ones either side of the wrap.
+    let counter = AtomicU8::new(0);
+    let ids: Vec<u8> = (0..1000).map(|_| next_software_id(&counter)).collect();
+    for (start, window) in ids.windows(15).enumerate() {
+        let mut sorted = window.to_vec();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), 15, "a repeat within calls {start}..{}: {window:?}", start + 15);
+    }
+}
+
+// --- request, against a fake device ---
+//
+// A datagram socket pair stands in for the node: one write is one read, as
+// with hidraw. A thread on the far end plays the mouse.
+//
+// These share the process-wide counter, so another test's request can land
+// between two of ours. That only matters if 15 do, which is far more than
+// every test in this file sends.
+
+use std::fs::File;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixDatagram;
+use std::sync::atomic::AtomicU8;
+use std::thread;
+
+use crate::hid::HidInfo;
+use crate::types::BusType;
+
+/// Bolt slot 1, where the MX Master 3S was.
+const SLOT: u8 = 0x01;
+
+fn fake_node() -> (HidrawDevice, UnixDatagram) {
+    let (ours, mouse) = UnixDatagram::pair().expect("socketpair");
+    let info = HidInfo {
+        bus: BusType::Usb,
+        vendor: 0x046d,
+        product: 0xc548,
+        name: "fake receiver".to_string(),
+        phys: "test".to_string(),
+    };
+    let node = HidrawDevice::from_parts(File::from(OwnedFd::from(ours)), "/dev/fake-hidpp", info);
+    (node, mouse)
+}
+
+/// The next request the mouse sees.
+fn recv(mouse: &UnixDatagram) -> Vec<u8> {
+    let mut buf = [0u8; 64];
+    let n = mouse.recv(&mut buf).expect("the mouse reads a request");
+    buf[..n].to_vec()
+}
+
+/// A long reply echoing `request`'s header, software ID included.
+fn reply(request: &[u8], params: &[u8]) -> Vec<u8> {
+    let mut r = vec![0x11, request[1], request[2], request[3]];
+    r.extend_from_slice(params);
+    r.resize(LONG_LEN, 0);
+    r
+}
+
+/// A 2.0 error reply to `request`: `ff`, then its feature index and
+/// function|swid, then the code.
+fn error_reply(request: &[u8], code: u8) -> Vec<u8> {
+    let mut r = vec![0x11, request[1], 0xff, request[2], request[3], code];
+    r.resize(LONG_LEN, 0);
+    r
+}
+
+fn get_feature(id: u16) -> Message {
+    Message::short(SLOT, 0x00, 0x00, &id.to_be_bytes()).unwrap()
+}
+
+#[test]
+fn two_requests_in_a_row_go_out_with_different_software_ids() {
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            let req = recv(&mouse);
+            mouse.send(&reply(&req, &[0x0d, 0x00, 0x02])).unwrap();
+            seen.push(req[3]);
+        }
+        seen
+    });
+    let mut hidpp = Hidpp20::new(&mut node, SLOT);
+    hidpp.request(&get_feature(0x2201)).unwrap();
+    hidpp.request(&get_feature(0x2201)).unwrap();
+    let seen = device.join().unwrap();
+
+    assert_ne!(seen[0] & 0x0f, seen[1] & 0x0f, "same software ID twice: {seen:02x?}");
+    assert!(seen.iter().all(|b| b & 0x0f != 0), "a zero software ID: {seen:02x?}");
+}
+
+#[test]
+fn only_the_software_id_nibble_differs_from_the_message_given() {
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let req = recv(&mouse);
+        mouse.send(&reply(&req, &[0x0d, 0x00, 0x02])).unwrap();
+        req
+    });
+    let mut hidpp = Hidpp20::new(&mut node, SLOT);
+    // DPI list, sensor 0: function 1, so a high nibble that isn't zero.
+    let message = Message::short(SLOT, 0x0d, 0x01, &[0x00]).unwrap();
+    hidpp.request(&message).unwrap();
+    let sent = device.join().unwrap();
+
+    let expected = message.to_bytes();
+    assert_eq!(sent.len(), expected.len());
+    assert_eq!(sent[..3], expected[..3], "report id, device index, feature index");
+    assert_eq!(sent[3] & 0xf0, 0x10, "function 1 in the high nibble");
+    assert_eq!(sent[4..], expected[4..], "params");
+}
+
+#[test]
+fn the_reply_comes_back_with_the_software_id_it_went_out_with() {
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let req = recv(&mouse);
+        mouse.send(&reply(&req, &[0x0d, 0x00, 0x02])).unwrap();
+        req[3]
+    });
+    let mut hidpp = Hidpp20::new(&mut node, SLOT);
+    let answer = hidpp.request(&get_feature(0x2201)).unwrap();
+    let sent = device.join().unwrap();
+
+    assert_eq!(answer.function, sent);
+    assert_eq!(answer.params[0], 0x0d);
+}
+
+#[test]
+fn a_late_reply_to_a_timed_out_request_does_not_answer_the_next() {
+    // The capture: 0x2201's answer (0x0d) lands after 0x8060 has gone out,
+    // just ahead of 0x8060's own (0x00, unsupported).
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let first = recv(&mouse); // getFeature(0x2201), left unanswered
+        let second = recv(&mouse); // getFeature(0x8060)
+        mouse.send(&reply(&first, &[0x0d, 0x00, 0x02])).unwrap();
+        mouse.send(&reply(&second, &[0x00, 0x00, 0x00])).unwrap();
+    });
+    let mut hidpp = Hidpp20::new(&mut node, SLOT);
+    assert!(matches!(
+        hidpp.request(&get_feature(0x2201)),
+        Err(Error::Timeout { .. })
+    ));
+    let answer = hidpp.request(&get_feature(0x8060)).unwrap();
+    device.join().unwrap();
+
+    assert_eq!(answer.params[0], 0x00, "took 0x2201's late index for 0x8060's");
+}
+
+#[test]
+fn a_late_error_to_a_timed_out_request_does_not_answer_the_next() {
+    // Errors carry the request's function|swid in params[0], so they rotate
+    // too. Without that, this would come back as Err for a request that
+    // worked.
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let first = recv(&mouse);
+        let second = recv(&mouse);
+        mouse.send(&error_reply(&first, 0x05)).unwrap();
+        mouse.send(&reply(&second, &[0x0d, 0x00, 0x02])).unwrap();
+    });
+    let mut hidpp = Hidpp20::new(&mut node, SLOT);
+    assert!(hidpp.request(&get_feature(0x2201)).is_err());
+    let answer = hidpp
+        .request(&get_feature(0x2201))
+        .expect("the late error belonged to the first request");
+    device.join().unwrap();
+
+    assert_eq!(answer.params[0], 0x0d);
+}
+
+#[test]
+fn a_late_reply_left_waiting_does_not_answer_a_later_request() {
+    // The late reply turns up after the retry already had its answer, and
+    // sits on the fd until the request after that.
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let first = recv(&mouse); // unanswered
+        let second = recv(&mouse);
+        mouse.send(&reply(&second, &[0x0d, 0x00, 0x02])).unwrap();
+        let third = recv(&mouse);
+        mouse.send(&reply(&first, &[0x0d, 0x00, 0x02])).unwrap();
+        mouse.send(&reply(&third, &[0x05, 0x00, 0x01])).unwrap();
+    });
+    let mut hidpp = Hidpp20::new(&mut node, SLOT);
+    assert!(hidpp.request(&get_feature(0x2201)).is_err());
+    assert_eq!(hidpp.request(&get_feature(0x2201)).unwrap().params[0], 0x0d);
+    let answer = hidpp.request(&get_feature(0x0005)).unwrap();
+    device.join().unwrap();
+
+    assert_eq!(answer.params[0], 0x05, "took the stale 0x2201 reply for 0x0005");
+}
