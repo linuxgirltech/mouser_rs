@@ -1490,7 +1490,9 @@ fn add_receiver_finds_a_mx_master_3s_that_has_dozed_off() {
 
     let mut ctx =
         Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices")).unwrap();
-    let added = ctx.add_receiver(bolt_receiver_path()).expect("add_receiver");
+    let added = ctx
+        .add_receiver(bolt_receiver_path())
+        .expect("add_receiver");
     assert_eq!(added.len(), 1, "the MX was skipped as asleep");
 }
 
@@ -1503,7 +1505,9 @@ fn a_dozing_receiver_device_still_commits_and_reloads() {
     wake_mx_master_3s();
     let mut ctx =
         Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices")).unwrap();
-    let added = ctx.add_receiver(bolt_receiver_path()).expect("add_receiver");
+    let added = ctx
+        .add_receiver(bolt_receiver_path())
+        .expect("add_receiver");
     let mouse = &mut ctx.devices_mut()[added[0]];
 
     let Dpi::Single(original) = mouse.device().profiles[0].resolutions[0].dpi else {
