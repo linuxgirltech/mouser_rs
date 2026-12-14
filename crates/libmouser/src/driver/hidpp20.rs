@@ -87,6 +87,15 @@ pub const RATE_SET: u8 = 0x02;
 /// hundreds. Sized for the slow case; it only matters when no reply is coming.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
 
+/// Root feature function 1, getProtocolVersion: `[0, 0, ping] -> [major,
+/// minor, ping]`. Doubles as the ping: cheap, every 2.0 device has it.
+pub const ROOT_GET_PROTOCOL_VERSION: u8 = 0x01;
+
+/// Any byte will do; it comes back in `params[2]`.
+pub const PING_DATA: u8 = 0x5a;
+
+pub const PING_GET: u8 = 0x00;
+
 /// Runaway guard. [`REQUEST_TIMEOUT`] is the real bound; a 1000 Hz mouse can
 /// send hundreds of reports inside it, so keep this well above that.
 const MAX_SKIPPED_REPORTS: usize = 1024;
@@ -259,7 +268,7 @@ pub fn parse_dpi_list(params: &[u8]) -> Result<Vec<u32>> {
         return Err(Error::invalid("dpi list", "empty reply".to_owned()));
     };
     let mut bytes = rest
-        .chunks_exact(2)
+        .as_chunks::<2>().0.iter()
         .map(|c| u16::from_be_bytes([c[0], c[1]]))
         .take_while(|&v| v != 0);
     let mut dpi_list = Vec::new();
@@ -423,6 +432,26 @@ impl<'a> Hidpp20<'a> {
             hidraw,
             device_index,
         }
+    }
+
+    /// Ping until it answers, three tries at most. Returns the HID++ version
+    /// as `(major, minor)`.
+    ///
+    /// A Bolt mouse idle for about 2 s dozes, and its next request takes
+    /// 520-1040 ms (MX Master 3S), past [`REQUEST_TIMEOUT`]; once awake it's
+    /// back to ~15 ms. Three tries cover 1.5 s. A device error (CONNECT_FAIL
+    /// from a receiver whose mouse is out of range) is an answer, not retried.
+    pub fn wake(&mut self) -> Result<(u8, u8)> {
+        let ping = Message::short(self.device_index, PING_GET, ROOT_GET_PROTOCOL_VERSION, &[0, 0, PING_DATA])?;
+        for _ in 0..3 {
+            match self.request(&ping) {
+                Ok(reply) if reply.params[2] == PING_DATA => return Ok((reply.params[0], reply.params[1])),
+                Ok(_) => continue,
+                Err(Error::Timeout { .. }) => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(Error::Timeout { path: self.hidraw.path().to_path_buf(), waited: REQUEST_TIMEOUT * 3 })
     }
 
     /// Skips notifications (wrong device index or function), up to a limit.
@@ -613,6 +642,7 @@ impl Driver for Hidpp20Driver {
         }
         let device_index = ctx.slot.unwrap_or(DEVICE_INDEX_WIRED);
         let mut mouse = Hidpp20::new(ctx.hidraw, device_index);
+        mouse.wake()?;
         let features = mouse.features()?;
         let state = mouse.read_state(&features)?;
         let info = ctx.hidraw.info();
@@ -650,11 +680,12 @@ impl DeviceBackend for Hidpp20Backend {
         if !device.is_dirty() {
             return Ok(());
         }
+        let mut mouse = Hidpp20::new(hidraw, self.device_index);
+        mouse.wake()?;
         let active_profile = device
             .active_profile()
             .ok_or_else(|| Error::invalid("active profile", "no active profile on device"))?;
         let hz = active_profile.report_rate;
-        let mut mouse = Hidpp20::new(hidraw, self.device_index);
         if let Some(feature) = self.features.adjustable_dpi {
             let resolution = active_profile
                 .resolutions
@@ -684,6 +715,7 @@ impl DeviceBackend for Hidpp20Backend {
     fn reload(&mut self, device: &mut Device, hidraw: &mut HidrawDevice) -> Result<()> {
         let device_index = self.device_index;
         let mut mouse = Hidpp20::new(hidraw, device_index);
+        mouse.wake()?;
         let state = mouse.read_state(&self.features)?;
         let profiles = vec![state.to_profile()];
         device.profiles = profiles;

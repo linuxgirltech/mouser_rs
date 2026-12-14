@@ -1457,6 +1457,86 @@ fn a_receiver_device_commits_and_reloads_through_its_slot() {
     assert_eq!(seen, Dpi::Single(target));
 }
 
+// ---------------------------------------------------- a dozing mouse ---
+//
+// The MX Master 3S dozes after about 2 s idle, and then takes 520-570 ms to
+// answer, past REQUEST_TIMEOUT. These wake it, leave it alone for longer
+// than that, and then do what the daemon would. Don't touch the mouse while
+// they run: moving it keeps it awake and they pass without testing anything.
+
+/// Comfortably past the ~2 s it takes the MX to doze.
+const DOZE: Duration = Duration::from_secs(4);
+
+#[test]
+#[ignore = "requires an MX Master 3S on a Bolt receiver; don't touch it"]
+fn wake_brings_a_dozing_mx_master_3s_back() {
+    let _guard = hidpp_lock();
+    let slot = wake_mx_master_3s();
+    std::thread::sleep(DOZE);
+
+    let mut dev = HidrawDevice::open(bolt_receiver_path()).unwrap();
+    let version = Hidpp20::new(&mut dev, slot).wake().expect("wake");
+    assert_eq!(version, (4, 5), "the MX Master 3S speaks HID++ 4.5");
+}
+
+#[test]
+#[ignore = "requires an MX Master 3S on a Bolt receiver; don't touch it"]
+fn add_receiver_finds_a_mx_master_3s_that_has_dozed_off() {
+    // The bug: add_receiver skipped it, because the probe's first request
+    // timed out.
+    let _guard = hidpp_lock();
+    wake_mx_master_3s();
+    std::thread::sleep(DOZE);
+
+    let mut ctx =
+        Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices")).unwrap();
+    let added = ctx.add_receiver(bolt_receiver_path()).expect("add_receiver");
+    assert_eq!(added.len(), 1, "the MX was skipped as asleep");
+}
+
+#[test]
+#[ignore = "requires an MX Master 3S on a Bolt receiver; don't touch it"]
+fn a_dozing_receiver_device_still_commits_and_reloads() {
+    // Someone changes the DPI in a settings app without moving the mouse.
+    // commit and reload each start with the mouse asleep. Restores the DPI.
+    let _guard = hidpp_lock();
+    wake_mx_master_3s();
+    let mut ctx =
+        Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices")).unwrap();
+    let added = ctx.add_receiver(bolt_receiver_path()).expect("add_receiver");
+    let mouse = &mut ctx.devices_mut()[added[0]];
+
+    let Dpi::Single(original) = mouse.device().profiles[0].resolutions[0].dpi else {
+        panic!("one sensor, one DPI");
+    };
+    let target = if original == 800 { 1600 } else { 800 };
+    let set = |mouse: &mut libmouser::ManagedDevice, dpi: u32| {
+        mouse
+            .device_mut()
+            .profile_mut(0)
+            .unwrap()
+            .resolution_mut(0)
+            .unwrap()
+            .set_dpi(Dpi::Single(dpi))
+            .unwrap();
+        mouse.commit()
+    };
+
+    std::thread::sleep(DOZE);
+    let committed = set(mouse, target);
+    std::thread::sleep(DOZE);
+    let reloaded = mouse.reload();
+    let seen = mouse.device().profiles[0].resolutions[0].dpi;
+
+    // Restore awake: the cleanup shouldn't depend on the fix under test.
+    wake_mx_master_3s();
+    set(mouse, original).expect("restore");
+
+    committed.expect("commit after a doze");
+    reloaded.expect("reload after a doze");
+    assert_eq!(seen, Dpi::Single(target));
+}
+
 #[test]
 #[ignore = "requires an MX Master 3S on a Bolt receiver"]
 fn find_device_and_remove_devnode_on_a_real_receiver() {

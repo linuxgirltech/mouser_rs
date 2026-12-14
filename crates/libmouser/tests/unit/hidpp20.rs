@@ -355,9 +355,10 @@ fn the_rotation_holds_past_the_counters_own_wraparound() {
 // A datagram socket pair stands in for the node: one write is one read, as
 // with hidraw. A thread on the far end plays the mouse.
 //
-// These share the process-wide counter, so another test's request can land
-// between two of ours. That only matters if 15 do, which is far more than
-// every test in this file sends.
+// These share the process-wide software ID counter. Two requests of one
+// test 15 calls apart would get the same ID, and with half-second timeouts
+// letting other tests run in between, that can happen. So each takes
+// `serial()` and its requests are consecutive.
 
 use std::fs::File;
 use std::os::fd::OwnedFd;
@@ -370,6 +371,12 @@ use crate::types::BusType;
 
 /// Bolt slot 1, where the MX Master 3S was.
 const SLOT: u8 = 0x01;
+
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 fn fake_node() -> (HidrawDevice, UnixDatagram) {
     let (ours, mouse) = UnixDatagram::pair().expect("socketpair");
@@ -413,6 +420,7 @@ fn get_feature(id: u16) -> Message {
 
 #[test]
 fn two_requests_in_a_row_go_out_with_different_software_ids() {
+    let _serial = serial();
     let (mut node, mouse) = fake_node();
     let device = thread::spawn(move || {
         let mut seen = Vec::new();
@@ -441,6 +449,7 @@ fn two_requests_in_a_row_go_out_with_different_software_ids() {
 
 #[test]
 fn only_the_software_id_nibble_differs_from_the_message_given() {
+    let _serial = serial();
     let (mut node, mouse) = fake_node();
     let device = thread::spawn(move || {
         let req = recv(&mouse);
@@ -466,6 +475,7 @@ fn only_the_software_id_nibble_differs_from_the_message_given() {
 
 #[test]
 fn the_reply_comes_back_with_the_software_id_it_went_out_with() {
+    let _serial = serial();
     let (mut node, mouse) = fake_node();
     let device = thread::spawn(move || {
         let req = recv(&mouse);
@@ -482,6 +492,7 @@ fn the_reply_comes_back_with_the_software_id_it_went_out_with() {
 
 #[test]
 fn a_late_reply_to_a_timed_out_request_does_not_answer_the_next() {
+    let _serial = serial();
     // The capture: 0x2201's answer (0x0d) lands after 0x8060 has gone out,
     // just ahead of 0x8060's own (0x00, unsupported).
     let (mut node, mouse) = fake_node();
@@ -507,6 +518,7 @@ fn a_late_reply_to_a_timed_out_request_does_not_answer_the_next() {
 
 #[test]
 fn a_late_error_to_a_timed_out_request_does_not_answer_the_next() {
+    let _serial = serial();
     // Errors carry the request's function|swid in params[0], so they rotate
     // too. Without that, this would come back as Err for a request that
     // worked.
@@ -529,6 +541,7 @@ fn a_late_error_to_a_timed_out_request_does_not_answer_the_next() {
 
 #[test]
 fn a_late_reply_left_waiting_does_not_answer_a_later_request() {
+    let _serial = serial();
     // The late reply turns up after the retry already had its answer, and
     // sits on the fd until the request after that.
     let (mut node, mouse) = fake_node();
@@ -550,4 +563,169 @@ fn a_late_reply_left_waiting_does_not_answer_a_later_request() {
         answer.params[0], 0x05,
         "took the stale 0x2201 reply for 0x0005"
     );
+}
+
+// ------------------------------------------------------------- wake ---
+//
+// Measured on the MX Master 3S through a Bolt: ~15 ms awake, 520-1040 ms
+// for the first request after ~2 s idle, ~15 ms again after that.
+// REQUEST_TIMEOUT is 500 ms, so a dozing mouse misses one ping or two.
+
+use std::time::Duration;
+
+/// HID++ 4.5, as the MX Master 3S reports.
+const VERSION: [u8; 3] = [0x04, 0x05, PING_DATA];
+
+/// How a receiver answers for a paired mouse it can't reach: a HID++ 1.0
+/// error (`8f`) in a short report, with the request's feature index and
+/// function|swid where a 2.0 error has them.
+fn receiver_error(request: &[u8], code: u8) -> Vec<u8> {
+    vec![0x10, request[1], 0x8f, request[2], request[3], code, 0x00]
+}
+
+/// Every request the mouse sees until none comes for `quiet`.
+fn all_requests(mouse: &UnixDatagram, quiet: Duration) -> Vec<Vec<u8>> {
+    mouse.set_read_timeout(Some(quiet)).unwrap();
+    let mut seen = Vec::new();
+    let mut buf = [0u8; 64];
+    while let Ok(n) = mouse.recv(&mut buf) {
+        seen.push(buf[..n].to_vec());
+    }
+    seen
+}
+
+/// Long enough that a further ping, sent at most REQUEST_TIMEOUT after the
+/// last, would be seen.
+const QUIET: Duration = Duration::from_millis(800);
+
+#[test]
+fn wake_returns_the_protocol_version() {
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let ping = recv(&mouse);
+        mouse.send(&reply(&ping, &VERSION)).unwrap();
+        ping
+    });
+    let version = Hidpp20::new(&mut node, SLOT).wake().unwrap();
+    let ping = device.join().unwrap();
+
+    assert_eq!(version, (4, 5));
+    assert_eq!(ping[..3], [0x10, SLOT, 0x00], "short, this slot, root feature");
+    assert_eq!(ping[3] >> 4, 0x01, "getProtocolVersion");
+    assert_eq!(ping[6], 0x5a, "the ping byte");
+}
+
+#[test]
+fn an_awake_mouse_is_pinged_once() {
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let ping = recv(&mouse);
+        mouse.send(&reply(&ping, &VERSION)).unwrap();
+        1 + all_requests(&mouse, QUIET).len()
+    });
+    Hidpp20::new(&mut node, SLOT).wake().unwrap();
+    assert_eq!(device.join().unwrap(), 1);
+}
+
+#[test]
+fn a_mouse_that_misses_the_first_ping_answers_the_second() {
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        recv(&mouse); // dozing: no answer in time
+        let second = recv(&mouse);
+        mouse.send(&reply(&second, &VERSION)).unwrap();
+    });
+    let version = Hidpp20::new(&mut node, SLOT).wake();
+    device.join().unwrap();
+
+    assert_eq!(version.unwrap(), (4, 5));
+}
+
+#[test]
+fn a_mouse_that_misses_two_pings_answers_the_third() {
+    // The 1040 ms case: asleep through the first two windows.
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        recv(&mouse);
+        recv(&mouse);
+        let third = recv(&mouse);
+        mouse.send(&reply(&third, &VERSION)).unwrap();
+    });
+    let version = Hidpp20::new(&mut node, SLOT).wake();
+    device.join().unwrap();
+
+    assert_eq!(version.unwrap(), (4, 5));
+}
+
+#[test]
+fn the_late_answer_to_the_first_ping_does_not_upset_the_second() {
+    // What the MX actually does: the first ping's answer arrives after the
+    // retry has gone out, then the retry's own.
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let first = recv(&mouse);
+        let second = recv(&mouse);
+        mouse.send(&reply(&first, &VERSION)).unwrap();
+        mouse.send(&reply(&second, &VERSION)).unwrap();
+    });
+    let version = Hidpp20::new(&mut node, SLOT).wake();
+    device.join().unwrap();
+
+    assert_eq!(version.unwrap(), (4, 5));
+}
+
+#[test]
+fn a_mouse_that_never_answers_is_a_timeout_after_three_pings() {
+    // Asleep for real, or out of range with no receiver error: give up
+    // rather than keep the caller waiting.
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || all_requests(&mouse, QUIET).len());
+    let result = Hidpp20::new(&mut node, SLOT).wake();
+    let pings = device.join().unwrap();
+
+    assert!(matches!(result, Err(Error::Timeout { .. })), "{result:?}");
+    assert_eq!(pings, 3, "two retries, not more");
+}
+
+#[test]
+fn a_receiver_error_is_an_answer_and_not_retried() {
+    // CONNECT_FAIL: paired, no radio link. Pinging again won't help, and
+    // add_receiver treats it as asleep.
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let ping = recv(&mouse);
+        mouse.send(&receiver_error(&ping, 0x04)).unwrap();
+        1 + all_requests(&mouse, QUIET).len()
+    });
+    let result = Hidpp20::new(&mut node, SLOT).wake();
+    let pings = device.join().unwrap();
+
+    assert!(
+        matches!(result, Err(Error::Hidpp { code: 0x04, .. })),
+        "{result:?}"
+    );
+    assert_eq!(pings, 1);
+}
+
+#[test]
+fn the_wired_index_is_pinged_too() {
+    // Nothing receiver-specific: a wired mouse gets the same ping at 0xff.
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let ping = recv(&mouse);
+        mouse.send(&reply(&ping, &[0x04, 0x02, PING_DATA])).unwrap();
+        ping[1]
+    });
+    let version = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED).wake().unwrap();
+
+    assert_eq!(device.join().unwrap(), 0xff);
+    assert_eq!(version, (4, 2), "the G502's HID++ 4.2");
 }

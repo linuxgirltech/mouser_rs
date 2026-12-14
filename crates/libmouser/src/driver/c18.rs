@@ -255,7 +255,7 @@ fn effect_speed(ms: u32, fast: u8, mid: u8, slow: u8) -> u8 {
 }
 
 fn fill_tail(config: &mut [u8; PAYLOAD_LEN], rgb: [u8; 3]) {
-    for triplet in config[LED_TAIL_AT..].chunks_exact_mut(3) {
+    for triplet in config[LED_TAIL_AT..].as_chunks_mut::<3>().0 {
         triplet.copy_from_slice(&rgb);
     }
 }
