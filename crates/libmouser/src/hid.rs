@@ -285,7 +285,7 @@ impl HidrawDevice {
     }
 
     /// Test-only: wrap any fd (a pipe) without the identity ioctls, which fail with `ENOTTY`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn from_parts(file: File, path: impl Into<PathBuf>, info: HidInfo) -> Self {
         Self {
             file,

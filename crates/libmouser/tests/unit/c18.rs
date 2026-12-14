@@ -1048,7 +1048,10 @@ fn mode_bytes(config: &[u8; PAYLOAD_LEN]) -> &[u8] {
 
 fn every_triplet_is(config: &[u8; PAYLOAD_LEN], rgb: [u8; 3]) -> bool {
     let (triplets, rest) = config[LED_TAIL_AT..].as_chunks::<3>();
-    assert!(rest.is_empty(), "the LED tail isn't whole triplets: {rest:02x?} left over");
+    assert!(
+        rest.is_empty(),
+        "the LED tail isn't whole triplets: {rest:02x?} left over"
+    );
     triplets.iter().all(|triplet| *triplet == rgb)
 }
 

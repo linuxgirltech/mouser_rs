@@ -17,6 +17,10 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 zbus.workspace = true
 
+[dev-dependencies]
+# Test builds only; with resolver 3 the feature never reaches a release build.
+libmouser = { workspace = true, features = ["test-support"] }
+
 [features]
 # Own `org.freedesktop.ratbag_devel1` so a dev build can run next to ratbagd.
 devel = []

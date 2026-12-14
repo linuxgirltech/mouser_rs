@@ -2815,3 +2815,57 @@ fn keychron_1k_config_dialect_picks_one_node() {
     assert_eq!(found.len(), 1, "claimed {found:?}");
     assert_eq!(found[0].1, Dialect::OneK);
 }
+
+// --- Context::add_node: one node, as hotplug hands it over ---
+
+#[test]
+#[ignore = "requires a Bolt receiver with the MX Master 3S"]
+fn add_node_on_the_bolt_adds_its_paired_mouse() {
+    let _guard = hidpp_lock();
+    let slot = wake_mx_master_3s();
+    let path = bolt_receiver_path();
+    let mut ctx =
+        Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices")).unwrap();
+
+    let indices = ctx.add_node(&path).expect("add_node on the Bolt");
+    let mx: Vec<_> = indices
+        .iter()
+        .map(|&i| &ctx.devices()[i])
+        .filter(|d| d.device().name == "Logitech MX Master 3S")
+        .collect();
+    assert_eq!(mx.len(), 1, "the MX once");
+    assert_eq!(mx[0].slot(), Some(slot));
+    assert_eq!(mx[0].device().devnode.as_deref(), Some(path.as_path()));
+}
+
+#[test]
+#[ignore = "requires a wired G502 HERO"]
+fn add_node_on_the_g502_adds_one_wired_device() {
+    let _guard = hidpp_lock();
+    let path = hidpp_node(G502.0, G502.1).expect("G502 plugged in?");
+    let mut ctx =
+        Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices")).unwrap();
+
+    let indices = ctx.add_node(&path).expect("add_node on the G502");
+    assert_eq!(indices.len(), 1);
+    let d = &ctx.devices()[indices[0]];
+    assert_eq!(d.slot(), None);
+    assert_eq!(d.device().devnode.as_deref(), Some(path.as_path()));
+}
+
+#[test]
+#[ignore = "requires a wired G502 HERO"]
+fn the_g502_nodes_without_hidpp_are_not_claimed_by_add_node() {
+    // The mouse's other node: same IDs, no vendor collection.
+    let _guard = hidpp_lock();
+    let hidpp = hidpp_node(G502.0, G502.1).expect("G502 plugged in?");
+    let other = nodes_for(G502.0, G502.1)
+        .into_iter()
+        .find(|n| *n != hidpp)
+        .expect("the G502's second node");
+    let mut ctx =
+        Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices")).unwrap();
+
+    assert!(ctx.add_node(&other).map_or(true, |i| i.is_empty()));
+    assert!(ctx.devices().is_empty());
+}

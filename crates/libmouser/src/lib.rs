@@ -28,6 +28,9 @@ pub mod types;
 #[cfg(feature = "udev")]
 pub mod enumerate;
 
+#[cfg(feature = "test-support")]
+pub mod test_support;
+
 pub use db::{DeviceDb, DeviceEntry};
 pub use device::{Button, Device, Led, Profile, Resolution};
 pub use driver::{DeviceBackend, Driver, DriverRegistry, ProbeResult};
@@ -202,11 +205,27 @@ impl Context {
                 }
                 Err(Error::Timeout { .. }) => continue 'pairing,
                 Err(_) => {
-                    continue 'pairing; 
+                    continue 'pairing;
                 }
             }
         }
         Ok(indices)
+    }
+
+    /// Probe one node, routed as `probe_all` routes each: a receiver's
+    /// pairings through `add_receiver`, anything else through `add_hidraw`.
+    /// Returns the new devices' indices. For hotplug, where udev hands over
+    /// one node at a time. Errors are `add_hidraw`'s and `add_receiver`'s,
+    /// unchanged, so the caller can log them as `probe_all` does.
+    pub fn add_node(&mut self, path: impl AsRef<Path>) -> Result<Vec<usize>> {
+        todo!()
+    }
+
+    /// Hand every device over, leaving none. The daemon owns devices once
+    /// they're probed, each behind its own lock; after this the Context
+    /// only probes.
+    pub fn take_devices(&mut self) -> Vec<ManagedDevice> {
+        std::mem::take(&mut self.devices)
     }
 
     /// The index of the device at `devnode` and `slot`, if it's been added.
