@@ -10,7 +10,7 @@
 //! Features are addressed by per-device index. Ask the root feature (index 0,
 //! function 0) for an ID's index; 0 back means unsupported.
 
-use std::sync::atomic::AtomicU8;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::descriptor::ReportDescriptor;
@@ -100,7 +100,7 @@ static NEXT_SOFTWARE_ID: AtomicU8 = AtomicU8::new(0);
 /// value comes round once per 15 calls. A reply that arrives after its
 /// request timed out carries the old ID, and so can't answer the next one.
 fn next_software_id(counter: &AtomicU8) -> u8 {
-    todo!()
+    counter.update(Ordering::Relaxed, Ordering::Relaxed, |n| (n + 1) % 15) + 1
 }
 
 /// One HID++ message.
@@ -119,6 +119,9 @@ pub struct Message {
 impl Message {
     /// Identifies our traffic in replies. Must be non-zero.
     pub const SOFTWARE_ID: u8 = 0x0a;
+    /// The function half of `function`; the low nibble is the software ID
+    pub const FUNCTION_MASK: u8 = 0xf0;
+    pub const SOFTWARE_ID_MASK: u8 = 0x0f;
 
     /// Report ID, device index, feature index, function|swid.
     pub const HEADER_LEN: usize = 4;
@@ -425,7 +428,9 @@ impl<'a> Hidpp20<'a> {
     /// Skips notifications (wrong device index or function), up to a limit.
     pub fn request(&mut self, message: &Message) -> Result<Message> {
         // Send the request
-        self.hidraw.write_output_report(&message.to_bytes())?;
+        let mut request = message.clone();
+        request.function = (request.function & Message::FUNCTION_MASK)  | next_software_id(&NEXT_SOFTWARE_ID);    
+        self.hidraw.write_output_report(&request.to_bytes())?;
         // One deadline for the whole exchange
         let deadline = Instant::now() + REQUEST_TIMEOUT;
         // Big enough for the largest HID++ report
@@ -439,14 +444,14 @@ impl<'a> Hidpp20<'a> {
                 continue;
             };
             // HID++, but not the answer to *our* request (a notification): skip it
-            if !Self::is_reply_to(&reply, message) {
+            if !Self::is_reply_to(&reply, &request) {
                 continue;
             }
             // Our answer. The device either said "error" or gave us a result
             if reply.is_error() {
                 return Err(Error::Hidpp {
-                    feature_index: message.feature_index,
-                    function: message.function >> 4,
+                    feature_index: request.feature_index,
+                    function: request.function >> 4,
                     code: reply.params.get(1).copied().unwrap_or(0),
                 });
             }

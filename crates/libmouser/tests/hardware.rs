@@ -334,7 +334,10 @@ fn request_round_trips_the_protocol_version() {
     assert!(!reply.is_error(), "got an error reply: {reply:02x?}");
     assert_eq!(reply.device_index, DEVICE_INDEX_WIRED);
     assert_eq!(reply.feature_index, 0x00, "from the root feature");
-    assert_eq!(reply.function, request.function, "function and swid echoed");
+    // `request` stamps a fresh software ID on the way out, so the reply
+    // carries that, not the 0x0a `Message::short` packed.
+    assert_eq!(reply.function & 0xf0, 0x10, "function 1 echoed");
+    assert_ne!(reply.function & 0x0f, 0, "a software ID, not a notification's 0");
     assert_eq!(reply.params[2], PING, "our ping byte, echoed");
 
     let (major, minor) = (reply.params[0], reply.params[1]);
@@ -2266,6 +2269,10 @@ fn keychron_probe_claims_the_config_node_and_reads_it() {
 fn keychron_context() -> Context {
     let mut ctx = Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
         .expect("device database");
+    // probe_all reaches the Logitech mice and the Bolt's pairing table too.
+    // Register reads carry no software ID, so without the lock a concurrent
+    // receiver test can take this probe's replies for its own.
+    let _guard = hidpp_lock();
     ctx.probe_all().expect("probe_all");
     ctx
 }
