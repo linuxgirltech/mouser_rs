@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 
 use crate::Error;
 use crate::error::Result;
+use crate::hid::HidInfo;
 use crate::types::{BusType, DeviceType};
 
 /// Where shipped `.device` files live unless overridden.
@@ -93,6 +94,23 @@ pub struct DeviceEntry {
 }
 
 impl DeviceEntry {
+    /// For hardware with no `.device` file: named by the hardware itself,
+    /// with no driver sections.
+    pub fn unlisted(info: &HidInfo, driver: &str) -> Self {
+        Self {
+            path: PathBuf::new(),
+            name: info.name.clone(),
+            device_type: DeviceType::Mouse,
+            driver: driver.to_owned(),
+            matches: vec![DeviceMatch {
+                bus: info.bus,
+                vendor: info.vendor,
+                product: info.product,
+            }],
+            driver_sections: BTreeMap::new(),
+        }
+    }
+
     /// The `[Driver/<driver>]` section for this entry's own driver.
     pub fn driver_section(&self) -> Option<&BTreeMap<String, String>> {
         self.driver_sections.get(&self.driver)

@@ -159,16 +159,27 @@ impl Context {
         // Copy the IDs out: `info()` borrows `hidraw`, and `probe` needs it mutably
         let info = hidraw.info();
         let (bus, vendor, product) = (info.bus, info.vendor, info.product);
-        let entry = self
-            .db
-            .find(bus, vendor, product)
-            .ok_or_else(|| Error::UnknownDevice(ModelId::new(bus, vendor, product).to_string()))?;
-        let mut result = self.registry.probe(entry, &mut hidraw, None)?;
+        let entry = match self.db.find(bus, vendor, product) {
+            Some(entry) => entry.clone(),
+            None => self.unlisted_entry(&hidraw)?.ok_or_else(|| {
+                Error::UnknownDevice(ModelId::new(bus, vendor, product).to_string())
+            })?,
+        };
+        let mut result = self.registry.probe(&entry, &mut hidraw, None)?;
         result.device.devnode = Some(path.to_path_buf());
         let index = self.devices.len();
         self.devices
             .push(ManagedDevice::from_probe(result, hidraw, None));
         Ok(index)
+    }
+
+    /// A stand-in entry for hardware the database doesn't list, if a driver
+    /// claims it.
+    fn unlisted_entry(&self, hidraw: &HidrawDevice) -> Result<Option<DeviceEntry>> {
+        let Some(driver) = self.registry.find_claimant(hidraw)? else {
+            return Ok(None);
+        };
+        Ok(Some(DeviceEntry::unlisted(hidraw.info(), driver)))
     }
 
     /// A Bolt receiver's node: one device per paired slot whose wireless PID
@@ -184,6 +195,7 @@ impl Context {
         let (bus, vendor) = (info.bus, info.vendor);
         drop(hidraw);
         'pairing: for pairing in pairings {
+            // TODO: try claimants for unlisted wireless PIDs too.
             let Some(entry) = self.db.find(bus, vendor, pairing.wpid) else {
                 continue 'pairing;
             };

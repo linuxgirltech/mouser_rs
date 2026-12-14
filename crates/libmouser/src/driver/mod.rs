@@ -43,6 +43,12 @@ pub trait Driver: Send + Sync + 'static {
 
     /// Read the device's current configuration and describe it.
     fn probe(&self, ctx: ProbeContext<'_>) -> Result<ProbeResult>;
+
+    /// Whether to take a node the database doesn't list. Opt in only if
+    /// probing unknown hardware is safe.
+    fn claims_unlisted(&self, _hidraw: &HidrawDevice) -> Result<bool> {
+        Ok(false)
+    }
 }
 
 /// Per-device state, and the writes.
@@ -98,6 +104,16 @@ impl DriverRegistry {
 
     pub fn ids(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.drivers.keys().copied()
+    }
+
+    /// The first driver, in id order, that claims an unlisted node.
+    pub fn find_claimant(&self, hidraw: &HidrawDevice) -> Result<Option<&'static str>> {
+        for (id, driver) in &self.drivers {
+            if driver.claims_unlisted(hidraw)? {
+                return Ok(Some(*id));
+            }
+        }
+        Ok(None)
     }
 
     /// Probe `hidraw` with whichever driver `entry` names. `slot` as in [`ProbeContext`].

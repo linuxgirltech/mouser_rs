@@ -638,6 +638,9 @@ impl<'a> Hidpp20<'a> {
 pub struct Hidpp20Driver;
 
 impl Driver for Hidpp20Driver {
+    // TODO: override `claims_unlisted` so unlisted Logitech mice get picked up.
+    // `speaks_hidpp` is the starting point, but keyboards speak HID++ too.
+
     fn id(&self) -> &'static str {
         "hidpp20"
     }
