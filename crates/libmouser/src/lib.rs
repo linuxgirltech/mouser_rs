@@ -218,7 +218,53 @@ impl Context {
     /// one node at a time. Errors are `add_hidraw`'s and `add_receiver`'s,
     /// unchanged, so the caller can log them as `probe_all` does.
     pub fn add_node(&mut self, path: impl AsRef<Path>) -> Result<Vec<usize>> {
-        todo!()
+        let path = path.as_ref();
+        let hidraw = HidrawDevice::open(path)?;
+        let descriptor = hidraw
+            .report_descriptor()
+            .and_then(|bytes| ReportDescriptor::parse(&bytes))?;
+        let info = hidraw.info();
+        let (vendor, product) = (info.vendor, info.product);
+        drop(hidraw);
+        if receiver::is_receiver_node(vendor, product, &descriptor) {
+            self.add_receiver(path)
+        } else {
+            self.add_hidraw(path).map(|index| vec![index])
+        }
+    }
+
+    /// Log what [`Context::add_node`] made of `path`, the same way for
+    /// `probe_all` and hotplug, and return how many devices it added.
+    ///
+    /// - `Ok` with none: debug. `Ok`: nothing logged here.
+    /// - `UnknownDevice`: trace. Most hidraw nodes aren't mice.
+    /// - `UnknownDriver`, `ProbeFailed`: debug.
+    /// - `Io`, `PlainIo`, `Parse`: debug. Can't open or read the node,
+    ///   usually someone else's device.
+    /// - anything else: warn.
+    pub fn log_probe(path: &Path, result: Result<Vec<usize>>) -> usize {
+        let node = path.display();
+        match result {
+            Ok(indices) => {
+                if indices.is_empty() {
+                    tracing::debug!(%node, "Nothing usable on node");
+                }
+                indices.len()
+            }
+            Err(err) => {
+                match err {
+                    Error::UnknownDevice(_) => tracing::trace!(%node, %err),
+                    Error::UnknownDriver(_) | Error::ProbeFailed { .. } => {
+                        tracing::debug!(%node, %err, "Node not claimed")
+                    }
+                    Error::Io { .. } | Error::PlainIo(_) | Error::Parse { .. } => {
+                        tracing::debug!(%node, %err, "Can't read node")
+                    }
+                    _ => tracing::warn!(%node, %err, "Probe failed"),
+                }
+                0
+            }
+        }
     }
 
     /// Hand every device over, leaving none. The daemon owns devices once
@@ -245,8 +291,7 @@ impl Context {
         self.devices.len() != initial
     }
 
-    /// Returns how many were added. `UnknownDevice` is silent, `UnknownDriver` and
-    /// `ProbeFailed` log at debug, anything else at warn.
+    /// Returns how many were added. Logging is [`Context::log_probe`]'s.
     #[cfg(feature = "udev")]
     pub fn probe_all(&mut self) -> Result<usize> {
         let nodes = crate::enumerate::enumerate()?;
@@ -260,53 +305,8 @@ impl Context {
             {
                 continue;
             }
-
-            let hidraw = match HidrawDevice::open(&node.devnode) {
-                Ok(h) => h,
-                Err(err) => {
-                    tracing::debug!(node = %node.devnode.display(), %err, "Can't open node");
-                    continue;
-                }
-            };
-            let descriptor = match hidraw
-                .report_descriptor()
-                .and_then(|bytes| ReportDescriptor::parse(&bytes))
-            {
-                Ok(d) => d,
-                Err(err) => {
-                    tracing::debug!(node = %node.devnode.display(), %err, "Unreadable report descriptor");
-                    continue;
-                }
-            };
-            let info = hidraw.info();
-
-            let (vendor, product) = (info.vendor, info.product);
-            drop(hidraw);
-
-            if receiver::is_receiver_node(vendor, product, &descriptor) {
-                match self.add_receiver(&node.devnode) {
-                    Ok(indices) if indices.is_empty() => {
-                        tracing::debug!(node = %node.devnode.display(), "Receiver has nothing we can use");
-                    }
-                    Ok(indices) => added += indices.len(),
-                    Err(err) => {
-                        tracing::warn!(node = %node.devnode.display(), %err, "Receiver failed");
-                    }
-                }
-            } else {
-                match self.add_hidraw(&node.devnode) {
-                    Ok(_) => added += 1,
-                    Err(err @ Error::UnknownDevice(_)) => {
-                        tracing::trace!(node = %node.devnode.display(), %err);
-                    }
-                    Err(err @ (Error::UnknownDriver(_) | Error::ProbeFailed { .. })) => {
-                        tracing::debug!(node = %node.devnode.display(), %err, "Node not claimed");
-                    }
-                    Err(err) => {
-                        tracing::warn!(node = %node.devnode.display(), %err, "Probe failed");
-                    }
-                }
-            }
+            let result = self.add_node(&node.devnode);
+            added += Self::log_probe(&node.devnode, result);
         }
         Ok(added)
     }

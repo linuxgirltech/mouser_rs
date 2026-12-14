@@ -227,3 +227,42 @@ fn add_node_on_something_that_is_not_hidraw_is_an_error() {
     assert!(ctx.add_node("/dev/null").is_err());
     assert_eq!(ctx.devices().len(), 3);
 }
+
+// --- log_probe: how many were added. Log levels aren't checked here ---
+
+fn logged(result: Result<Vec<usize>>) -> usize {
+    Context::log_probe(Path::new("/dev/hidraw3"), result)
+}
+
+#[test]
+fn log_probe_counts_a_wired_mouse_as_one() {
+    assert_eq!(logged(Ok(vec![4])), 1);
+}
+
+#[test]
+fn log_probe_counts_every_slot_a_receiver_added() {
+    assert_eq!(logged(Ok(vec![2, 3, 4])), 3);
+}
+
+#[test]
+fn log_probe_counts_a_receiver_with_nothing_usable_as_none() {
+    assert_eq!(logged(Ok(vec![])), 0);
+}
+
+#[test]
+fn log_probe_counts_every_error_as_none() {
+    let errors = [
+        Error::UnknownDevice("usb:1234:5678".into()),
+        Error::UnknownDriver("nope".into()),
+        Error::ProbeFailed {
+            driver: "hidpp20".into(),
+            message: "no answer".into(),
+        },
+        Error::PlainIo(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+        Error::Other("anything else".into()),
+    ];
+    for err in errors {
+        let shown = err.to_string();
+        assert_eq!(logged(Err(err)), 0, "{shown}");
+    }
+}
