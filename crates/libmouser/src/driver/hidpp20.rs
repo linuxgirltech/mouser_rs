@@ -429,7 +429,8 @@ impl<'a> Hidpp20<'a> {
     pub fn request(&mut self, message: &Message) -> Result<Message> {
         // Send the request
         let mut request = message.clone();
-        request.function = (request.function & Message::FUNCTION_MASK)  | next_software_id(&NEXT_SOFTWARE_ID);    
+        request.function =
+            (request.function & Message::FUNCTION_MASK) | next_software_id(&NEXT_SOFTWARE_ID);
         self.hidraw.write_output_report(&request.to_bytes())?;
         // One deadline for the whole exchange
         let deadline = Instant::now() + REQUEST_TIMEOUT;

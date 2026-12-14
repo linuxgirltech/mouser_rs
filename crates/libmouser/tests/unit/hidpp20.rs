@@ -341,7 +341,12 @@ fn the_rotation_holds_past_the_counters_own_wraparound() {
         let mut sorted = window.to_vec();
         sorted.sort();
         sorted.dedup();
-        assert_eq!(sorted.len(), 15, "a repeat within calls {start}..{}: {window:?}", start + 15);
+        assert_eq!(
+            sorted.len(),
+            15,
+            "a repeat within calls {start}..{}: {window:?}",
+            start + 15
+        );
     }
 }
 
@@ -423,8 +428,15 @@ fn two_requests_in_a_row_go_out_with_different_software_ids() {
     hidpp.request(&get_feature(0x2201)).unwrap();
     let seen = device.join().unwrap();
 
-    assert_ne!(seen[0] & 0x0f, seen[1] & 0x0f, "same software ID twice: {seen:02x?}");
-    assert!(seen.iter().all(|b| b & 0x0f != 0), "a zero software ID: {seen:02x?}");
+    assert_ne!(
+        seen[0] & 0x0f,
+        seen[1] & 0x0f,
+        "same software ID twice: {seen:02x?}"
+    );
+    assert!(
+        seen.iter().all(|b| b & 0x0f != 0),
+        "a zero software ID: {seen:02x?}"
+    );
 }
 
 #[test]
@@ -443,7 +455,11 @@ fn only_the_software_id_nibble_differs_from_the_message_given() {
 
     let expected = message.to_bytes();
     assert_eq!(sent.len(), expected.len());
-    assert_eq!(sent[..3], expected[..3], "report id, device index, feature index");
+    assert_eq!(
+        sent[..3],
+        expected[..3],
+        "report id, device index, feature index"
+    );
     assert_eq!(sent[3] & 0xf0, 0x10, "function 1 in the high nibble");
     assert_eq!(sent[4..], expected[4..], "params");
 }
@@ -483,7 +499,10 @@ fn a_late_reply_to_a_timed_out_request_does_not_answer_the_next() {
     let answer = hidpp.request(&get_feature(0x8060)).unwrap();
     device.join().unwrap();
 
-    assert_eq!(answer.params[0], 0x00, "took 0x2201's late index for 0x8060's");
+    assert_eq!(
+        answer.params[0], 0x00,
+        "took 0x2201's late index for 0x8060's"
+    );
 }
 
 #[test]
@@ -527,5 +546,8 @@ fn a_late_reply_left_waiting_does_not_answer_a_later_request() {
     let answer = hidpp.request(&get_feature(0x0005)).unwrap();
     device.join().unwrap();
 
-    assert_eq!(answer.params[0], 0x05, "took the stale 0x2201 reply for 0x0005");
+    assert_eq!(
+        answer.params[0], 0x05,
+        "took the stale 0x2201 reply for 0x0005"
+    );
 }

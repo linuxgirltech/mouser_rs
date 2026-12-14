@@ -337,7 +337,11 @@ fn request_round_trips_the_protocol_version() {
     // `request` stamps a fresh software ID on the way out, so the reply
     // carries that, not the 0x0a `Message::short` packed.
     assert_eq!(reply.function & 0xf0, 0x10, "function 1 echoed");
-    assert_ne!(reply.function & 0x0f, 0, "a software ID, not a notification's 0");
+    assert_ne!(
+        reply.function & 0x0f,
+        0,
+        "a software ID, not a notification's 0"
+    );
     assert_eq!(reply.params[2], PING, "our ping byte, echoed");
 
     let (major, minor) = (reply.params[0], reply.params[1]);
@@ -610,7 +614,10 @@ fn wake(dev: &mut HidrawDevice, index: u8, path: &Path) -> libmouser::Result<Mes
                 println!("// {} index {index}: timed out, retrying", path.display());
             }
             Err(Error::Hidpp { code: 4, .. }) => {
-                println!("// {} index {index}: not linked yet, retrying", path.display());
+                println!(
+                    "// {} index {index}: not linked yet, retrying",
+                    path.display()
+                );
                 std::thread::sleep(Duration::from_millis(500));
             }
             _ => break,
@@ -1314,8 +1321,9 @@ fn wake_mx_master_3s() -> u8 {
         .find(|p| p.wpid == 0xb034)
         .expect("no MX Master 3S paired to the Bolt")
         .slot;
-    wake(&mut dev, slot, &path)
-        .unwrap_or_else(|err| panic!("MX Master 3S in slot {slot} not answering ({err}); wiggle it"));
+    wake(&mut dev, slot, &path).unwrap_or_else(|err| {
+        panic!("MX Master 3S in slot {slot} not answering ({err}); wiggle it")
+    });
     slot
 }
 
