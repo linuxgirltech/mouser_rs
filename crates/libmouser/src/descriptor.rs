@@ -59,7 +59,8 @@ fn walk(bytes: &[u8]) -> Result<Vec<Item>> {
     while i < bytes.len() {
         if bytes[i] == LONG_ITEM_PREFIX {
             let header = bytes.get(i + 1..i + 3).ok_or_else(|| {
-                Error::invalid("report descriptor", 
+                Error::invalid(
+                    "report descriptor",
                     format!("long item at offset {i} ends before its size and tag"),
                 )
             })?;
@@ -69,12 +70,20 @@ fn walk(bytes: &[u8]) -> Result<Vec<Item>> {
             let end = i + 3 + data_size;
 
             if end > bytes.len() {
-                return Err(Error::invalid("report descriptor", 
-                    format!("long item at offset {i} claims {data_size} data bytes. {} remain", bytes.len() - i - 3),
+                return Err(Error::invalid(
+                    "report descriptor",
+                    format!(
+                        "long item at offset {i} claims {data_size} data bytes. {} remain",
+                        bytes.len() - i - 3
+                    ),
                 ));
             }
 
-            items.push(Item { item_type: 3, tag, value: 0 });
+            items.push(Item {
+                item_type: 3,
+                tag,
+                value: 0,
+            });
             i = end;
             continue;
         }
@@ -83,10 +92,19 @@ fn walk(bytes: &[u8]) -> Result<Vec<Item>> {
         let item_type = (prefix >> 2) & 0x03;
         let tag = (prefix >> 4) & 0x0F;
 
-        let n = if size_field == 3 { SIZE_OF_LONG_FORM } else { usize::from(size_field) };
+        let n = if size_field == 3 {
+            SIZE_OF_LONG_FORM
+        } else {
+            usize::from(size_field)
+        };
 
         let data = bytes.get(i + 1..i + 1 + n).ok_or_else(|| {
-                Error::invalid("report descriptor", format!("item at offset {i} claims {n} data byte, {} remain", bytes.len() - i - 1),
+            Error::invalid(
+                "report descriptor",
+                format!(
+                    "item at offset {i} claims {n} data byte, {} remain",
+                    bytes.len() - i - 1
+                ),
             )
         })?;
 
@@ -94,7 +112,11 @@ fn walk(bytes: &[u8]) -> Result<Vec<Item>> {
         buf[..n].copy_from_slice(data);
         let value = u32::from_le_bytes(buf);
 
-        items.push(Item { item_type, tag, value });
+        items.push(Item {
+            item_type,
+            tag,
+            value,
+        });
         i += 1 + n;
     }
 
@@ -126,16 +148,19 @@ impl ReportDescriptor {
             }
             if item.item_type == TYPE_GLOBAL && item.tag == TAG_REPORT_ID {
                 let report = u8::try_from(item.value).map_err(|_| {
-                    Error::invalid("report descriptor", format!("report id {} does not fir a byte", item.value))
-            })?;
+                    Error::invalid(
+                        "report descriptor",
+                        format!("report id {} does not fir a byte", item.value),
+                    )
+                })?;
                 report_ids.push(report);
             }
         }
         report_ids.sort_unstable();
         report_ids.dedup();
-        Ok(Self{ 
-            usage_pages, 
-            report_ids 
+        Ok(Self {
+            usage_pages,
+            report_ids,
         })
     }
 

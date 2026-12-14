@@ -61,11 +61,11 @@ fn device_match_rejects_malformed_tokens() {
         "",
         "usb",
         "usb:046d",
-        "usb:046d:c08b:0",   // trailing field
-        "usb:046d:c08b:",    // trailing separator
-        "usb::c08b",         // empty vendor
-        "usb:046d:zzzz",     // not hex
-        "usb:0x046d:c08b",   // no 0x prefix allowed
+        "usb:046d:c08b:0", // trailing field
+        "usb:046d:c08b:",  // trailing separator
+        "usb::c08b",       // empty vendor
+        "usb:046d:zzzz",   // not hex
+        "usb:0x046d:c08b", // no 0x prefix allowed
         "usb:46d:c08b:extra",
     ] {
         assert!(
@@ -359,10 +359,7 @@ fn entry_dpi_range_parses_from_the_driver_section() {
 #[test]
 fn entry_quirks_merges_both_spellings() {
     let entry = full();
-    assert_eq!(
-        entry.quirks(),
-        vec!["DOUBLE_DPI", "STRIX_PROFILE", "EXTRA"]
-    );
+    assert_eq!(entry.quirks(), vec!["DOUBLE_DPI", "STRIX_PROFILE", "EXTRA"]);
 }
 
 // ---- DeviceDb::find ----
@@ -376,9 +373,7 @@ fn db_with(entries: &[&str]) -> DeviceDb {
 }
 
 fn entry_text(name: &str, matches: &str) -> String {
-    format!(
-        "[Device]\nName={name}\nDeviceMatch={matches}\nDeviceType=mouse\nDriver=testdrv\n"
-    )
+    format!("[Device]\nName={name}\nDeviceMatch={matches}\nDeviceType=mouse\nDriver=testdrv\n")
 }
 
 #[test]
@@ -388,7 +383,8 @@ fn find_prefers_an_exact_bus_match() {
     let db = db_with(&[&wired, &wireless]);
 
     assert_eq!(
-        db.find(BusType::Usb, 0x046d, 0xc08b).map(|e| e.name.as_str()),
+        db.find(BusType::Usb, 0x046d, 0xc08b)
+            .map(|e| e.name.as_str()),
         Some("Wired")
     );
     assert_eq!(
@@ -426,7 +422,10 @@ fn find_returns_none_for_unknown_hardware() {
 #[test]
 fn find_searches_every_token_of_a_multi_match_entry() {
     // Mirrors devices/logitech-mx-vertical.device, which lists three IDs.
-    let text = entry_text("MX Vertical", "bluetooth:046d:b020;usb:046d:407b;usb:046d:c08a");
+    let text = entry_text(
+        "MX Vertical",
+        "bluetooth:046d:b020;usb:046d:407b;usb:046d:c08a",
+    );
     let db = db_with(&[&text]);
 
     for (bus, vendor, product) in [

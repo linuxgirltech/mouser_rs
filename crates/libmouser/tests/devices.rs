@@ -31,7 +31,11 @@ fn every_shipped_file_parses() {
         let entry = DeviceDb::parse_file(&path)
             .unwrap_or_else(|err| panic!("{} failed to parse: {err}", path.display()));
 
-        assert!(!entry.name.is_empty(), "{} has an empty Name", path.display());
+        assert!(
+            !entry.name.is_empty(),
+            "{} has an empty Name",
+            path.display()
+        );
         assert!(
             !entry.matches.is_empty(),
             "{} matches no hardware",

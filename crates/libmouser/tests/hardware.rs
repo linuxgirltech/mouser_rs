@@ -11,19 +11,23 @@ use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::Duration;
 
 use libmouser::descriptor::ReportDescriptor;
+use libmouser::driver::ProbeContext;
 use libmouser::driver::c18::{C18, Command, NUM_RESOLUTIONS, OP_SET_DPI_STAGE};
-use libmouser::driver::keychron::{
-    BaseInfo, Channel, DPI_MAX, DPI_STEP, Dialect, INFO_DPI_COUNT, Keychron, KeychronDriver,
-    OP_GET_BASE_INFO, OP_GET_BUTTON, REPORT_RATES, Request, decode_button,
-};
 use libmouser::driver::hidpp20::{
     DEVICE_INDEX_WIRED, FEATURE_ADJUSTABLE_DPI, FEATURE_COLOR_LED_EFFECTS,
     FEATURE_DEVICE_FW_VERSION, FEATURE_FEATURE_SET, FEATURE_ONBOARD_PROFILES, FEATURE_REPORT_RATE,
     FEATURE_ROOT, Hidpp20, Hidpp20Driver, Message,
 };
+use libmouser::driver::keychron::{
+    BaseInfo, Channel, DPI_MAX, DPI_STEP, Dialect, INFO_DPI_COUNT, Keychron, KeychronDriver,
+    OP_GET_BASE_INFO, OP_GET_BUTTON, REPORT_RATES, Request, decode_button,
+};
+use libmouser::driver::receiver::{
+    BOLT_PAIRING_INFO, BOLT_RECEIVERS, DEVICE_KIND_MOUSE, Pairing, REG_RECEIVER_INFO,
+    paired_devices, read_long_register,
+};
 use libmouser::enumerate::{HotplugEvent, Monitor, enumerate};
 use libmouser::hid::HID_MAX_DESCRIPTOR_SIZE;
-use libmouser::driver::ProbeContext;
 use libmouser::{BusType, ButtonAction, Context, DeviceDb, Dpi, Driver, Error, HidrawDevice};
 
 /// Vendor and product of the development device.
@@ -102,7 +106,10 @@ fn every_node_reports_a_plausible_identity() {
         let info = dev.info();
         assert_eq!(dev.path(), node.devnode);
         assert!(
-            matches!(info.bus, BusType::Usb | BusType::Bluetooth | BusType::Unknown),
+            matches!(
+                info.bus,
+                BusType::Usb | BusType::Bluetooth | BusType::Unknown
+            ),
             "{:?}",
             info.bus
         );
@@ -164,6 +171,7 @@ fn exactly_one_g502_node_declares_the_hidpp_collection() {
 #[test]
 #[ignore = "requires the G502"]
 fn the_mouse_answers_a_hidpp_protocol_ping() {
+    let _guard = hidpp_lock();
     let path = hidpp_node(G502.0, G502.1).expect("no HID++ node found for the G502");
     println!("pinging {}", path.display());
 
@@ -228,7 +236,10 @@ fn the_mouse_answers_a_hidpp_protocol_ping() {
 
     let (major, minor) = (reply[4], reply[5]);
     println!("HID++ version {major}.{minor}");
-    assert!(major >= 2, "expected HID++ 2.0 or later, got {major}.{minor}");
+    assert!(
+        major >= 2,
+        "expected HID++ 2.0 or later, got {major}.{minor}"
+    );
 }
 
 #[test]
@@ -275,7 +286,10 @@ fn the_monitor_sees_the_mouse_come_and_go() {
         std::thread::sleep(Duration::from_millis(50));
     }
 
-    assert!(!seen.is_empty(), "no hotplug events in 30s — did you unplug it?");
+    assert!(
+        !seen.is_empty(),
+        "no hotplug events in 30s — did you unplug it?"
+    );
     assert!(
         saw(&seen, HotplugEvent::Removed),
         "expected a Removed event, got {seen:?}"
@@ -305,6 +319,7 @@ fn g502_hidpp_device() -> HidrawDevice {
 #[test]
 #[ignore = "requires the G502"]
 fn request_round_trips_the_protocol_version() {
+    let _guard = hidpp_lock();
     let mut dev = g502_hidpp_device();
     let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
 
@@ -312,22 +327,31 @@ fn request_round_trips_the_protocol_version() {
     const PING: u8 = 0x5a;
     let request = Message::short(DEVICE_INDEX_WIRED, 0x00, 1, &[0x00, 0x00, PING]).unwrap();
 
-    let reply = hidpp.request(&request).expect("the G502 answers a protocol ping");
+    let reply = hidpp
+        .request(&request)
+        .expect("the G502 answers a protocol ping");
 
     assert!(!reply.is_error(), "got an error reply: {reply:02x?}");
     assert_eq!(reply.device_index, DEVICE_INDEX_WIRED);
     assert_eq!(reply.feature_index, 0x00, "from the root feature");
-    assert_eq!(reply.function, request.function, "function and swid echoed");
+    // `request` stamps a fresh software ID on the way out, so the reply
+    // carries that, not the 0x0a `Message::short` packed.
+    assert_eq!(reply.function & 0xf0, 0x10, "function 1 echoed");
+    assert_ne!(reply.function & 0x0f, 0, "a software ID, not a notification's 0");
     assert_eq!(reply.params[2], PING, "our ping byte, echoed");
 
     let (major, minor) = (reply.params[0], reply.params[1]);
     println!("HID++ {major}.{minor}");
-    assert!(major >= 2, "expected HID++ 2.0 or later, got {major}.{minor}");
+    assert!(
+        major >= 2,
+        "expected HID++ 2.0 or later, got {major}.{minor}"
+    );
 }
 
 #[test]
 #[ignore = "requires the G502"]
 fn request_accepts_a_long_reply_to_a_short_request() {
+    let _guard = hidpp_lock();
     // A 7-byte request always gets a 20-byte reply here.
     let mut dev = g502_hidpp_device();
     let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
@@ -337,7 +361,10 @@ fn request_accepts_a_long_reply_to_a_short_request() {
 
     let reply = hidpp.request(&request).unwrap();
 
-    println!("sent {:#04x}, got {:#04x}", request.report_id, reply.report_id);
+    println!(
+        "sent {:#04x}, got {:#04x}",
+        request.report_id, reply.report_id
+    );
     assert_eq!(
         reply.params.len(),
         Message::param_len(reply.report_id).unwrap(),
@@ -348,6 +375,7 @@ fn request_accepts_a_long_reply_to_a_short_request() {
 #[test]
 #[ignore = "requires the G502"]
 fn request_surfaces_a_device_error_rather_than_timing_out() {
+    let _guard = hidpp_lock();
     // Function 0x0f doesn't exist on the root feature. The device answers
     //     11 ff ff 00 fa 07 ...
     // byte 2 error marker, 3 failed feature index, 4 failed function|swid,
@@ -377,6 +405,7 @@ fn request_surfaces_a_device_error_rather_than_timing_out() {
 #[test]
 #[ignore = "requires the G502"]
 fn feature_index_resolves_the_features_this_mouse_implements() {
+    let _guard = hidpp_lock();
     let mut dev = g502_hidpp_device();
     let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
 
@@ -404,6 +433,7 @@ fn feature_index_resolves_the_features_this_mouse_implements() {
 #[test]
 #[ignore = "requires the G502"]
 fn feature_index_is_none_for_a_feature_the_device_lacks() {
+    let _guard = hidpp_lock();
     let mut dev = g502_hidpp_device();
     let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
 
@@ -421,6 +451,7 @@ fn feature_index_is_none_for_a_feature_the_device_lacks() {
 #[test]
 #[ignore = "requires the G502"]
 fn the_root_feature_resolves_to_index_zero() {
+    let _guard = hidpp_lock();
     // getFeature(0x0000) answers index 0 version 1; a missing feature answers
     // index 0 version 0. So `feature_index` short-circuits the root feature
     // instead of asking.
@@ -433,6 +464,7 @@ fn the_root_feature_resolves_to_index_zero() {
 #[test]
 #[ignore = "requires the G502"]
 fn request_fails_rather_than_hanging_on_a_node_that_never_answers() {
+    let _guard = hidpp_lock();
     // The other node is the boot mouse: no report IDs, so no 0x10. write(2)
     // still succeeds and nothing ever answers. This forces the timeout, and it's
     // how probe rejects the wrong node.
@@ -503,47 +535,41 @@ fn hidpp_targets() -> Vec<Target> {
     for node in enumerate().expect("enumerate should work on a live system") {
         let Ok(mut dev) = HidrawDevice::open(&node.devnode) else {
             let id = report_descriptor(&node.syspath).filter(|d| speaks_hidpp(d));
-            if id.is_some() && std::fs::read_to_string(node.syspath.join("device/uevent"))
-                .is_ok_and(|u| u.contains("0000046D"))
+            if id.is_some()
+                && std::fs::read_to_string(node.syspath.join("device/uevent"))
+                    .is_ok_and(|u| u.contains("0000046D"))
             {
-                println!("// skipping {}: HID++ but no permission (udev rule?)", node.devnode.display());
+                println!(
+                    "// skipping {}: HID++ but no permission (udev rule?)",
+                    node.devnode.display()
+                );
             }
             continue;
         };
         let info = dev.info().clone();
-        if info.vendor != 0x046d || !report_descriptor(&node.syspath).is_some_and(|d| speaks_hidpp(&d)) {
+        if info.vendor != 0x046d
+            || !report_descriptor(&node.syspath).is_some_and(|d| speaks_hidpp(&d))
+        {
             continue;
         }
         if LOGITECH_RECEIVERS.contains(&info.product) {
             for slot in 0x01..=0x06u8 {
+                let result = wake(&mut dev, slot, &node.devnode);
                 let mut hidpp = Hidpp20::new(&mut dev, slot);
-                let ping = Message::short(slot, 0x00, 1, &[0x00, 0x00, 0x5a]).unwrap();
-                // A dozing Bolt mouse takes over REQUEST_TIMEOUT to wake (MX
-                // Master 3S), and the first ping only wakes it. Retry timeouts.
-                // Right after the receiver is plugged in, a paired mouse that
-                // hasn't relinked yet answers HID++ 1.0 error 4, CONNECT_FAIL,
-                // straight away; give it a moment and retry that too.
-                let mut result = hidpp.request(&ping);
-                for _ in 0..2 {
-                    match result {
-                        Err(Error::Timeout { .. }) => {
-                            println!("// {} slot {slot}: timed out, retrying", node.devnode.display());
-                        }
-                        Err(Error::Hidpp { code: 4, .. }) => {
-                            println!("// {} slot {slot}: not linked yet, retrying", node.devnode.display());
-                            std::thread::sleep(Duration::from_millis(500));
-                        }
-                        _ => break,
-                    }
-                    result = hidpp.request(&ping);
-                }
                 match result {
                     Ok(reply) => {
                         let (major, minor) = (reply.params[0], reply.params[1]);
                         let name = device_name(&mut hidpp)
                             .unwrap_or_else(|| format!("RECEIVER_{:04X}_SLOT{slot}", info.product));
-                        println!("// {} slot {slot}: {name}, HID++ {major}.{minor}", node.devnode.display());
-                        targets.push(Target { slug: slug(&name), path: node.devnode.clone(), index: slot });
+                        println!(
+                            "// {} slot {slot}: {name}, HID++ {major}.{minor}",
+                            node.devnode.display()
+                        );
+                        targets.push(Target {
+                            slug: slug(&name),
+                            path: node.devnode.clone(),
+                            index: slot,
+                        });
                     }
                     // Empty, or paired but asleep: HID++ 1.0 error from the receiver.
                     Err(err) => println!("// {} slot {slot}: {err}", node.devnode.display()),
@@ -553,12 +579,54 @@ fn hidpp_targets() -> Vec<Target> {
             // A dj child of a Unifying receiver gets its own node, and stays
             // silent while the mouse sleeps. Skip it like an asleep slot.
             match reply_device_index(&mut dev) {
-                Some(index) => targets.push(Target { slug: slug(&info.name), path: node.devnode, index }),
-                None => println!("// {}: no answer to the ping; asleep?", node.devnode.display()),
+                Some(index) => targets.push(Target {
+                    slug: slug(&info.name),
+                    path: node.devnode,
+                    index,
+                }),
+                None => println!(
+                    "// {}: no answer to the ping; asleep?",
+                    node.devnode.display()
+                ),
             }
         }
     }
     targets
+}
+
+/// Ping `index` until it answers. A Bolt mouse dozes after about 2 s idle
+/// and then takes 520-570 ms over its first request (measured on the MX
+/// Master 3S), past `REQUEST_TIMEOUT`; the ping after that takes ~15 ms.
+/// A paired mouse with no radio link (receiver just plugged in, or asleep
+/// long enough to drop it) gets HID++ 1.0 error 4, CONNECT_FAIL, at once;
+/// give it a moment and retry.
+fn wake(dev: &mut HidrawDevice, index: u8, path: &Path) -> libmouser::Result<Message> {
+    let mut hidpp = Hidpp20::new(dev, index);
+    let ping = Message::short(index, 0x00, 1, &[0x00, 0x00, 0x5a]).unwrap();
+    let mut result = hidpp.request(&ping);
+    for _ in 0..2 {
+        match result {
+            Err(Error::Timeout { .. }) => {
+                println!("// {} index {index}: timed out, retrying", path.display());
+            }
+            Err(Error::Hidpp { code: 4, .. }) => {
+                println!("// {} index {index}: not linked yet, retrying", path.display());
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            _ => break,
+        }
+        result = hidpp.request(&ping);
+    }
+    result
+}
+
+/// Open a target and wake it, right before use. `hidpp_targets` pings
+/// everything first, and by the time a loop reaches a Bolt mouse it may have
+/// dozed off again.
+fn open_awake(path: &Path, index: u8, slug: &str) -> HidrawDevice {
+    let mut dev = HidrawDevice::open(path).expect("open");
+    wake(&mut dev, index, path).unwrap_or_else(|err| panic!("{slug} stopped answering: {err}"));
+    dev
 }
 
 /// 0x0005 DeviceName: function 0 is the length, function 1 a chunk from an
@@ -566,10 +634,17 @@ fn hidpp_targets() -> Vec<Target> {
 fn device_name(hidpp: &mut Hidpp20) -> Option<String> {
     let index = hidpp.device_index;
     let f = hidpp.feature_index(0x0005).ok()??;
-    let len = usize::from(hidpp.request(&Message::short(index, f, 0x00, &[]).ok()?).ok()?.params[0]);
+    let len = usize::from(
+        hidpp
+            .request(&Message::short(index, f, 0x00, &[]).ok()?)
+            .ok()?
+            .params[0],
+    );
     let mut name = Vec::with_capacity(len);
     while name.len() < len {
-        let chunk = hidpp.request(&Message::short(index, f, 0x01, &[name.len() as u8]).ok()?).ok()?;
+        let chunk = hidpp
+            .request(&Message::short(index, f, 0x01, &[name.len() as u8]).ok()?)
+            .ok()?;
         let take = (len - name.len()).min(chunk.params.len());
         if take == 0 {
             break;
@@ -584,7 +659,11 @@ fn slug(name: &str) -> String {
     name.split_whitespace()
         .map(|w| w.to_ascii_uppercase())
         .filter(|w| !matches!(w.as_str(), "LOGITECH" | "GAMING" | "MOUSE"))
-        .map(|w| w.chars().filter(char::is_ascii_alphanumeric).collect::<String>())
+        .map(|w| {
+            w.chars()
+                .filter(char::is_ascii_alphanumeric)
+                .collect::<String>()
+        })
         .filter(|w| !w.is_empty())
         .collect::<Vec<_>>()
         .join("_")
@@ -593,7 +672,11 @@ fn slug(name: &str) -> String {
 /// `const NAME: [u8; N] = [0x.., ..];`, ready to paste.
 fn literal(name: &str, bytes: &[u8]) -> String {
     let body: Vec<_> = bytes.iter().map(|b| format!("{b:#04x}")).collect();
-    format!("const {name}: [u8; {}] = [{}];", bytes.len(), body.join(", "))
+    format!(
+        "const {name}: [u8; {}] = [{}];",
+        bytes.len(),
+        body.join(", ")
+    )
 }
 
 /// The device index this node's replies carry: `0xff` wired and over
@@ -624,7 +707,10 @@ fn capture(hidpp: &mut Hidpp20, name: &str, feature: u8, function: u8, params: &
     let reply = hidpp
         .request(&request)
         .unwrap_or_else(|err| panic!("{name}: {err}"));
-    println!("{}", literal(&format!("{name}_REQUEST"), &request.to_bytes()));
+    println!(
+        "{}",
+        literal(&format!("{name}_REQUEST"), &request.to_bytes())
+    );
     println!("{}", literal(&format!("{name}_REPLY"), &reply.to_bytes()));
     reply
 }
@@ -637,8 +723,11 @@ fn capture_dpi_and_report_rate_from_every_hidpp_mouse() {
     assert!(!targets.is_empty(), "no Logitech HID++ mouse reachable");
 
     for Target { slug, path, index } in targets {
-        println!("\n// ---- {slug} at {}, device index {index:#04x}", path.display());
-        let mut dev = HidrawDevice::open(&path).expect("open");
+        println!(
+            "\n// ---- {slug} at {}, device index {index:#04x}",
+            path.display()
+        );
+        let mut dev = open_awake(&path, index, &slug);
         let mut hidpp = Hidpp20::new(&mut dev, index);
 
         let dpi = hidpp.feature_index(FEATURE_ADJUSTABLE_DPI).unwrap();
@@ -672,6 +761,89 @@ fn capture_dpi_and_report_rate_from_every_hidpp_mouse() {
     }
 }
 
+/// One HID++ 1.0 long register read (`0x83`) addressed to the receiver itself
+/// (`0xff`), raw: `Message` only knows 2.0 function numbers. Returns the whole
+/// reply, which is `11 ff 83 <reg> <sub> ...` or the error `10 ff 8f 83 <reg> <code> ..`.
+fn receiver_register(dev: &mut HidrawDevice, register: u8, sub: u8) -> Vec<u8> {
+    dev.write_output_report(&[0x10, 0xff, 0x83, register, sub, 0x00, 0x00])
+        .expect("write the register read");
+    let mut buf = [0u8; 20];
+    for _ in 0..1024 {
+        let n = dev
+            .read_input_report_timeout(&mut buf, Duration::from_millis(500))
+            .expect("no answer from the receiver");
+        let r = &buf[..n];
+        let ours = r.len() >= 5
+            && r[1] == 0xff
+            && ((r[2] == 0x83 && r[3] == register && r[4] == sub)
+                || (r[2] == 0x8f && r[3] == 0x83 && r[4] == register));
+        if ours {
+            return r.to_vec();
+        }
+    }
+    panic!("no register reply among 1024 reports");
+}
+
+/// Two ways to learn which mouse is in a slot, captured side by side:
+///  - ask the receiver: register 0xB5 holds pairing info per slot. Bolt and
+///    Unifying number the sub-registers differently, so both are tried.
+///  - ask the mouse: 0x0003 DeviceFwVersion function 0, getDeviceInfo, which
+///    lists the model's PIDs per transport.
+///
+/// The receiver works with the mouse asleep; the mouse works on any transport.
+#[test]
+#[ignore = "requires a Logitech receiver with a paired mouse"]
+fn capture_what_identifies_the_mouse_in_each_receiver_slot() {
+    let _guard = hidpp_lock();
+    let receivers: Vec<_> = enumerate()
+        .unwrap()
+        .into_iter()
+        .filter(|n| report_descriptor(&n.syspath).is_some_and(|d| speaks_hidpp(&d)))
+        .filter_map(|n| HidrawDevice::open(&n.devnode).ok().map(|d| (n.devnode, d)))
+        .filter(|(_, d)| {
+            d.info().vendor == 0x046d && LOGITECH_RECEIVERS.contains(&d.info().product)
+        })
+        .collect();
+    assert!(!receivers.is_empty(), "no Logitech receiver reachable");
+
+    for (path, mut dev) in receivers {
+        let pid = dev.info().product;
+        println!("\n// ---- receiver {pid:04x} at {}", path.display());
+        for slot in 1..=6u8 {
+            let bolt = receiver_register(&mut dev, 0xb5, 0x50 + slot);
+            let unifying = receiver_register(&mut dev, 0xb5, 0x20 + slot - 1);
+            println!(
+                "{}",
+                literal(
+                    &format!("R{pid:04X}_SLOT{slot}_B5_{:02X}", 0x50 + slot),
+                    &bolt
+                )
+            );
+            println!(
+                "{}",
+                literal(
+                    &format!("R{pid:04X}_SLOT{slot}_B5_{:02X}", 0x20 + slot - 1),
+                    &unifying
+                )
+            );
+        }
+    }
+
+    for Target { slug, path, index } in hidpp_targets() {
+        if index == DEVICE_INDEX_WIRED {
+            continue;
+        }
+        let mut dev = open_awake(&path, index, &slug);
+        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let Some(f) = hidpp.feature_index(FEATURE_DEVICE_FW_VERSION).unwrap() else {
+            println!("// {slug}: no 0x0003");
+            continue;
+        };
+        println!("\n// ---- {slug}, slot {index}, 0x0003 at {f:#04x}");
+        capture(&mut hidpp, &format!("{slug}_DEVICE_INFO"), f, 0x00, &[]);
+    }
+}
+
 /// Decides whether 0x2201/0x8060 writes are enough or 0x8100 has to come
 /// first. Read-only. 0x8100 function 2 is getOnboardMode: 1 onboard, 2 host.
 #[test]
@@ -679,7 +851,7 @@ fn capture_dpi_and_report_rate_from_every_hidpp_mouse() {
 fn report_the_onboard_mode_of_every_hidpp_mouse() {
     let _guard = hidpp_lock();
     for Target { slug, path, index } in hidpp_targets() {
-        let mut dev = HidrawDevice::open(&path).expect("open");
+        let mut dev = open_awake(&path, index, &slug);
         let mut hidpp = Hidpp20::new(&mut dev, index);
         let Some(f) = hidpp.feature_index(FEATURE_ONBOARD_PROFILES).unwrap() else {
             println!("{slug}: no OnboardProfiles, so 0x2201/0x8060 own the settings");
@@ -702,34 +874,52 @@ fn report_the_onboard_mode_of_every_hidpp_mouse() {
 fn set_sensor_dpi_takes_effect_and_restores() {
     let _guard = hidpp_lock();
     for Target { slug, path, index } in hidpp_targets() {
-        let mut dev = HidrawDevice::open(&path).expect("open");
+        let mut dev = open_awake(&path, index, &slug);
         let mut hidpp = Hidpp20::new(&mut dev, index);
         let Some(f) = hidpp.feature_index(FEATURE_ADJUSTABLE_DPI).unwrap() else {
             println!("{slug}: no AdjustableDpi");
             continue;
         };
         let get = |h: &mut Hidpp20| {
-            let r = h.request(&Message::short(index, f, 0x02, &[0x00]).unwrap()).unwrap();
+            let r = h
+                .request(&Message::short(index, f, 0x02, &[0x00]).unwrap())
+                .unwrap();
             u16::from_be_bytes([r.params[1], r.params[2]])
         };
         let original = get(&mut hidpp);
         let target: u16 = if original == 800 { 1600 } else { 800 };
 
-        let set = Message::short(index, f, 0x03, &[0x00, (target >> 8) as u8, target as u8]).unwrap();
+        let set =
+            Message::short(index, f, 0x03, &[0x00, (target >> 8) as u8, target as u8]).unwrap();
         let echoed = hidpp.request(&set);
         let read_back = get(&mut hidpp);
 
-        let restore = Message::short(index, f, 0x03, &[0x00, (original >> 8) as u8, original as u8]).unwrap();
+        let restore = Message::short(
+            index,
+            f,
+            0x03,
+            &[0x00, (original >> 8) as u8, original as u8],
+        )
+        .unwrap();
         hidpp.request(&restore).expect("restore the original DPI");
         assert_eq!(get(&mut hidpp), original, "{slug}: DPI not restored");
 
         // The G502 replies with zeroed params, not the echo the spec suggests,
         // so the read-back is the only proof. Printed, not asserted, per mouse.
         let echoed = echoed.unwrap_or_else(|err| panic!("{slug}: setSensorDpi refused: {err}"));
-        println!("{}", literal(&format!("{slug}_SET_DPI_REQUEST"), &set.to_bytes()));
-        println!("{}", literal(&format!("{slug}_SET_DPI_REPLY"), &echoed.to_bytes()));
+        println!(
+            "{}",
+            literal(&format!("{slug}_SET_DPI_REQUEST"), &set.to_bytes())
+        );
+        println!(
+            "{}",
+            literal(&format!("{slug}_SET_DPI_REPLY"), &echoed.to_bytes())
+        );
         println!("{slug}: {original} -> {target}, read back {read_back}");
-        assert_eq!(read_back, target, "{slug}: getSensorDpi didn't see the write");
+        assert_eq!(
+            read_back, target,
+            "{slug}: getSensorDpi didn't see the write"
+        );
     }
 }
 
@@ -740,16 +930,24 @@ fn set_sensor_dpi_takes_effect_and_restores() {
 fn set_report_rate_in_the_current_mode() {
     let _guard = hidpp_lock();
     for Target { slug, path, index } in hidpp_targets() {
-        let mut dev = HidrawDevice::open(&path).expect("open");
+        let mut dev = open_awake(&path, index, &slug);
         let mut hidpp = Hidpp20::new(&mut dev, index);
         let Some(f) = hidpp.feature_index(FEATURE_REPORT_RATE).unwrap() else {
             println!("{slug}: no ReportRate");
             continue;
         };
-        let flags = hidpp.request(&Message::short(index, f, 0x00, &[]).unwrap()).unwrap().params[0];
-        let get = |h: &mut Hidpp20| h.request(&Message::short(index, f, 0x01, &[]).unwrap()).unwrap().params[0];
+        let flags = hidpp
+            .request(&Message::short(index, f, 0x00, &[]).unwrap())
+            .unwrap()
+            .params[0];
+        let get = |h: &mut Hidpp20| {
+            h.request(&Message::short(index, f, 0x01, &[]).unwrap())
+                .unwrap()
+                .params[0]
+        };
         let original = get(&mut hidpp);
-        let Some(target) = (1..=8u8).find(|&ms| ms != original && flags & (1 << (ms - 1)) != 0) else {
+        let Some(target) = (1..=8u8).find(|&ms| ms != original && flags & (1 << (ms - 1)) != 0)
+        else {
             println!("{slug}: only one supported interval ({flags:#010b})");
             continue;
         };
@@ -764,10 +962,16 @@ fn set_report_rate_in_the_current_mode() {
         }
         assert_eq!(get(&mut hidpp), original, "{slug}: rate not restored");
 
-        println!("{}", literal(&format!("{slug}_SET_RATE_REQUEST"), &set.to_bytes()));
+        println!(
+            "{}",
+            literal(&format!("{slug}_SET_RATE_REQUEST"), &set.to_bytes())
+        );
         match outcome {
             Ok(reply) => {
-                println!("{}", literal(&format!("{slug}_SET_RATE_REPLY"), &reply.to_bytes()));
+                println!(
+                    "{}",
+                    literal(&format!("{slug}_SET_RATE_REPLY"), &reply.to_bytes())
+                );
                 println!("{slug}: {original} ms -> {target} ms accepted, read back {read_back} ms");
             }
             Err(err) => println!("{slug}: {original} ms -> {target} ms refused: {err}"),
@@ -783,16 +987,26 @@ fn set_report_rate_in_the_current_mode() {
 /// Raw `getSensorDpi(0)` through `request`, independent of the driver.
 fn g502_raw_dpi(dev: &mut HidrawDevice) -> u16 {
     let mut hidpp = Hidpp20::new(dev, DEVICE_INDEX_WIRED);
-    let f = hidpp.feature_index(FEATURE_ADJUSTABLE_DPI).unwrap().unwrap();
-    let r = hidpp.request(&Message::short(DEVICE_INDEX_WIRED, f, 0x02, &[0x00]).unwrap()).unwrap();
+    let f = hidpp
+        .feature_index(FEATURE_ADJUSTABLE_DPI)
+        .unwrap()
+        .unwrap();
+    let r = hidpp
+        .request(&Message::short(DEVICE_INDEX_WIRED, f, 0x02, &[0x00]).unwrap())
+        .unwrap();
     u16::from_be_bytes([r.params[1], r.params[2]])
 }
 
 fn g502_raw_set_dpi(dev: &mut HidrawDevice, dpi: u16) {
     let mut hidpp = Hidpp20::new(dev, DEVICE_INDEX_WIRED);
-    let f = hidpp.feature_index(FEATURE_ADJUSTABLE_DPI).unwrap().unwrap();
+    let f = hidpp
+        .feature_index(FEATURE_ADJUSTABLE_DPI)
+        .unwrap()
+        .unwrap();
     let [hi, lo] = dpi.to_be_bytes();
-    hidpp.request(&Message::short(DEVICE_INDEX_WIRED, f, 0x03, &[0x00, hi, lo]).unwrap()).unwrap();
+    hidpp
+        .request(&Message::short(DEVICE_INDEX_WIRED, f, 0x03, &[0x00, hi, lo]).unwrap())
+        .unwrap();
 }
 
 #[test]
@@ -824,17 +1038,17 @@ fn hidpp20_methods_work_through_a_receiver_slot() {
     // Same methods, a receiver node, device index = slot. Captured: 0x2201 at
     // some index, no 0x8060, 200..=8000 by 50.
     let _guard = hidpp_lock();
-    let target = hidpp_targets()
-        .into_iter()
-        .find(|t| t.slug == "MX_MASTER_3S")
-        .expect("no MX Master 3S reachable; wiggle it to wake it");
-    assert_ne!(target.index, DEVICE_INDEX_WIRED, "expected a receiver slot");
-    let mut dev = HidrawDevice::open(&target.path).unwrap();
-    let mut hidpp = Hidpp20::new(&mut dev, target.index);
+    // Found by wpid in the pairing table, not by name: reading the name is
+    // itself a string of HID++ requests that a dozing mouse can garble.
+    let slot = wake_mx_master_3s();
+    let mut dev = HidrawDevice::open(bolt_receiver_path()).unwrap();
+    let mut hidpp = Hidpp20::new(&mut dev, slot);
 
     let features = hidpp.features().unwrap();
     assert_eq!(features.report_rate, None, "the MX Master 3S has no 0x8060");
-    let dpi = features.adjustable_dpi.expect("the MX Master 3S has 0x2201");
+    let dpi = features
+        .adjustable_dpi
+        .expect("the MX Master 3S has 0x2201");
 
     assert_eq!(hidpp.sensor_count(dpi).unwrap(), 1);
     assert_eq!(
@@ -878,20 +1092,40 @@ fn hidpp20_probe_claims_only_the_hidpp_node_and_reads_it() {
     let _guard = hidpp_lock();
     let db = DeviceDb::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
         .expect("device database");
-    let entry = db.find(BusType::Usb, G502.0, G502.1).expect("a .device entry for the G502");
+    let entry = db
+        .find(BusType::Usb, G502.0, G502.1)
+        .expect("a .device entry for the G502");
 
+    let nodes = nodes_for(G502.0, G502.1);
+    assert!(
+        !nodes.is_empty(),
+        "no hidraw node for the G502; is it plugged in?"
+    );
     let mut claimed = Vec::new();
-    for path in nodes_for(G502.0, G502.1) {
+    for path in nodes {
         let mut dev = HidrawDevice::open(&path).expect("open");
-        match Hidpp20Driver.probe(ProbeContext { entry, hidraw: &mut dev }) {
+        match Hidpp20Driver.probe(ProbeContext {
+            entry,
+            hidraw: &mut dev,
+            slot: None,
+        }) {
             Ok(result) => claimed.push((path, result.device)),
             Err(err @ Error::ProbeFailed { .. }) => println!("{}: {err}", path.display()),
             Err(err) => panic!("{}: {err}", path.display()),
         }
     }
-    assert_eq!(claimed.len(), 1, "claimed {:?}", claimed.iter().map(|c| &c.0).collect::<Vec<_>>());
+    assert_eq!(
+        claimed.len(),
+        1,
+        "claimed {:?}",
+        claimed.iter().map(|c| &c.0).collect::<Vec<_>>()
+    );
     let (path, device) = claimed.pop().unwrap();
-    assert_eq!(Some(path.clone()), hidpp_node(G502.0, G502.1), "claimed the wrong node");
+    assert_eq!(
+        Some(path.clone()),
+        hidpp_node(G502.0, G502.1),
+        "claimed the wrong node"
+    );
 
     let raw_dpi = g502_raw_dpi(&mut HidrawDevice::open(&path).unwrap());
 
@@ -920,9 +1154,21 @@ fn hidpp20_commit_writes_a_changed_dpi() {
     let original = g502_raw_dpi(&mut dev);
     let target: u16 = if original == 800 { 1600 } else { 800 };
 
-    let mut result = Hidpp20Driver.probe(ProbeContext { entry, hidraw: &mut dev }).expect("probe");
-    result.device.profile_mut(0).unwrap().resolution_mut(0).unwrap()
-        .set_dpi(Dpi::Single(u32::from(target))).unwrap();
+    let mut result = Hidpp20Driver
+        .probe(ProbeContext {
+            entry,
+            hidraw: &mut dev,
+            slot: None,
+        })
+        .expect("probe");
+    result
+        .device
+        .profile_mut(0)
+        .unwrap()
+        .resolution_mut(0)
+        .unwrap()
+        .set_dpi(Dpi::Single(u32::from(target)))
+        .unwrap();
     let committed = result.backend.commit(&mut result.device, &mut dev);
     let read_back = g502_raw_dpi(&mut dev);
 
@@ -934,7 +1180,10 @@ fn hidpp20_commit_writes_a_changed_dpi() {
     assert!(!result.device.is_dirty(), "commit clears dirty");
 
     // Nothing changed now, so a second commit must not need the device.
-    result.backend.commit(&mut result.device, &mut dev).expect("no-op commit");
+    result
+        .backend
+        .commit(&mut result.device, &mut dev)
+        .expect("no-op commit");
 }
 
 #[test]
@@ -951,11 +1200,26 @@ fn hidpp20_commit_leaves_an_unchanged_dpi_alone() {
     let original = g502_raw_dpi(&mut dev);
     let behind: u16 = if original == 800 { 1600 } else { 800 };
 
-    let mut result = Hidpp20Driver.probe(ProbeContext { entry, hidraw: &mut dev }).expect("probe");
+    let mut result = Hidpp20Driver
+        .probe(ProbeContext {
+            entry,
+            hidraw: &mut dev,
+            slot: None,
+        })
+        .expect("probe");
     g502_raw_set_dpi(&mut dev, behind);
-    result.device.profile_mut(0).unwrap().resolution_mut(0).unwrap()
-        .set_dpi(Dpi::Single(u32::from(original))).unwrap();
-    assert!(result.device.is_dirty(), "set_dpi marks dirty even for the same value");
+    result
+        .device
+        .profile_mut(0)
+        .unwrap()
+        .resolution_mut(0)
+        .unwrap()
+        .set_dpi(Dpi::Single(u32::from(original)))
+        .unwrap();
+    assert!(
+        result.device.is_dirty(),
+        "set_dpi marks dirty even for the same value"
+    );
     let committed = result.backend.commit(&mut result.device, &mut dev);
     let read_back = g502_raw_dpi(&mut dev);
 
@@ -964,7 +1228,10 @@ fn hidpp20_commit_leaves_an_unchanged_dpi_alone() {
 
     committed.expect("commit");
     assert_eq!(read_back, behind, "commit wrote a DPI that matched state");
-    assert!(!result.device.is_dirty(), "commit clears dirty even with nothing to send");
+    assert!(
+        !result.device.is_dirty(),
+        "commit clears dirty even with nothing to send"
+    );
 }
 
 #[test]
@@ -982,10 +1249,22 @@ fn hidpp20_reload_picks_up_a_change_made_behind_its_back() {
     let behind: u16 = if original == 800 { 1600 } else { 800 };
     let staged: u16 = if behind == 1200 { 2400 } else { 1200 };
 
-    let mut result = Hidpp20Driver.probe(ProbeContext { entry, hidraw: &mut dev }).expect("probe");
+    let mut result = Hidpp20Driver
+        .probe(ProbeContext {
+            entry,
+            hidraw: &mut dev,
+            slot: None,
+        })
+        .expect("probe");
     g502_raw_set_dpi(&mut dev, behind);
-    result.device.profile_mut(0).unwrap().resolution_mut(0).unwrap()
-        .set_dpi(Dpi::Single(u32::from(staged))).unwrap();
+    result
+        .device
+        .profile_mut(0)
+        .unwrap()
+        .resolution_mut(0)
+        .unwrap()
+        .set_dpi(Dpi::Single(u32::from(staged)))
+        .unwrap();
     let reloaded = result.backend.reload(&mut result.device, &mut dev);
 
     g502_raw_set_dpi(&mut dev, original);
@@ -993,9 +1272,241 @@ fn hidpp20_reload_picks_up_a_change_made_behind_its_back() {
 
     reloaded.expect("reload");
     let res = &result.device.profiles[0].resolutions[0];
-    assert_eq!(res.dpi, Dpi::Single(u32::from(behind)), "reload kept a stale or staged DPI");
+    assert_eq!(
+        res.dpi,
+        Dpi::Single(u32::from(behind)),
+        "reload kept a stale or staged DPI"
+    );
     assert_eq!(res.dpis.len(), 511);
     assert!(!result.device.is_dirty(), "reload drops staged changes");
+}
+
+// ===================================================== Bolt receiver ======
+//
+// Set up as captured: an MX Master 3S in slot 1, slots 2-6 empty. The
+// pairing tests work with the mouse asleep; the probe tests wake it first.
+
+/// The Bolt receiver's HID++ node. It has four; only one declares report 0x10.
+fn bolt_receiver_path() -> PathBuf {
+    enumerate()
+        .unwrap()
+        .into_iter()
+        .filter(|n| report_descriptor(&n.syspath).is_some_and(|d| speaks_hidpp(&d)))
+        .find(|n| {
+            HidrawDevice::open(&n.devnode).is_ok_and(|d| {
+                d.info().vendor == 0x046d && BOLT_RECEIVERS.contains(&d.info().product)
+            })
+        })
+        .map(|n| n.devnode)
+        .expect("no Bolt receiver reachable (plugged in? udev rule?)")
+}
+
+/// The MX Master 3S's slot, awake. Its slot comes from the Bolt's pairing
+/// table, which answers while it sleeps, and only that slot is pinged: a
+/// full `hidpp_targets` scan takes long enough (other receivers, asleep
+/// mice) for it to doze off again before the test starts.
+fn wake_mx_master_3s() -> u8 {
+    let path = bolt_receiver_path();
+    let mut dev = HidrawDevice::open(&path).expect("open the Bolt");
+    let slot = paired_devices(&mut dev)
+        .expect("read the Bolt's pairings")
+        .into_iter()
+        .find(|p| p.wpid == 0xb034)
+        .expect("no MX Master 3S paired to the Bolt")
+        .slot;
+    wake(&mut dev, slot, &path)
+        .unwrap_or_else(|err| panic!("MX Master 3S in slot {slot} not answering ({err}); wiggle it"));
+    slot
+}
+
+#[test]
+#[ignore = "requires a Bolt receiver"]
+fn read_long_register_returns_the_captured_pairing() {
+    let _guard = hidpp_lock();
+    let mut dev = HidrawDevice::open(bolt_receiver_path()).unwrap();
+    let reply = read_long_register(&mut dev, REG_RECEIVER_INFO, BOLT_PAIRING_INFO + 1).unwrap();
+    // Byte 5's high nibble is link state and has read 0x4_ and 0x0_ on the
+    // same pairing, so only the kind nibble is pinned.
+    assert_eq!(&reply[..5], &[0x11, 0xff, 0x83, 0xb5, 0x51]);
+    assert_eq!(reply[5] & 0x0f, 0x02);
+    assert_eq!(&reply[6..8], &[0x34, 0xb0]);
+}
+
+#[test]
+#[ignore = "requires a Bolt receiver"]
+fn read_long_register_returns_an_error_reply_rather_than_failing() {
+    // The error is data for the caller to decode; `parse_bolt_pairing` turns
+    // this one into "empty slot".
+    let _guard = hidpp_lock();
+    let mut dev = HidrawDevice::open(bolt_receiver_path()).unwrap();
+    let reply = read_long_register(&mut dev, REG_RECEIVER_INFO, BOLT_PAIRING_INFO + 2).unwrap();
+    assert_eq!(reply, [0x10, 0xff, 0x8f, 0x83, 0xb5, 0x08, 0x00]);
+}
+
+#[test]
+#[ignore = "requires a Bolt receiver with an MX Master 3S in slot 1"]
+fn paired_devices_lists_the_mx_master_3s_alone() {
+    let _guard = hidpp_lock();
+    let mut dev = HidrawDevice::open(bolt_receiver_path()).unwrap();
+    assert_eq!(
+        paired_devices(&mut dev).unwrap(),
+        vec![Pairing {
+            slot: 1,
+            wpid: 0xb034,
+            kind: DEVICE_KIND_MOUSE
+        }]
+    );
+}
+
+#[test]
+#[ignore = "requires an MX Master 3S on a Bolt receiver"]
+fn hidpp20_probe_through_a_bolt_slot() {
+    // Same driver, the receiver's node, slot 1. Wired probe would ask the
+    // receiver itself (0xff) for 0x2201 and get nothing useful.
+    let _guard = hidpp_lock();
+    let slot = wake_mx_master_3s();
+    let db = DeviceDb::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
+        .expect("device database");
+    let entry = db
+        .find(BusType::Usb, 0x046d, 0xb034)
+        .expect("the wpid finds the MX Master 3S entry");
+    let path = bolt_receiver_path();
+    let mut dev = HidrawDevice::open(&path).unwrap();
+
+    let result = Hidpp20Driver
+        .probe(ProbeContext {
+            entry,
+            hidraw: &mut dev,
+            slot: Some(slot),
+        })
+        .expect("probe");
+    let device = result.device;
+    assert_eq!(device.name, "Logitech MX Master 3S");
+    assert_eq!(device.devnode.as_deref(), Some(path.as_path()));
+    let profile = &device.profiles[0];
+    assert_eq!(profile.resolutions[0].dpis.len(), 157, "200..=8000 by 50");
+    assert!(profile.report_rates.is_empty(), "no 0x8060");
+}
+
+#[test]
+#[ignore = "requires an MX Master 3S on a Bolt receiver"]
+fn context_add_receiver_adds_the_mx_master_3s() {
+    let _guard = hidpp_lock();
+    wake_mx_master_3s();
+    let mut ctx =
+        Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices")).unwrap();
+    let path = bolt_receiver_path();
+
+    let added = ctx.add_receiver(&path).expect("add_receiver");
+    assert_eq!(added.len(), 1, "one paired mouse");
+    let device = ctx.devices()[added[0]].device();
+    assert_eq!(device.name, "Logitech MX Master 3S");
+    assert_eq!(device.devnode.as_deref(), Some(path.as_path()));
+    // The mouse's wireless PID on the receiver's bus, not the receiver's c548.
+    assert_eq!(
+        (device.model.bus, device.model.vendor, device.model.product),
+        (BusType::Usb, 0x046d, 0xb034)
+    );
+}
+
+#[test]
+#[ignore = "requires an MX Master 3S on a Bolt receiver"]
+fn a_receiver_device_commits_and_reloads_through_its_slot() {
+    // DPI round trip through Context, so the backend's device_index is the
+    // slot and not 0xff. Restores the DPI it found.
+    let _guard = hidpp_lock();
+    wake_mx_master_3s();
+    let mut ctx =
+        Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices")).unwrap();
+    let added = ctx
+        .add_receiver(bolt_receiver_path())
+        .expect("add_receiver");
+    let mouse = &mut ctx.devices_mut()[added[0]];
+
+    let Dpi::Single(original) = mouse.device().profiles[0].resolutions[0].dpi else {
+        panic!("one sensor, one DPI");
+    };
+    let target = if original == 800 { 1600 } else { 800 };
+    let set = |mouse: &mut libmouser::ManagedDevice, dpi: u32| {
+        mouse
+            .device_mut()
+            .profile_mut(0)
+            .unwrap()
+            .resolution_mut(0)
+            .unwrap()
+            .set_dpi(Dpi::Single(dpi))
+            .unwrap();
+        mouse.commit()
+    };
+
+    let committed = set(mouse, target);
+    let reloaded = mouse.reload();
+    let seen = mouse.device().profiles[0].resolutions[0].dpi;
+    set(mouse, original).expect("restore");
+
+    committed.expect("commit");
+    reloaded.expect("reload");
+    assert_eq!(seen, Dpi::Single(target));
+}
+
+#[test]
+#[ignore = "requires an MX Master 3S on a Bolt receiver"]
+fn find_device_and_remove_devnode_on_a_real_receiver() {
+    let _guard = hidpp_lock();
+    wake_mx_master_3s();
+    let mut ctx =
+        Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices")).unwrap();
+    let path = bolt_receiver_path();
+    let added = ctx.add_receiver(&path).expect("add_receiver");
+
+    assert_eq!(ctx.devices()[added[0]].slot(), Some(1));
+    assert_eq!(ctx.find_device(&path, Some(1)), Some(added[0]));
+    assert_eq!(ctx.find_device(&path, None), None);
+
+    assert!(ctx.remove_devnode(&path));
+    assert!(ctx.devices().is_empty());
+}
+
+#[test]
+#[ignore = "requires an MX Master 3S on a Bolt receiver"]
+fn probe_all_routes_the_bolt_to_add_receiver_once() {
+    // Four Bolt nodes, one of them HID++. The mouse should come from that
+    // one, at slot 1, and a second probe_all should add nothing.
+    let _guard = hidpp_lock();
+    wake_mx_master_3s();
+    let mut ctx =
+        Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices")).unwrap();
+    ctx.probe_all().expect("probe_all");
+
+    let mice: Vec<_> = ctx
+        .devices()
+        .iter()
+        .filter(|d| d.device().name == "Logitech MX Master 3S")
+        .collect();
+    assert_eq!(mice.len(), 1, "the MX once, from the HID++ node only");
+    assert_eq!(mice[0].slot(), Some(1));
+    assert_eq!(
+        mice[0].device().devnode.as_deref(),
+        Some(bolt_receiver_path().as_path())
+    );
+
+    let before = ctx.devices().len();
+    assert_eq!(ctx.probe_all().expect("second probe_all"), 0);
+    assert_eq!(ctx.devices().len(), before);
+}
+
+#[test]
+#[ignore = "requires the G502"]
+fn a_wired_device_has_no_slot_and_is_found_without_one() {
+    let _guard = hidpp_lock();
+    let mut ctx =
+        Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices")).unwrap();
+    let node = hidpp_node(G502.0, G502.1).expect("the G502's HID++ node; is it plugged in?");
+    let index = ctx.add_hidraw(&node).expect("add_hidraw");
+
+    assert_eq!(ctx.devices()[index].slot(), None);
+    assert_eq!(ctx.find_device(&node, None), Some(index));
+    assert_eq!(ctx.find_device(&node, Some(1)), None);
 }
 
 // ====================================================== Zelotes C-18 ======
@@ -1044,7 +1555,12 @@ fn the_c18_presents_three_nodes() {
     for (devnode, _) in &nodes {
         println!("{}", devnode.display());
     }
-    assert_eq!(nodes.len(), 3, "expected three nodes, found {}", nodes.len());
+    assert_eq!(
+        nodes.len(),
+        3,
+        "expected three nodes, found {}",
+        nodes.len()
+    );
 }
 
 #[test]
@@ -1100,7 +1616,10 @@ fn the_c18_configuration_interface_can_be_opened() {
     });
 
     let info = dev.info();
-    println!("{:04x}:{:04x} {:?} at {:?}", info.vendor, info.product, info.name, info.phys);
+    println!(
+        "{:04x}:{:04x} {:?} at {:?}",
+        info.vendor, info.product, info.name, info.phys
+    );
 
     assert_eq!((info.vendor, info.product), C18);
     assert_eq!(info.bus, BusType::Usb);
@@ -1216,7 +1735,11 @@ fn the_report_descriptor_ioctl_agrees_with_sysfs() {
             from_sysfs
         );
 
-        println!("{}: {} bytes agree", node.devnode.display(), from_ioctl.len());
+        println!(
+            "{}: {} bytes agree",
+            node.devnode.display(),
+            from_ioctl.len()
+        );
         checked += 1;
     }
 
@@ -1324,6 +1847,7 @@ const MX_VERTICAL: (u16, u16) = (0x046d, 0x407b);
 #[test]
 #[ignore = "requires an MX Vertical on a Unifying receiver"]
 fn the_mx_vertical_reveals_which_device_index_its_replies_carry() {
+    let _guard = hidpp_lock();
     let path = hidpp_node(MX_VERTICAL.0, MX_VERTICAL.1)
         .expect("no HID++ node for 046d:407b — is the mouse paired and awake?");
     println!("pinging {}", path.display());
@@ -1540,7 +2064,10 @@ fn keychron_button_walk() {
             Ok(reply) => println!("{index:#04x}: {:02x?}", &reply[..8]),
             Err(err) => {
                 println!("{index:#04x}: {err}");
-                assert!(!SEEN.contains(&index), "{index:#04x} answered the configurator");
+                assert!(
+                    !SEEN.contains(&index),
+                    "{index:#04x} answered the configurator"
+                );
             }
         }
     }
@@ -1602,7 +2129,11 @@ fn keychron_set_dpi_round_trips() {
     };
     println!("sending: {changed:?}, active {active}");
 
-    let mut guard = RestoreDpi { dev, levels: original.clone(), active };
+    let mut guard = RestoreDpi {
+        dev,
+        levels: original.clone(),
+        active,
+    };
     Keychron::new(&mut guard.dev, Dialect::EightK)
         .set_dpi(&changed, active)
         .expect("set_dpi acked");
@@ -1620,7 +2151,11 @@ fn keychron_set_dpi_round_trips() {
     drop(guard);
     let (restored, restored_count) = keychron_dpi(&mut m5_8k_device());
     assert_eq!(restored_count, count, "stage count after restore");
-    assert_eq!(&restored.dpi[..count], original.as_slice(), "levels after restore");
+    assert_eq!(
+        &restored.dpi[..count],
+        original.as_slice(),
+        "levels after restore"
+    );
     assert_eq!(restored.active_dpi, active, "active stage after restore");
 }
 
@@ -1643,12 +2178,17 @@ fn keychron_probe_claims_the_config_node_and_reads_it() {
         })
     };
     // Wired first: with both plugged in, the cable is the one under test.
-    let (model, name) = [(M5_8K, "Keychron M5 8K"), (ULTRA_LINK_8K, "Keychron Ultra-Link 8K")]
-        .into_iter()
-        .find(|&(id, _)| present(id))
-        .expect("neither the M5 8K nor the Ultra-Link 8K is connected");
+    let (model, name) = [
+        (M5_8K, "Keychron M5 8K"),
+        (ULTRA_LINK_8K, "Keychron Ultra-Link 8K"),
+    ]
+    .into_iter()
+    .find(|&(id, _)| present(id))
+    .expect("neither the M5 8K nor the Ultra-Link 8K is connected");
     println!("probing {name} ({:04x}:{:04x})", model.0, model.1);
-    let entry = db.find(BusType::Usb, model.0, model.1).expect("a .device entry for it");
+    let entry = db
+        .find(BusType::Usb, model.0, model.1)
+        .expect("a .device entry for it");
 
     let mut claimed = Vec::new();
     for node in nodes {
@@ -1658,13 +2198,22 @@ fn keychron_probe_claims_the_config_node_and_reads_it() {
         if (dev.info().vendor, dev.info().product) != model {
             continue;
         }
-        match KeychronDriver.probe(ProbeContext { entry, hidraw: &mut dev }) {
+        match KeychronDriver.probe(ProbeContext {
+            entry,
+            hidraw: &mut dev,
+            slot: None,
+        }) {
             Ok(result) => claimed.push((node.devnode, result.device)),
             Err(err @ Error::ProbeFailed { .. }) => println!("{}: {err}", node.devnode.display()),
             Err(err) => panic!("{}: {err}", node.devnode.display()),
         }
     }
-    assert_eq!(claimed.len(), 1, "claimed {:?}", claimed.iter().map(|c| &c.0).collect::<Vec<_>>());
+    assert_eq!(
+        claimed.len(),
+        1,
+        "claimed {:?}",
+        claimed.iter().map(|c| &c.0).collect::<Vec<_>>()
+    );
     let (path, device) = claimed.pop().unwrap();
     println!("claimed {}", path.display());
 
@@ -1679,12 +2228,20 @@ fn keychron_probe_claims_the_config_node_and_reads_it() {
     assert_eq!(active.len(), 1, "one active profile");
     let profile = active[0];
     assert_eq!(profile.index, u32::from(info.active_profile));
-    assert_eq!(profile.report_rate, REPORT_RATES[usize::from(info.polling_wired)]);
+    assert_eq!(
+        profile.report_rate,
+        REPORT_RATES[usize::from(info.polling_wired)]
+    );
 
     let dpis: Vec<u32> = profile.resolutions.iter().map(|r| r.dpi.x()).collect();
     let expected: Vec<u32> = info.dpi[..count].iter().map(|&d| u32::from(d)).collect();
     assert_eq!(dpis, expected, "resolutions vs base info");
-    let active_res: Vec<u32> = profile.resolutions.iter().filter(|r| r.is_active).map(|r| r.index).collect();
+    let active_res: Vec<u32> = profile
+        .resolutions
+        .iter()
+        .filter(|r| r.is_active)
+        .map(|r| r.index)
+        .collect();
     assert_eq!(active_res, vec![u32::from(info.active_dpi)]);
 
     assert_eq!(profile.buttons.len(), 8);
@@ -1712,13 +2269,20 @@ fn keychron_probe_claims_the_config_node_and_reads_it() {
 fn keychron_context() -> Context {
     let mut ctx = Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
         .expect("device database");
+    // probe_all reaches the Logitech mice and the Bolt's pairing table too.
+    // Register reads carry no software ID, so without the lock a concurrent
+    // receiver test can take this probe's replies for its own.
+    let _guard = hidpp_lock();
     ctx.probe_all().expect("probe_all");
     ctx
 }
 
 /// The one device `probe_all` handed to the keychron driver.
 fn claimed_keychron(ctx: &mut Context) -> &mut libmouser::ManagedDevice {
-    let mut found = ctx.devices_mut().iter_mut().filter(|d| d.device().driver == "keychron");
+    let mut found = ctx
+        .devices_mut()
+        .iter_mut()
+        .filter(|d| d.device().driver == "keychron");
     let mouse = found
         .next()
         .expect("nothing claimed: no M5 8K or Ultra-Link, no access, or not registered");
@@ -1823,18 +2387,34 @@ fn keychron_commit_writes_the_report_rate() {
     let mut ctx = keychron_context();
     let mouse = claimed_keychron(&mut ctx);
     let index = mouse.device().active_profile().expect("one active").index;
-    mouse.device_mut().profile_mut(index).unwrap().set_report_rate(after).expect("stage");
+    mouse
+        .device_mut()
+        .profile_mut(index)
+        .unwrap()
+        .set_report_rate(after)
+        .expect("stage");
     mouse.commit().expect("commit");
     assert!(!mouse.device().is_dirty(), "commit clears what it wrote");
 
     mouse.reload().expect("reload");
-    assert_eq!(mouse.device().active_profile().unwrap().report_rate, after, "after reload");
+    assert_eq!(
+        mouse.device().active_profile().unwrap().report_rate,
+        after,
+        "after reload"
+    );
 
     // Over the Ultra-Link nobody has checked which polling byte moves.
     // A failure here through the dongle is news, not necessarily a bug.
     let (info, _) = raw_info(&path);
-    println!("raw: wired {} wireless {}", info.polling_wired, info.polling_wireless);
-    assert_eq!(REPORT_RATES[usize::from(info.polling_wired)], after, "raw base info");
+    println!(
+        "raw: wired {} wireless {}",
+        info.polling_wired, info.polling_wireless
+    );
+    assert_eq!(
+        REPORT_RATES[usize::from(info.polling_wired)],
+        after,
+        "raw base info"
+    );
 }
 
 /// One non-active stage moves by one step, so the cursor speed holds. The
@@ -1847,7 +2427,10 @@ fn keychron_commit_writes_one_dpi_stage() {
     let _restore = dpi_restore(&path);
     let (info, count) = raw_info(&path);
     let mut expected = info.dpi[..count].to_vec();
-    let target = (0..count).rev().find(|&i| i != usize::from(info.active_dpi)).unwrap_or(0);
+    let target = (0..count)
+        .rev()
+        .find(|&i| i != usize::from(info.active_dpi))
+        .unwrap_or(0);
     expected[target] = if u32::from(expected[target]) + DPI_STEP <= DPI_MAX {
         expected[target] + 50
     } else {
@@ -1869,8 +2452,19 @@ fn keychron_commit_writes_one_dpi_stage() {
     mouse.commit().expect("commit");
 
     mouse.reload().expect("reload");
-    let dpis: Vec<u32> = mouse.device().active_profile().unwrap().resolutions.iter().map(|r| r.dpi.x()).collect();
-    assert_eq!(dpis, expected.iter().map(|&d| u32::from(d)).collect::<Vec<_>>(), "after reload");
+    let dpis: Vec<u32> = mouse
+        .device()
+        .active_profile()
+        .unwrap()
+        .resolutions
+        .iter()
+        .map(|r| r.dpi.x())
+        .collect();
+    assert_eq!(
+        dpis,
+        expected.iter().map(|&d| u32::from(d)).collect::<Vec<_>>(),
+        "after reload"
+    );
 
     let (after, after_count) = raw_info(&path);
     assert_eq!(after_count, count, "stage count");
@@ -1959,7 +2553,12 @@ fn keychron_commit_writes_a_button() {
     mouse.commit().expect("commit");
 
     mouse.reload().expect("reload");
-    let button = mouse.device().active_profile().unwrap().button(BUTTON).unwrap();
+    let button = mouse
+        .device()
+        .active_profile()
+        .unwrap()
+        .button(BUTTON)
+        .unwrap();
     assert_eq!(button.action, new, "after reload");
 
     let after = raw(&path, |m| m.button(SLOT));
@@ -1991,8 +2590,14 @@ fn keychron_set_active_profile_switches_now() {
     let device = mouse.device();
     let active = device.active_profile().expect("one active");
     assert_eq!(active.index, u32::from(target));
-    assert!(!active.disabled && !active.resolutions.is_empty(), "the new one is read in");
-    assert!(device.profile(u32::from(original)).unwrap().disabled, "the old one is a placeholder now");
+    assert!(
+        !active.disabled && !active.resolutions.is_empty(),
+        "the new one is read in"
+    );
+    assert!(
+        device.profile(u32::from(original)).unwrap().disabled,
+        "the old one is a placeholder now"
+    );
     assert!(!device.is_dirty(), "nothing left to commit");
 
     let (after, _) = raw_info(&path);
@@ -2039,7 +2644,11 @@ fn feature_round_trip(dev: &mut HidrawDevice, report: u8, len: usize, args: &[u8
     let mut buf = [0u8; 1100];
     buf[0] = report;
     let n = dev.get_feature_report(&mut buf).expect("GET_FEATURE");
-    println!("SET {report:02x} {:02x?}: wrote {written}; GET: {n} bytes {:02x?}", args, &buf[..n]);
+    println!(
+        "SET {report:02x} {:02x?}: wrote {written}; GET: {n} bytes {:02x?}",
+        args,
+        &buf[..n]
+    );
     buf[..n].to_vec()
 }
 
@@ -2054,21 +2663,36 @@ fn keychron_1k_feature_reports_answer_in_place() {
 
     let descriptor = feature_round_trip(&mut dev, 0x51, 20, &[0x06]);
     assert_eq!(descriptor.first(), Some(&0x51), "report ID first");
-    assert_eq!(descriptor.get(1), Some(&0x06), "the answer echoes the opcode");
+    assert_eq!(
+        descriptor.get(1),
+        Some(&0x06),
+        "the answer echoes the opcode"
+    );
 
     let base_info = feature_round_trip(&mut dev, 0x51, 20, &[0x07]);
-    assert_eq!(base_info.get(1), Some(&0x07), "the answer echoes the opcode");
+    assert_eq!(
+        base_info.get(1),
+        Some(&0x07),
+        "the answer echoes the opcode"
+    );
     let info = BaseInfo::parse(&base_info[1..]).expect("the shared parser reads it");
     println!("{info:?}");
 
     let button = feature_round_trip(&mut dev, 0x52, 64, &[0x62, 0x01]);
-    assert_eq!(button.get(1..3), Some(&[0x62, 0x01][..]), "opcode and index echoed");
+    assert_eq!(
+        button.get(1..3),
+        Some(&[0x62, 0x01][..]),
+        "opcode and index echoed"
+    );
 
     // No SET first: is the last answer still sitting in the report?
     let mut again = [0u8; 1100];
     again[0] = 0x52;
     let n = dev.get_feature_report(&mut again).expect("second GET");
-    println!("GET 52 again, no SET: {n} bytes {:02x?}", &again[..n.min(12)]);
+    println!(
+        "GET 52 again, no SET: {n} bytes {:02x?}",
+        &again[..n.min(12)]
+    );
 }
 
 /// The live version of the unit test: of the M6's nodes, `config_dialect` names

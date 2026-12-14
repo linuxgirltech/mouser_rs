@@ -11,10 +11,20 @@ use super::*;
 fn both_tables_are_sorted_by_usage_with_no_usage_listed_twice() {
     // Sorted order is what makes the first match the lowest usage.
     for pair in KEYBOARD.windows(2) {
-        assert!(pair[0].0 < pair[1].0, "keyboard: {:#04x} then {:#04x}", pair[0].0, pair[1].0);
+        assert!(
+            pair[0].0 < pair[1].0,
+            "keyboard: {:#04x} then {:#04x}",
+            pair[0].0,
+            pair[1].0
+        );
     }
     for pair in CONSUMER.windows(2) {
-        assert!(pair[0].0 < pair[1].0, "consumer: {:#05x} then {:#05x}", pair[0].0, pair[1].0);
+        assert!(
+            pair[0].0 < pair[1].0,
+            "consumer: {:#05x} then {:#05x}",
+            pair[0].0,
+            pair[1].0
+        );
     }
 }
 
@@ -45,17 +55,29 @@ fn keyboard_usages_map_to_their_kernel_keycodes() {
         (0xe3, 125, "Left Meta"),
         (0xe7, 126, "Right Meta"),
     ] {
-        assert_eq!(keycode_from_keyboard(usage), Some(keycode), "{name} ({usage:#04x})");
+        assert_eq!(
+            keycode_from_keyboard(usage),
+            Some(keycode),
+            "{name} ({usage:#04x})"
+        );
     }
 }
 
 #[test]
 fn the_c18_factory_side_buttons_decode_to_w_s_a_d_and_space() {
     // The usages in `BUTTON_DEFAULT` slots 7-11, in slot order.
-    for (usage, keycode, name) in
-        [(0x1a, 17, "W"), (0x16, 31, "S"), (0x04, 30, "A"), (0x07, 32, "D"), (0x2c, 57, "Space")]
-    {
-        assert_eq!(keycode_from_keyboard(usage), Some(keycode), "{name} ({usage:#04x})");
+    for (usage, keycode, name) in [
+        (0x1a, 17, "W"),
+        (0x16, 31, "S"),
+        (0x04, 30, "A"),
+        (0x07, 32, "D"),
+        (0x2c, 57, "Space"),
+    ] {
+        assert_eq!(
+            keycode_from_keyboard(usage),
+            Some(keycode),
+            "{name} ({usage:#04x})"
+        );
     }
 }
 
@@ -71,20 +93,33 @@ fn reserved_error_and_unassigned_keyboard_usages_have_no_keycode() {
 
 #[test]
 fn keycodes_map_back_to_their_keyboard_usages() {
-    for (keycode, usage, name) in
-        [(30, 0x04, "KEY_A"), (57, 0x2c, "KEY_SPACE"), (29, 0xe0, "KEY_LEFTCTRL"), (88, 0x45, "KEY_F12")]
-    {
-        assert_eq!(keyboard_from_keycode(keycode), Some(usage), "{name} ({keycode})");
+    for (keycode, usage, name) in [
+        (30, 0x04, "KEY_A"),
+        (57, 0x2c, "KEY_SPACE"),
+        (29, 0xe0, "KEY_LEFTCTRL"),
+        (88, 0x45, "KEY_F12"),
+    ] {
+        assert_eq!(
+            keyboard_from_keycode(keycode),
+            Some(usage),
+            "{name} ({keycode})"
+        );
     }
 }
 
 #[test]
 fn a_keycode_with_two_keyboard_usages_gets_the_lower_one() {
     // libratbag's behaviour: the first match in a usage-ordered table.
-    for (keycode, usage, name) in
-        [(43, 0x31, "KEY_BACKSLASH"), (99, 0x46, "KEY_SYSRQ"), (117, 0x67, "KEY_KPEQUAL")]
-    {
-        assert_eq!(keyboard_from_keycode(keycode), Some(usage), "{name} ({keycode})");
+    for (keycode, usage, name) in [
+        (43, 0x31, "KEY_BACKSLASH"),
+        (99, 0x46, "KEY_SYSRQ"),
+        (117, 0x67, "KEY_KPEQUAL"),
+    ] {
+        assert_eq!(
+            keyboard_from_keycode(keycode),
+            Some(usage),
+            "{name} ({keycode})"
+        );
     }
 }
 
@@ -108,7 +143,11 @@ fn consumer_usages_map_to_their_kernel_keycodes() {
         (0x0e9, 115, "Volume Up"),
         (0x0ea, 114, "Volume Down"),
     ] {
-        assert_eq!(keycode_from_consumer(usage), Some(keycode), "{name} ({usage:#05x})");
+        assert_eq!(
+            keycode_from_consumer(usage),
+            Some(keycode),
+            "{name} ({usage:#05x})"
+        );
     }
 }
 
@@ -124,10 +163,16 @@ fn unassigned_and_out_of_range_consumer_usages_have_no_keycode() {
 
 #[test]
 fn a_keycode_with_two_consumer_usages_gets_the_lower_one() {
-    for (keycode, usage, name) in
-        [(128, 0x0b7, "KEY_STOP"), (138, 0x095, "KEY_HELP"), (144, 0x194, "KEY_FILE")]
-    {
-        assert_eq!(consumer_from_keycode(keycode), Some(usage), "{name} ({keycode})");
+    for (keycode, usage, name) in [
+        (128, 0x0b7, "KEY_STOP"),
+        (138, 0x095, "KEY_HELP"),
+        (144, 0x194, "KEY_FILE"),
+    ] {
+        assert_eq!(
+            consumer_from_keycode(keycode),
+            Some(usage),
+            "{name} ({keycode})"
+        );
     }
 }
 

@@ -7,8 +7,7 @@
 //! Error variants aren't asserted yet, only that bad input is rejected.
 
 use libmouser::driver::hidpp20::{
-    DEVICE_INDEX_WIRED, FEATURE_ROOT, LONG_LEN, Message, REPORT_ID_LONG, REPORT_ID_SHORT,
-    SHORT_LEN,
+    DEVICE_INDEX_WIRED, FEATURE_ROOT, LONG_LEN, Message, REPORT_ID_LONG, REPORT_ID_SHORT, SHORT_LEN,
 };
 
 /// Report ID, device index, feature index, function|swid.
@@ -19,8 +18,8 @@ const PING_REQUEST: [u8; SHORT_LEN] = [0x10, 0xff, 0x00, 0x1a, 0x00, 0x00, 0x5a]
 
 /// The G502's answer: HID++ 4.2, ping echoed, and a long report for a short request.
 const PING_REPLY: [u8; LONG_LEN] = [
-    0x11, 0xff, 0x00, 0x1a, 0x04, 0x02, 0x5a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00,
+    0x11, 0xff, 0x00, 0x1a, 0x04, 0x02, 0x5a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00,
 ];
 
 /// The ping request, built rather than quoted.
@@ -104,7 +103,9 @@ fn a_long_message_carries_the_fields_it_was_given() {
 fn short_params_are_zero_padded_to_capacity() {
     // The device expects the full report, so short params get zeros.
     assert_eq!(
-        Message::short(DEVICE_INDEX_WIRED, 0, 0, &[]).unwrap().params,
+        Message::short(DEVICE_INDEX_WIRED, 0, 0, &[])
+            .unwrap()
+            .params,
         vec![0, 0, 0]
     );
     assert_eq!(
@@ -239,7 +240,9 @@ fn encoding_always_produces_the_full_report_length() {
 
 #[test]
 fn an_empty_long_message_is_a_header_and_sixteen_zeros() {
-    let bytes = Message::long(DEVICE_INDEX_WIRED, 0x00, 0, &[]).unwrap().to_bytes();
+    let bytes = Message::long(DEVICE_INDEX_WIRED, 0x00, 0, &[])
+        .unwrap()
+        .to_bytes();
 
     assert_eq!(bytes.len(), LONG_LEN);
     assert_eq!(&bytes[..4], &[0x11, 0xff, 0x00, 0x0a]);
@@ -367,7 +370,13 @@ fn encoding_and_decoding_are_inverses() {
         ping(),
         Message::short(DEVICE_INDEX_WIRED, 0x00, 0x0f, &[0xff, 0xff, 0xff]).unwrap(),
         Message::short(0x01, 0xfe, 0x00, &[]).unwrap(),
-        Message::long(DEVICE_INDEX_WIRED, 0x07, 0x05, &(0..16).collect::<Vec<u8>>()).unwrap(),
+        Message::long(
+            DEVICE_INDEX_WIRED,
+            0x07,
+            0x05,
+            &(0..16).collect::<Vec<u8>>(),
+        )
+        .unwrap(),
         Message::long(0x06, 0x00, 0x00, &[]).unwrap(),
     ];
 

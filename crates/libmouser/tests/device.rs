@@ -100,7 +100,16 @@ fn setting_the_active_profile_moves_the_flag_rather_than_adding_one() {
 fn setting_an_out_of_range_active_profile_changes_nothing() {
     let mut device = device_with_profiles(2);
     let err = device.set_active_profile(9).unwrap_err();
-    assert!(matches!(err, Error::NoSuchIndex { kind: "profile", .. }), "got {err:?}");
+    assert!(
+        matches!(
+            err,
+            Error::NoSuchIndex {
+                kind: "profile",
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
 
     // The previous selection survives the failed call.
     assert_eq!(device.active_profile().unwrap().index, 0);
@@ -169,15 +178,24 @@ fn each_mutable_child_lookup_reports_its_own_kind() {
 
     assert!(matches!(
         profile.resolution_mut(1).unwrap_err(),
-        Error::NoSuchIndex { kind: "resolution", index: 1 }
+        Error::NoSuchIndex {
+            kind: "resolution",
+            index: 1
+        }
     ));
     assert!(matches!(
         profile.button_mut(1).unwrap_err(),
-        Error::NoSuchIndex { kind: "button", index: 1 }
+        Error::NoSuchIndex {
+            kind: "button",
+            index: 1
+        }
     ));
     assert!(matches!(
         profile.led_mut(1).unwrap_err(),
-        Error::NoSuchIndex { kind: "led", index: 1 }
+        Error::NoSuchIndex {
+            kind: "led",
+            index: 1
+        }
     ));
 }
 
@@ -231,7 +249,10 @@ fn an_out_of_range_resolution_selection_leaves_the_profile_clean() {
 fn report_rate_is_unsupported_when_the_device_lists_none() {
     let mut profile = Profile::new(0);
     let err = profile.set_report_rate(1000).unwrap_err();
-    assert!(matches!(err, Error::Unsupported("Report Rate")), "got {err:?}");
+    assert!(
+        matches!(err, Error::Unsupported("Report Rate")),
+        "got {err:?}"
+    );
     assert!(!profile.is_dirty);
 }
 
@@ -245,7 +266,16 @@ fn report_rate_must_be_one_of_the_listed_values() {
     assert!(profile.is_dirty);
 
     let err = profile.set_report_rate(750).unwrap_err();
-    assert!(matches!(err, Error::InvalidValue { field: "ReportRate", .. }), "got {err:?}");
+    assert!(
+        matches!(
+            err,
+            Error::InvalidValue {
+                field: "ReportRate",
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
     assert_eq!(profile.report_rate, 500, "the rejected value is not stored");
 }
 
@@ -276,7 +306,16 @@ fn a_negative_debounce_is_rejected_even_though_it_is_the_unsupported_sentinel() 
     profile.debounces = vec![2, 4, 8];
 
     let err = profile.set_debounce(-1).unwrap_err();
-    assert!(matches!(err, Error::InvalidValue { field: "Debounce", .. }), "got {err:?}");
+    assert!(
+        matches!(
+            err,
+            Error::InvalidValue {
+                field: "Debounce",
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
 }
 
 // ------------------------------------------------------------- Resolution ---
@@ -298,11 +337,22 @@ fn a_resolution_cannot_change_between_single_and_separate() {
     let mut res = Resolution::new(0, Dpi::Single(800), Vec::new());
     res.caps.separate_xy = true;
 
-    let err = res
-        .set_dpi(Dpi::Separate { x: 800, y: 400 })
-        .unwrap_err();
-    assert!(matches!(err, Error::InvalidValue { field: "Resolution", .. }), "got {err:?}");
-    assert_eq!(res.dpi, Dpi::Single(800), "the rejected value is not stored");
+    let err = res.set_dpi(Dpi::Separate { x: 800, y: 400 }).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::InvalidValue {
+                field: "Resolution",
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+    assert_eq!(
+        res.dpi,
+        Dpi::Single(800),
+        "the rejected value is not stored"
+    );
 }
 
 #[test]
@@ -331,7 +381,13 @@ fn a_dpi_outside_the_permitted_list_is_rejected_on_either_axis() {
     ] {
         let err = res.set_dpi(bad).unwrap_err();
         assert!(
-            matches!(err, Error::InvalidValue { field: "Resolution", .. }),
+            matches!(
+                err,
+                Error::InvalidValue {
+                    field: "Resolution",
+                    ..
+                }
+            ),
             "{bad:?} should be rejected, got {err:?}"
         );
     }
@@ -371,17 +427,39 @@ fn a_button_accepts_only_the_action_types_it_advertises() {
     assert_eq!(button.action, ButtonAction::Button(2));
 
     let err = button.set_action(ButtonAction::Key(30)).unwrap_err();
-    assert!(matches!(err, Error::InvalidValue { field: "Mapping", .. }), "got {err:?}");
-    assert_eq!(button.action, ButtonAction::Button(2), "unchanged after rejection");
+    assert!(
+        matches!(
+            err,
+            Error::InvalidValue {
+                field: "Mapping",
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+    assert_eq!(
+        button.action,
+        ButtonAction::Button(2),
+        "unchanged after rejection"
+    );
 }
 
 #[test]
 fn the_rejection_names_the_button_and_the_action_type() {
     let mut button = Button::new(7, vec![0]);
-    let message = button.set_action(ButtonAction::Key(30)).unwrap_err().to_string();
+    let message = button
+        .set_action(ButtonAction::Key(30))
+        .unwrap_err()
+        .to_string();
 
-    assert!(message.contains('7'), "should name the button, got {message:?}");
-    assert!(message.contains('3'), "should name action type 3, got {message:?}");
+    assert!(
+        message.contains('7'),
+        "should name the button, got {message:?}"
+    );
+    assert!(
+        message.contains('3'),
+        "should name action type 3, got {message:?}"
+    );
 }
 
 #[test]
@@ -413,8 +491,20 @@ fn a_macro_longer_than_the_device_limit_is_rejected() {
     let err = button
         .set_action(ButtonAction::Macro(too_long))
         .unwrap_err();
-    assert!(matches!(err, Error::InvalidValue { field: "Mapping", .. }), "got {err:?}");
-    assert!(err.to_string().contains('4'), "should name the length, got {err}");
+    assert!(
+        matches!(
+            err,
+            Error::InvalidValue {
+                field: "Mapping",
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+    assert!(
+        err.to_string().contains('4'),
+        "should name the length, got {err}"
+    );
 }
 
 #[test]
@@ -455,7 +545,10 @@ fn an_led_accepts_only_the_modes_it_advertises() {
     assert_eq!(led.mode, LedMode::Breathing);
 
     let err = led.set_mode(LedMode::Cycle).unwrap_err();
-    assert!(matches!(err, Error::InvalidValue { field: "Mode", .. }), "got {err:?}");
+    assert!(
+        matches!(err, Error::InvalidValue { field: "Mode", .. }),
+        "got {err:?}"
+    );
     assert_eq!(led.mode, LedMode::Breathing, "unchanged after rejection");
 }
 
@@ -492,7 +585,16 @@ fn effect_duration_is_capped_at_ten_seconds() {
     assert_eq!(led.effect_duration, 10_000);
 
     let err = led.set_effect_duration(10_001).unwrap_err();
-    assert!(matches!(err, Error::InvalidValue { field: "effect_duration", .. }), "got {err:?}");
+    assert!(
+        matches!(
+            err,
+            Error::InvalidValue {
+                field: "effect_duration",
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
     assert_eq!(led.effect_duration, 10_000);
 }
 
@@ -505,7 +607,16 @@ fn brightness_is_capped_at_a_byte() {
     assert_eq!(led.brightness, 255);
 
     let err = led.set_brightness(256).unwrap_err();
-    assert!(matches!(err, Error::InvalidValue { field: "Brightness", .. }), "got {err:?}");
+    assert!(
+        matches!(
+            err,
+            Error::InvalidValue {
+                field: "Brightness",
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
     assert_eq!(led.brightness, 255);
 }
 
@@ -557,7 +668,10 @@ fn a_change_to_any_child_makes_the_device_dirty() {
         (
             "resolution",
             (|p: &mut Profile| {
-                p.resolution_mut(0).unwrap().set_dpi(Dpi::Single(1600)).unwrap()
+                p.resolution_mut(0)
+                    .unwrap()
+                    .set_dpi(Dpi::Single(1600))
+                    .unwrap()
             }) as fn(&mut Profile),
         ),
         ("button", |p: &mut Profile| {
@@ -567,7 +681,10 @@ fn a_change_to_any_child_makes_the_device_dirty() {
                 .unwrap()
         }),
         ("led", |p: &mut Profile| {
-            p.led_mut(0).unwrap().set_color(Color::new(1, 2, 3)).unwrap()
+            p.led_mut(0)
+                .unwrap()
+                .set_color(Color::new(1, 2, 3))
+                .unwrap()
         }),
     ] {
         let mut device = device_with_profiles(1);

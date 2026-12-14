@@ -60,7 +60,12 @@ fn opcodes_match_the_kernel_headers() {
         ),
         (
             "HIDIOCGRDESC",
-            ioc(IOC_READ, HID, 0x02, size_of::<HidrawReportDescriptor>() as u32),
+            ioc(
+                IOC_READ,
+                HID,
+                0x02,
+                size_of::<HidrawReportDescriptor>() as u32,
+            ),
             0x9004_4802,
         ),
     ];
@@ -99,7 +104,11 @@ fn oversized_length_corrupts_the_opcode() {
     assert_eq!(IOC_SIZE_MAX, 16_383);
 
     let ok = ioc(IOC_READ, HID, 0x04, IOC_SIZE_MAX);
-    assert_eq!(ok >> IOC_DIRSHIFT, IOC_READ, "direction survives at the limit");
+    assert_eq!(
+        ok >> IOC_DIRSHIFT,
+        IOC_READ,
+        "direction survives at the limit"
+    );
 
     let overflowed = ioc(IOC_READ, HID, 0x04, IOC_SIZE_MAX + 1);
     assert_ne!(
@@ -184,7 +193,12 @@ fn the_descriptor_struct_fits_the_ioctl_size_field() {
     );
 
     // And the encoded opcode really does round-trip that size back out.
-    let req = ioc(IOC_READ, HID, 0x02, size_of::<HidrawReportDescriptor>() as u32);
+    let req = ioc(
+        IOC_READ,
+        HID,
+        0x02,
+        size_of::<HidrawReportDescriptor>() as u32,
+    );
     let encoded_size = (req >> IOC_SIZESHIFT) & IOC_SIZE_MAX;
     assert_eq!(encoded_size, 4100);
 }
@@ -257,13 +271,20 @@ fn a_poll_timeout_saturates_instead_of_wrapping() {
         (a_year_in_ms as u32) as i32 > 0,
         "sanity: a year does not itself wrap negative"
     );
-    assert_eq!(poll_timeout_ms(Duration::from_secs(60 * 60 * 24 * 365)), libc::c_int::MAX);
+    assert_eq!(
+        poll_timeout_ms(Duration::from_secs(60 * 60 * 24 * 365)),
+        libc::c_int::MAX
+    );
 }
 
 /// Under a millisecond. 0 or 1 are both fine; -1 is not.
 #[test]
 fn a_sub_millisecond_remainder_does_not_become_infinite() {
-    for remaining in [Duration::from_nanos(1), Duration::from_micros(500), Duration::from_micros(999)] {
+    for remaining in [
+        Duration::from_nanos(1),
+        Duration::from_micros(500),
+        Duration::from_micros(999),
+    ] {
         let ms = poll_timeout_ms(remaining);
         assert!(
             ms == 0 || ms == 1,

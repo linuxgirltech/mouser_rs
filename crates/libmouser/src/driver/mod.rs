@@ -10,18 +10,23 @@ use crate::device::Device;
 use crate::driver::c18::C18Driver;
 use crate::driver::hidpp20::Hidpp20Driver;
 use crate::driver::keychron::KeychronDriver;
-use crate::error::{Result, Error};
+use crate::error::{Error, Result};
 use crate::hid::HidrawDevice;
 
 pub mod c18;
 pub mod hidpp20;
 pub mod keychron;
+pub mod receiver;
 
 /// What a driver can look at while probing. It may talk to the node.
 pub struct ProbeContext<'a> {
     /// The database entry that matched this hardware.
     pub entry: &'a DeviceEntry,
     pub hidraw: &'a mut HidrawDevice,
+    /// `None` when the device has the node to itself. `Some(1..=6)` when it
+    /// sits behind a receiver that shares one node between paired devices;
+    /// for HID++ that's the device index. Drivers without receivers ignore it.
+    pub slot: Option<u8>,
 }
 
 /// Probing produced a usable device.
@@ -52,7 +57,12 @@ pub trait DeviceBackend: Send + Sync {
     }
 
     /// Switch now rather than at commit, if the device can. Defaults to staging it.
-    fn set_active_profile(&mut self, device: &mut Device, hidraw: &mut HidrawDevice, index: u32) -> Result<()> {
+    fn set_active_profile(
+        &mut self,
+        device: &mut Device,
+        hidraw: &mut HidrawDevice,
+        index: u32,
+    ) -> Result<()> {
         let _ = hidraw;
         device.set_active_profile(index)
     }
@@ -90,13 +100,22 @@ impl DriverRegistry {
         self.drivers.keys().copied()
     }
 
-    /// Probe `hidraw` with whichever driver `entry` names.
-    pub fn probe(&self, entry: &DeviceEntry, hidraw: &mut HidrawDevice) -> Result<ProbeResult> {
+    /// Probe `hidraw` with whichever driver `entry` names. `slot` as in [`ProbeContext`].
+    pub fn probe(
+        &self,
+        entry: &DeviceEntry,
+        hidraw: &mut HidrawDevice,
+        slot: Option<u8>,
+    ) -> Result<ProbeResult> {
         let driver = self
             .get(&entry.driver)
             .ok_or_else(|| Error::UnknownDriver(entry.driver.clone()))?;
 
-        driver.probe(ProbeContext {entry, hidraw})
+        driver.probe(ProbeContext {
+            entry,
+            hidraw,
+            slot,
+        })
     }
 }
 

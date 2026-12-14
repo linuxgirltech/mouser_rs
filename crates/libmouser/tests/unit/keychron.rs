@@ -17,65 +17,65 @@ use crate::types::{ActionType, BusType, Dpi};
 /// Base info on profile 1, 2000 Hz, stage 3 of 5 at 2400, lift-off 2.0 mm.
 /// Only the decoded prefix; the rest of the report was zero.
 const BASE_INFO_2000HZ: [u8; 20] = [
-    0x06, 0x00, 0x32, 0x32, 0x02, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0x88, 0x13,
-    0x1e, 0x05, 0x03, 0x78, 0xe3,
+    0x06, 0x00, 0x32, 0x32, 0x02, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0x88, 0x13, 0x1e,
+    0x05, 0x03, 0x78, 0xe3,
 ];
 
 /// One click later at 1000 Hz. Only bytes 2 and 3 move.
 const BASE_INFO_1000HZ: [u8; 20] = [
-    0x06, 0x00, 0x22, 0x22, 0x02, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0x88, 0x13,
-    0x1e, 0x05, 0x03, 0x78, 0xe3,
+    0x06, 0x00, 0x22, 0x22, 0x02, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0x88, 0x13, 0x1e,
+    0x05, 0x03, 0x78, 0xe3,
 ];
 
 /// Lift-off 2.0 to 1.0 mm. Only byte 15 moves, `1e` to `1d`.
 const BASE_INFO_LOD_1MM: [u8; 20] = [
-    0x06, 0x00, 0x32, 0x32, 0x02, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0x88, 0x13,
-    0x1d, 0x05, 0x03, 0x78, 0xe3,
+    0x06, 0x00, 0x32, 0x32, 0x02, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0x88, 0x13, 0x1d,
+    0x05, 0x03, 0x78, 0xe3,
 ];
 
 /// Profile 2. Byte 1 goes `00` to `01`; each profile has its own rate and lift-off.
 const BASE_INFO_PROFILE_2: [u8; 20] = [
-    0x06, 0x01, 0x22, 0x22, 0x02, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0x88, 0x13,
-    0x15, 0x05, 0x03, 0x78, 0xe3,
+    0x06, 0x01, 0x22, 0x22, 0x02, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0x88, 0x13, 0x15,
+    0x05, 0x03, 0x78, 0xe3,
 ];
 
 // 2026-12-05, labelled with kcMark. Active stage 4 (index 3) throughout.
 
 /// All three sensor toggles on, lift-off 2.0 mm. Byte 19 is `e4` now.
 const BASE_INFO_DEC05: [u8; 20] = [
-    0x06, 0x00, 0x33, 0x33, 0x03, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0x88, 0x13,
-    0x1e, 0x05, 0x03, 0x78, 0xe4,
+    0x06, 0x00, 0x33, 0x33, 0x03, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0x88, 0x13, 0x1e,
+    0x05, 0x03, 0x78, 0xe4,
 ];
 
 /// "lod -> 0.7 mm": byte 15 `1e` to `1f`.
 const BASE_INFO_LOD_07MM: [u8; 20] = [
-    0x06, 0x00, 0x33, 0x33, 0x03, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0x88, 0x13,
-    0x1f, 0x05, 0x03, 0x78, 0xe4,
+    0x06, 0x00, 0x33, 0x33, 0x03, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0x88, 0x13, 0x1f,
+    0x05, 0x03, 0x78, 0xe4,
 ];
 
 /// "ripple -> off": byte 15 `1e` to `1a`.
 const BASE_INFO_RIPPLE_OFF: [u8; 20] = [
-    0x06, 0x00, 0x33, 0x33, 0x03, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0x88, 0x13,
-    0x1a, 0x05, 0x03, 0x78, 0xe4,
+    0x06, 0x00, 0x33, 0x33, 0x03, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0x88, 0x13, 0x1a,
+    0x05, 0x03, 0x78, 0xe4,
 ];
 
 /// "angle snap -> off": byte 15 `1e` to `16`.
 const BASE_INFO_ANGLE_SNAP_OFF: [u8; 20] = [
-    0x06, 0x00, 0x33, 0x33, 0x03, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0x88, 0x13,
-    0x16, 0x05, 0x03, 0x78, 0xe4,
+    0x06, 0x00, 0x33, 0x33, 0x03, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0x88, 0x13, 0x16,
+    0x05, 0x03, 0x78, 0xe4,
 ];
 
 /// "motion sync -> off": byte 15 `1e` to `0e`.
 const BASE_INFO_MOTION_SYNC_OFF: [u8; 20] = [
-    0x06, 0x00, 0x33, 0x33, 0x03, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0x88, 0x13,
-    0x0e, 0x05, 0x03, 0x78, 0xe4,
+    0x06, 0x00, 0x33, 0x33, 0x03, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0x88, 0x13, 0x0e,
+    0x05, 0x03, 0x78, 0xe4,
 ];
 
 /// After `40 02 02 02 78 05 08 07 60 09 80 0c 88 13 03` (first session that
 /// day, unlabelled but unambiguous: the only `40` with count 3).
 const BASE_INFO_3_STAGES: [u8; 20] = [
-    0x06, 0x00, 0x32, 0x32, 0x02, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x60, 0x09, 0x60, 0x09,
-    0x1e, 0x03, 0x03, 0x78, 0xe4,
+    0x06, 0x00, 0x32, 0x32, 0x02, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x60, 0x09, 0x60, 0x09, 0x1e,
+    0x03, 0x03, 0x78, 0xe4,
 ];
 
 /// `OP_GET_DESCRIPTOR` reply, on `REPORT_SHORT_IN`.
@@ -85,20 +85,20 @@ const DESCRIPTOR_REPLY: [u8; 11] = [
 
 /// The configurator's `OP_SET_DPI` for stage 3, 2400 to 2450. All 20 bytes.
 const SET_DPI_2450: [u8; SHORT_LEN] = [
-    0x40, 0x02, 0x02, 0x02, 0x78, 0x05, 0x08, 0x07, 0x92, 0x09, 0x80, 0x0c, 0x88, 0x13, 0x05,
-    0x00, 0x00, 0x00, 0x00, 0x00,
+    0x40, 0x02, 0x02, 0x02, 0x78, 0x05, 0x08, 0x07, 0x92, 0x09, 0x80, 0x0c, 0x88, 0x13, 0x05, 0x00,
+    0x00, 0x00, 0x00, 0x00,
 ];
 
 /// `OP_SET_POLLING_RATE` for index 2 (1000 Hz).
 const SET_POLLING_1000: [u8; SHORT_LEN] = [
-    0x41, 0x02, 0x02, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00,
+    0x41, 0x02, 0x02, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00,
 ];
 
 /// `OP_SET_PROFILE`, index 1 of 5.
 const SET_PROFILE_2: [u8; SHORT_LEN] = [
-    0x0e, 0x01, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00,
+    0x0e, 0x01, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00,
 ];
 
 /// Acknowledgement of the DPI write, on `REPORT_SHORT_IN`.
@@ -147,49 +147,48 @@ fn a_vendor_page_range_check_would_be_wrong_here_too() {
 
 /// Pages 0x01 0x09 0x0C, report 1: the boot mouse.
 const M5_8K_BOOT_MOUSE: [u8; 81] = [
-    0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19,
-    0x01, 0x29, 0x05, 0x15, 0x00, 0x25, 0x01, 0x95, 0x05, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01,
-    0x75, 0x03, 0x81, 0x01, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x16, 0x01, 0x80, 0x26, 0xff,
-    0x7f, 0x75, 0x10, 0x95, 0x02, 0x81, 0x06, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08,
-    0x95, 0x01, 0x81, 0x06, 0x05, 0x0c, 0x0a, 0x38, 0x02, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08,
-    0x95, 0x01, 0x81, 0x06, 0xc0, 0xc0,
+    0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19, 0x01,
+    0x29, 0x05, 0x15, 0x00, 0x25, 0x01, 0x95, 0x05, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x03,
+    0x81, 0x01, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x16, 0x01, 0x80, 0x26, 0xff, 0x7f, 0x75, 0x10,
+    0x95, 0x02, 0x81, 0x06, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06,
+    0x05, 0x0c, 0x0a, 0x38, 0x02, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0xc0,
+    0xc0,
 ];
 
 /// Pages 0x01 0x07 0x08 0x0C, reports 7 and 0x0C: keyboard and consumer keys.
 const M5_8K_KEYBOARD: [u8; 85] = [
-    0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x07, 0x75, 0x01, 0x95, 0x08, 0x15, 0x00, 0x25,
-    0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x81, 0x02, 0x75, 0x01, 0x95, 0x05, 0x05, 0x08,
-    0x19, 0x01, 0x29, 0x05, 0x91, 0x02, 0x75, 0x03, 0x95, 0x01, 0x91, 0x03, 0x75, 0x08, 0x95,
-    0x06, 0x15, 0x00, 0x26, 0xff, 0x00, 0x05, 0x07, 0x19, 0x00, 0x29, 0xff, 0x81, 0x00, 0xc0,
-    0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x0c, 0x75, 0x10, 0x95, 0x01, 0x15, 0x00, 0x26,
-    0x80, 0x03, 0x19, 0x00, 0x2a, 0x80, 0x03, 0x81, 0x00, 0xc0,
+    0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x07, 0x75, 0x01, 0x95, 0x08, 0x15, 0x00, 0x25, 0x01,
+    0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x81, 0x02, 0x75, 0x01, 0x95, 0x05, 0x05, 0x08, 0x19, 0x01,
+    0x29, 0x05, 0x91, 0x02, 0x75, 0x03, 0x95, 0x01, 0x91, 0x03, 0x75, 0x08, 0x95, 0x06, 0x15, 0x00,
+    0x26, 0xff, 0x00, 0x05, 0x07, 0x19, 0x00, 0x29, 0xff, 0x81, 0x00, 0xc0, 0x05, 0x0c, 0x09, 0x01,
+    0xa1, 0x01, 0x85, 0x0c, 0x75, 0x10, 0x95, 0x01, 0x15, 0x00, 0x26, 0x80, 0x03, 0x19, 0x00, 0x2a,
+    0x80, 0x03, 0x81, 0x00, 0xc0,
 ];
 
 /// Page 0x8C, reports 0xB1/0xB2: the 2.4G receiver bridge.
 const M5_8K_BRIDGE: [u8; 37] = [
-    0x05, 0x8c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0xb1, 0x09, 0x02, 0x15, 0x00, 0x26, 0xff, 0x00,
-    0x75, 0x08, 0x95, 0x20, 0x81, 0x02, 0x85, 0xb2, 0x09, 0x03, 0x95, 0x20, 0x75, 0x08, 0x15,
-    0x00, 0x26, 0xff, 0x00, 0x91, 0x02, 0xc0,
+    0x05, 0x8c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0xb1, 0x09, 0x02, 0x15, 0x00, 0x26, 0xff, 0x00, 0x75,
+    0x08, 0x95, 0x20, 0x81, 0x02, 0x85, 0xb2, 0x09, 0x03, 0x95, 0x20, 0x75, 0x08, 0x15, 0x00, 0x26,
+    0xff, 0x00, 0x91, 0x02, 0xc0,
 ];
 
 /// Page 0xFFC1, reports 0xB3..=0xB6: the config channel.
 const M5_8K_CONFIG: [u8; 47] = [
-    0x06, 0xc1, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x15, 0x00, 0x26, 0xff, 0x00, 0x75, 0x08, 0x85,
-    0xb4, 0x09, 0x02, 0x95, 0x3f, 0x81, 0x02, 0x85, 0xb3, 0x09, 0x03, 0x95, 0x3f, 0x91, 0x02,
-    0x85, 0xb5, 0x09, 0x04, 0x95, 0x14, 0x91, 0x02, 0x85, 0xb6, 0x09, 0x07, 0x95, 0x14, 0x81,
-    0x02, 0xc0,
+    0x06, 0xc1, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x15, 0x00, 0x26, 0xff, 0x00, 0x75, 0x08, 0x85, 0xb4,
+    0x09, 0x02, 0x95, 0x3f, 0x81, 0x02, 0x85, 0xb3, 0x09, 0x03, 0x95, 0x3f, 0x91, 0x02, 0x85, 0xb5,
+    0x09, 0x04, 0x95, 0x14, 0x91, 0x02, 0x85, 0xb6, 0x09, 0x07, 0x95, 0x14, 0x81, 0x02, 0xc0,
 ];
 
 /// Pages 0xFF0B and 0xFF02, reports 0x14 and 0x2A..=0x2D. Unused; note the
 /// 4-byte logical min/max (`17 ..`, `27 ..`).
 const M5_8K_VENDOR: [u8; 103] = [
-    0x06, 0x0b, 0xff, 0x0a, 0x04, 0x01, 0xa1, 0x01, 0x15, 0x00, 0x26, 0xff, 0x00, 0x75, 0x08,
-    0x95, 0x3c, 0x85, 0x2a, 0x09, 0x60, 0x82, 0x02, 0x01, 0x09, 0x61, 0x92, 0x02, 0x01, 0x09,
-    0x62, 0xb2, 0x02, 0x01, 0x85, 0x2b, 0x09, 0x65, 0xb2, 0x02, 0x01, 0x17, 0x00, 0x00, 0x00,
-    0x80, 0x27, 0xff, 0xff, 0xff, 0x7f, 0x75, 0x20, 0x95, 0x04, 0x85, 0x2c, 0x19, 0x66, 0x29,
-    0x69, 0x81, 0x02, 0x85, 0x2d, 0x19, 0x8a, 0x29, 0x8d, 0x81, 0x02, 0x19, 0x8e, 0x29, 0x91,
-    0x91, 0x02, 0xc0, 0x06, 0x02, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x14, 0x19, 0x00, 0x29,
-    0xff, 0x15, 0x00, 0x26, 0xff, 0x00, 0x75, 0x08, 0x95, 0x14, 0xb1, 0x02, 0xc0,
+    0x06, 0x0b, 0xff, 0x0a, 0x04, 0x01, 0xa1, 0x01, 0x15, 0x00, 0x26, 0xff, 0x00, 0x75, 0x08, 0x95,
+    0x3c, 0x85, 0x2a, 0x09, 0x60, 0x82, 0x02, 0x01, 0x09, 0x61, 0x92, 0x02, 0x01, 0x09, 0x62, 0xb2,
+    0x02, 0x01, 0x85, 0x2b, 0x09, 0x65, 0xb2, 0x02, 0x01, 0x17, 0x00, 0x00, 0x00, 0x80, 0x27, 0xff,
+    0xff, 0xff, 0x7f, 0x75, 0x20, 0x95, 0x04, 0x85, 0x2c, 0x19, 0x66, 0x29, 0x69, 0x81, 0x02, 0x85,
+    0x2d, 0x19, 0x8a, 0x29, 0x8d, 0x81, 0x02, 0x19, 0x8e, 0x29, 0x91, 0x91, 0x02, 0xc0, 0x06, 0x02,
+    0xff, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x14, 0x19, 0x00, 0x29, 0xff, 0x15, 0x00, 0x26, 0xff, 0x00,
+    0x75, 0x08, 0x95, 0x14, 0xb1, 0x02, 0xc0,
 ];
 
 fn parsed(name: &str, bytes: &[u8]) -> ReportDescriptor {
@@ -220,7 +219,10 @@ fn the_config_page_without_report_b3_is_not_claimed() {
         0x06, 0xc1, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x85, 0xb5, 0x09, 0x04, 0x95, 0x14, 0x75, 0x08,
         0x91, 0x02, 0xc0,
     ];
-    assert!(!Keychron::is_config_descriptor(&parsed("page only", &PAGE_ONLY)));
+    assert!(!Keychron::is_config_descriptor(&parsed(
+        "page only",
+        &PAGE_ONLY
+    )));
 }
 
 /// Synthetic: report 0xB3 on the bridge's page 0x8C. The report alone isn't
@@ -231,7 +233,10 @@ fn report_b3_on_another_page_is_not_claimed() {
         0x05, 0x8c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0xb3, 0x09, 0x03, 0x95, 0x20, 0x75, 0x08, 0x91,
         0x02, 0xc0,
     ];
-    assert!(!Keychron::is_config_descriptor(&parsed("report only", &REPORT_ONLY)));
+    assert!(!Keychron::is_config_descriptor(&parsed(
+        "report only",
+        &REPORT_ONLY
+    )));
 }
 
 // The M6's three nodes (2026-12-10, fw 1.0.7, wired) and, as a Keychron that
@@ -239,69 +244,67 @@ fn report_b3_on_another_page_is_not_claimed() {
 
 /// Pages 0x01 0x09 0x0C, report 1: the boot mouse.
 const M6_MOUSE: [u8; 81] = [
-    0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19,
-    0x01, 0x29, 0x05, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x05, 0x81, 0x02, 0x75, 0x03,
-    0x95, 0x01, 0x81, 0x01, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x16, 0x01, 0x80, 0x26, 0xff,
-    0x7f, 0x75, 0x10, 0x95, 0x02, 0x81, 0x06, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08,
-    0x95, 0x01, 0x81, 0x06, 0x05, 0x0c, 0x0a, 0x38, 0x02, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08,
-    0x95, 0x01, 0x81, 0x06, 0xc0, 0xc0,
+    0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19, 0x01,
+    0x29, 0x05, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x05, 0x81, 0x02, 0x75, 0x03, 0x95, 0x01,
+    0x81, 0x01, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x16, 0x01, 0x80, 0x26, 0xff, 0x7f, 0x75, 0x10,
+    0x95, 0x02, 0x81, 0x06, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06,
+    0x05, 0x0c, 0x0a, 0x38, 0x02, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0xc0,
+    0xc0,
 ];
 
 /// Pages 0x01 0x07 0x08 0x0C, reports 2 and 3: keyboard and consumer keys.
 const M6_KEYBOARD: [u8; 92] = [
-    0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x02, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15,
-    0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x95, 0x01, 0x75, 0x08, 0x81, 0x01,
-    0x95, 0x05, 0x75, 0x01, 0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x91, 0x02, 0x95, 0x01, 0x75,
-    0x03, 0x91, 0x01, 0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x26, 0xf1, 0x00, 0x05, 0x07, 0x19,
-    0x00, 0x2a, 0xf1, 0x00, 0x81, 0x00, 0xc0, 0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x03,
-    0x75, 0x10, 0x95, 0x01, 0x15, 0x01, 0x26, 0x8c, 0x03, 0x19, 0x01, 0x2a, 0x8c, 0x03, 0x81,
-    0x00, 0xc0,
+    0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x02, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0x00,
+    0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x95, 0x01, 0x75, 0x08, 0x81, 0x01, 0x95, 0x05,
+    0x75, 0x01, 0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x91, 0x02, 0x95, 0x01, 0x75, 0x03, 0x91, 0x01,
+    0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x26, 0xf1, 0x00, 0x05, 0x07, 0x19, 0x00, 0x2a, 0xf1, 0x00,
+    0x81, 0x00, 0xc0, 0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x03, 0x75, 0x10, 0x95, 0x01, 0x15,
+    0x01, 0x26, 0x8c, 0x03, 0x19, 0x01, 0x2a, 0x8c, 0x03, 0x81, 0x00, 0xc0,
 ];
 
 /// Page 0x8C: B1 in, B2 out, feature 0x51 (20), 0x52 (64), 0x53 (1000),
 /// input 0x54. The config channel; B1/B2 are the same IDs as the M5 8K's bridge.
 const M6_CONFIG: [u8; 115] = [
-    0x05, 0x8c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0xb1, 0x09, 0x02, 0x15, 0x00, 0x26, 0xff, 0x00,
-    0x75, 0x08, 0x95, 0x20, 0x81, 0x02, 0x85, 0xb2, 0x09, 0x03, 0x95, 0x20, 0x75, 0x08, 0x15,
-    0x00, 0x26, 0xff, 0x00, 0x91, 0x02, 0x85, 0x51, 0x09, 0x04, 0x15, 0x00, 0x26, 0xff, 0x00,
-    0x19, 0x01, 0x2a, 0xff, 0x00, 0x75, 0x08, 0x96, 0x14, 0x00, 0xb1, 0x02, 0x85, 0x52, 0x09,
-    0x05, 0x15, 0x00, 0x26, 0xff, 0x00, 0x19, 0x01, 0x2a, 0xff, 0x00, 0x75, 0x08, 0x96, 0x40,
-    0x00, 0xb1, 0x02, 0x85, 0x53, 0x09, 0x06, 0x15, 0x00, 0x26, 0xff, 0x00, 0x19, 0x01, 0x2a,
-    0x40, 0x00, 0x75, 0x08, 0x96, 0xe8, 0x03, 0xb1, 0x02, 0x85, 0x54, 0x15, 0x00, 0x26, 0xff,
-    0x00, 0x09, 0x07, 0x75, 0x08, 0x95, 0x14, 0x81, 0x02, 0xc0,
+    0x05, 0x8c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0xb1, 0x09, 0x02, 0x15, 0x00, 0x26, 0xff, 0x00, 0x75,
+    0x08, 0x95, 0x20, 0x81, 0x02, 0x85, 0xb2, 0x09, 0x03, 0x95, 0x20, 0x75, 0x08, 0x15, 0x00, 0x26,
+    0xff, 0x00, 0x91, 0x02, 0x85, 0x51, 0x09, 0x04, 0x15, 0x00, 0x26, 0xff, 0x00, 0x19, 0x01, 0x2a,
+    0xff, 0x00, 0x75, 0x08, 0x96, 0x14, 0x00, 0xb1, 0x02, 0x85, 0x52, 0x09, 0x05, 0x15, 0x00, 0x26,
+    0xff, 0x00, 0x19, 0x01, 0x2a, 0xff, 0x00, 0x75, 0x08, 0x96, 0x40, 0x00, 0xb1, 0x02, 0x85, 0x53,
+    0x09, 0x06, 0x15, 0x00, 0x26, 0xff, 0x00, 0x19, 0x01, 0x2a, 0x40, 0x00, 0x75, 0x08, 0x96, 0xe8,
+    0x03, 0xb1, 0x02, 0x85, 0x54, 0x15, 0x00, 0x26, 0xff, 0x00, 0x09, 0x07, 0x75, 0x08, 0x95, 0x14,
+    0x81, 0x02, 0xc0,
 ];
 
 /// Pages 0x01 0x07 0x08, unnumbered: boot keyboard.
 const Q13_MAX_KEYBOARD: [u8; 68] = [
-    0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0x00, 0x25,
-    0x01, 0x95, 0x08, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x08, 0x81, 0x01, 0x05, 0x07,
-    0x19, 0x00, 0x29, 0xff, 0x15, 0x00, 0x26, 0xff, 0x00, 0x95, 0x06, 0x75, 0x08, 0x81, 0x00,
-    0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x15, 0x00, 0x25, 0x01, 0x95, 0x05, 0x75, 0x01, 0x91,
-    0x02, 0x95, 0x01, 0x75, 0x03, 0x91, 0x01, 0xc0,
+    0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0x00, 0x25, 0x01,
+    0x95, 0x08, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x08, 0x81, 0x01, 0x05, 0x07, 0x19, 0x00,
+    0x29, 0xff, 0x15, 0x00, 0x26, 0xff, 0x00, 0x95, 0x06, 0x75, 0x08, 0x81, 0x00, 0x05, 0x08, 0x19,
+    0x01, 0x29, 0x05, 0x15, 0x00, 0x25, 0x01, 0x95, 0x05, 0x75, 0x01, 0x91, 0x02, 0x95, 0x01, 0x75,
+    0x03, 0x91, 0x01, 0xc0,
 ];
 
 /// Page 0xFF60, unnumbered: VIA raw HID.
 const Q13_MAX_VIA: [u8; 34] = [
-    0x06, 0x60, 0xff, 0x09, 0x61, 0xa1, 0x01, 0x09, 0x62, 0x15, 0x00, 0x26, 0xff, 0x00, 0x95,
-    0x20, 0x75, 0x08, 0x81, 0x02, 0x09, 0x63, 0x15, 0x00, 0x26, 0xff, 0x00, 0x95, 0x20, 0x75,
-    0x08, 0x91, 0x02, 0xc0,
+    0x06, 0x60, 0xff, 0x09, 0x61, 0xa1, 0x01, 0x09, 0x62, 0x15, 0x00, 0x26, 0xff, 0x00, 0x95, 0x20,
+    0x75, 0x08, 0x81, 0x02, 0x09, 0x63, 0x15, 0x00, 0x26, 0xff, 0x00, 0x95, 0x20, 0x75, 0x08, 0x91,
+    0x02, 0xc0,
 ];
 
 /// Pages 0x01 0x09 0x0C 0x07 0x08, reports 2 3 4 6: mouse, consumer, NKRO.
 const Q13_MAX_COMBO: [u8; 182] = [
-    0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x02, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19,
-    0x01, 0x29, 0x08, 0x15, 0x00, 0x25, 0x01, 0x95, 0x08, 0x75, 0x01, 0x81, 0x02, 0x05, 0x01,
-    0x09, 0x30, 0x09, 0x31, 0x15, 0x81, 0x25, 0x7f, 0x95, 0x02, 0x75, 0x08, 0x81, 0x06, 0x09,
-    0x38, 0x15, 0x81, 0x25, 0x7f, 0x95, 0x01, 0x75, 0x08, 0x81, 0x06, 0x05, 0x0c, 0x0a, 0x38,
-    0x02, 0x15, 0x81, 0x25, 0x7f, 0x95, 0x01, 0x75, 0x08, 0x81, 0x06, 0xc0, 0xc0, 0x05, 0x01,
-    0x09, 0x80, 0xa1, 0x01, 0x85, 0x03, 0x19, 0x01, 0x2a, 0xb7, 0x00, 0x15, 0x01, 0x26, 0xb7,
-    0x00, 0x95, 0x01, 0x75, 0x10, 0x81, 0x00, 0xc0, 0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x85,
-    0x04, 0x19, 0x01, 0x2a, 0xa0, 0x02, 0x15, 0x01, 0x26, 0xa0, 0x02, 0x95, 0x01, 0x75, 0x10,
-    0x81, 0x00, 0xc0, 0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x06, 0x05, 0x07, 0x19, 0xe0,
-    0x29, 0xe7, 0x15, 0x00, 0x25, 0x01, 0x95, 0x08, 0x75, 0x01, 0x81, 0x02, 0x05, 0x07, 0x19,
-    0x00, 0x29, 0xef, 0x15, 0x00, 0x25, 0x01, 0x95, 0xf0, 0x75, 0x01, 0x81, 0x02, 0x05, 0x08,
-    0x19, 0x01, 0x29, 0x05, 0x95, 0x05, 0x75, 0x01, 0x91, 0x02, 0x95, 0x01, 0x75, 0x03, 0x91,
-    0x01, 0xc0,
+    0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x02, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19, 0x01,
+    0x29, 0x08, 0x15, 0x00, 0x25, 0x01, 0x95, 0x08, 0x75, 0x01, 0x81, 0x02, 0x05, 0x01, 0x09, 0x30,
+    0x09, 0x31, 0x15, 0x81, 0x25, 0x7f, 0x95, 0x02, 0x75, 0x08, 0x81, 0x06, 0x09, 0x38, 0x15, 0x81,
+    0x25, 0x7f, 0x95, 0x01, 0x75, 0x08, 0x81, 0x06, 0x05, 0x0c, 0x0a, 0x38, 0x02, 0x15, 0x81, 0x25,
+    0x7f, 0x95, 0x01, 0x75, 0x08, 0x81, 0x06, 0xc0, 0xc0, 0x05, 0x01, 0x09, 0x80, 0xa1, 0x01, 0x85,
+    0x03, 0x19, 0x01, 0x2a, 0xb7, 0x00, 0x15, 0x01, 0x26, 0xb7, 0x00, 0x95, 0x01, 0x75, 0x10, 0x81,
+    0x00, 0xc0, 0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x04, 0x19, 0x01, 0x2a, 0xa0, 0x02, 0x15,
+    0x01, 0x26, 0xa0, 0x02, 0x95, 0x01, 0x75, 0x10, 0x81, 0x00, 0xc0, 0x05, 0x01, 0x09, 0x06, 0xa1,
+    0x01, 0x85, 0x06, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0x00, 0x25, 0x01, 0x95, 0x08, 0x75,
+    0x01, 0x81, 0x02, 0x05, 0x07, 0x19, 0x00, 0x29, 0xef, 0x15, 0x00, 0x25, 0x01, 0x95, 0xf0, 0x75,
+    0x01, 0x81, 0x02, 0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x95, 0x05, 0x75, 0x01, 0x91, 0x02, 0x95,
+    0x01, 0x75, 0x03, 0x91, 0x01, 0xc0,
 ];
 
 /// The M5 8K's five: only the config node, and it's the 8K dialect.
@@ -315,7 +318,11 @@ fn config_dialect_finds_the_8k_node_among_the_m5s_five() {
         ("vendor", &M5_8K_VENDOR, None),
     ];
     for (name, bytes, expected) in nodes {
-        assert_eq!(Keychron::config_dialect(&parsed(name, bytes)), expected, "M5 8K {name}");
+        assert_eq!(
+            Keychron::config_dialect(&parsed(name, bytes)),
+            expected,
+            "M5 8K {name}"
+        );
     }
 }
 
@@ -328,7 +335,11 @@ fn config_dialect_finds_the_1k_node_among_the_m6s_three() {
         ("config", &M6_CONFIG, Some(Dialect::OneK)),
     ];
     for (name, bytes, expected) in nodes {
-        assert_eq!(Keychron::config_dialect(&parsed(name, bytes)), expected, "M6 {name}");
+        assert_eq!(
+            Keychron::config_dialect(&parsed(name, bytes)),
+            expected,
+            "M6 {name}"
+        );
     }
 }
 
@@ -338,7 +349,10 @@ fn config_dialect_finds_the_1k_node_among_the_m6s_three() {
 #[test]
 fn the_m5s_bridge_is_not_a_1k_node() {
     let bridge = parsed("M5 8K bridge", &M5_8K_BRIDGE);
-    assert!(bridge.has_usage_page(0x008c), "precondition: same page as the M6's");
+    assert!(
+        bridge.has_usage_page(0x008c),
+        "precondition: same page as the M6's"
+    );
     assert_eq!(Keychron::config_dialect(&bridge), None);
 }
 
@@ -351,7 +365,11 @@ fn a_keychron_keyboards_nodes_are_never_claimed() {
         ("combo", &Q13_MAX_COMBO),
     ];
     for (name, bytes) in nodes {
-        assert_eq!(Keychron::config_dialect(&parsed(name, bytes)), None, "Q13 Max {name}");
+        assert_eq!(
+            Keychron::config_dialect(&parsed(name, bytes)),
+            None,
+            "Q13 Max {name}"
+        );
     }
 }
 
@@ -360,25 +378,41 @@ fn a_keychron_keyboards_nodes_are_never_claimed() {
 #[test]
 fn half_a_rule_is_no_dialect() {
     let cases: [(&str, &[u8]); 4] = [
-        ("0xFFC1, only B5", &[
-            0x06, 0xc1, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x85, 0xb5, 0x09, 0x04, 0x95, 0x14, 0x75,
-            0x08, 0x91, 0x02, 0xc0,
-        ]),
-        ("B3 on 0x8C", &[
-            0x05, 0x8c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0xb3, 0x09, 0x03, 0x95, 0x20, 0x75, 0x08,
-            0x91, 0x02, 0xc0,
-        ]),
-        ("0x8C, 0x52 but no 0x51", &[
-            0x05, 0x8c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x52, 0x09, 0x05, 0x95, 0x40, 0x75, 0x08,
-            0xb1, 0x02, 0xc0,
-        ]),
-        ("0x51 on 0xFF00", &[
-            0x06, 0x00, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x51, 0x09, 0x04, 0x95, 0x14, 0x75,
-            0x08, 0xb1, 0x02, 0xc0,
-        ]),
+        (
+            "0xFFC1, only B5",
+            &[
+                0x06, 0xc1, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x85, 0xb5, 0x09, 0x04, 0x95, 0x14, 0x75,
+                0x08, 0x91, 0x02, 0xc0,
+            ],
+        ),
+        (
+            "B3 on 0x8C",
+            &[
+                0x05, 0x8c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0xb3, 0x09, 0x03, 0x95, 0x20, 0x75, 0x08,
+                0x91, 0x02, 0xc0,
+            ],
+        ),
+        (
+            "0x8C, 0x52 but no 0x51",
+            &[
+                0x05, 0x8c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x52, 0x09, 0x05, 0x95, 0x40, 0x75, 0x08,
+                0xb1, 0x02, 0xc0,
+            ],
+        ),
+        (
+            "0x51 on 0xFF00",
+            &[
+                0x06, 0x00, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x51, 0x09, 0x04, 0x95, 0x14, 0x75,
+                0x08, 0xb1, 0x02, 0xc0,
+            ],
+        ),
     ];
     for (name, bytes) in cases {
-        assert_eq!(Keychron::config_dialect(&parsed(name, bytes)), None, "{name}");
+        assert_eq!(
+            Keychron::config_dialect(&parsed(name, bytes)),
+            None,
+            "{name}"
+        );
     }
 }
 
@@ -524,7 +558,10 @@ fn args_that_do_not_fit_are_rejected() {
 #[test]
 fn an_ack_is_recognised_by_marker_status_and_opcode() {
     assert!(is_ack_for(&ACK_SET_DPI, OP_SET_DPI));
-    assert!(!is_ack_for(&ACK_SET_DPI, OP_SET_POLLING_RATE), "wrong opcode");
+    assert!(
+        !is_ack_for(&ACK_SET_DPI, OP_SET_POLLING_RATE),
+        "wrong opcode"
+    );
 
     let mut not_an_ack = ACK_SET_DPI;
     not_an_ack[0] = 0x40;
@@ -641,7 +678,10 @@ fn only_the_sensor_byte_changes_when_lift_off_changes() {
     assert_eq!(differing, vec![INFO_SENSOR]);
 
     let near = BaseInfo::parse(&BASE_INFO_LOD_1MM).expect("parse");
-    assert_eq!(LIFT_OFF_DISTANCES_UM[usize::from(near.lift_off)], Some(1000));
+    assert_eq!(
+        LIFT_OFF_DISTANCES_UM[usize::from(near.lift_off)],
+        Some(1000)
+    );
 
     let far = BaseInfo::parse(&BASE_INFO_2000HZ).expect("parse");
     assert_eq!(LIFT_OFF_DISTANCES_UM[usize::from(far.lift_off)], Some(2000));
@@ -652,9 +692,14 @@ fn only_the_sensor_byte_changes_when_lift_off_changes() {
 
 #[test]
 fn the_active_profile_is_read_from_byte_one() {
-    assert_eq!(BaseInfo::parse(&BASE_INFO_2000HZ).unwrap().active_profile, 0);
     assert_eq!(
-        BaseInfo::parse(&BASE_INFO_PROFILE_2).unwrap().active_profile,
+        BaseInfo::parse(&BASE_INFO_2000HZ).unwrap().active_profile,
+        0
+    );
+    assert_eq!(
+        BaseInfo::parse(&BASE_INFO_PROFILE_2)
+            .unwrap()
+            .active_profile,
         1
     );
 }
@@ -707,13 +752,32 @@ fn each_sensor_toggle_is_one_bit_of_byte_15() {
     assert_eq!(on.sensor_flags, 0b111);
 
     for (bytes, flags, cleared, name) in [
-        (BASE_INFO_RIPPLE_OFF, 0b110, SENSOR_RIPPLE_CONTROL, "ripple control"),
-        (BASE_INFO_ANGLE_SNAP_OFF, 0b101, SENSOR_ANGLE_SNAP, "angle snap"),
-        (BASE_INFO_MOTION_SYNC_OFF, 0b011, SENSOR_MOTION_SYNC, "motion sync"),
+        (
+            BASE_INFO_RIPPLE_OFF,
+            0b110,
+            SENSOR_RIPPLE_CONTROL,
+            "ripple control",
+        ),
+        (
+            BASE_INFO_ANGLE_SNAP_OFF,
+            0b101,
+            SENSOR_ANGLE_SNAP,
+            "angle snap",
+        ),
+        (
+            BASE_INFO_MOTION_SYNC_OFF,
+            0b011,
+            SENSOR_MOTION_SYNC,
+            "motion sync",
+        ),
     ] {
         let info = BaseInfo::parse(&bytes).expect("parse");
         assert_eq!(info.sensor_flags, flags, "{name} off");
-        assert_eq!(info.sensor_flags & cleared, 0, "{name}'s constant names the wrong bit");
+        assert_eq!(
+            info.sensor_flags & cleared,
+            0,
+            "{name}'s constant names the wrong bit"
+        );
         assert_eq!(info.lift_off, 2, "{name} moved the lift-off bits");
     }
 }
@@ -913,7 +977,10 @@ fn a_stale_reply_on_the_same_report_is_skipped() {
 #[test]
 fn a_matching_opcode_on_the_wrong_report_is_skipped() {
     let (mut node, mouse) = fake_mouse();
-    reply(&mouse, &frame(0xb6, &[0x06, 0xff, 0xff, 0xff, 0xff], SHORT_LEN));
+    reply(
+        &mouse,
+        &frame(0xb6, &[0x06, 0xff, 0xff, 0xff, 0xff], SHORT_LEN),
+    );
     reply(&mouse, &frame(0xb4, &BASE_INFO_2000HZ, LONG_LEN));
 
     let request = Request::new(Channel::Long, OP_GET_BASE_INFO, &[0x00]).unwrap();
@@ -931,7 +998,10 @@ fn a_matching_opcode_on_the_wrong_report_is_skipped() {
 #[test]
 fn another_buttons_reply_is_skipped() {
     let (mut node, mouse) = fake_mouse();
-    reply(&mouse, &frame(0xb4, &[0x62, 0x09, 0x00, 0x01, 0x01], LONG_LEN));
+    reply(
+        &mouse,
+        &frame(0xb4, &[0x62, 0x09, 0x00, 0x01, 0x01], LONG_LEN),
+    );
     reply(&mouse, &frame(0xb4, &BUTTON_8_REPLY, LONG_LEN));
 
     let request = Request::new(Channel::Long, OP_GET_BUTTON, &[0x08]).unwrap();
@@ -991,8 +1061,7 @@ fn a_long_command_is_acked_on_b6() {
     let (mut node, mouse) = fake_mouse();
     reply(&mouse, &frame(0xb6, &[0xe4, 0x00, 0x52], SHORT_LEN));
 
-    let request =
-        Request::new(Channel::Long, OP_SET_BUTTON, &[0x08, 0x00, 0x01, 0x10]).unwrap();
+    let request = Request::new(Channel::Long, OP_SET_BUTTON, &[0x08, 0x00, 0x01, 0x10]).unwrap();
     Keychron::new(&mut node, Dialect::EightK)
         .send(&request)
         .expect("acked on B6, not B4");
@@ -1186,7 +1255,10 @@ fn set_dpi_pads_unused_slots_with_the_last_level() {
         sent(&mouse),
         frame(
             0xb5,
-            &[0x40, 0x02, 0x02, 0x02, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x60, 0x09, 0x60, 0x09, 0x03],
+            &[
+                0x40, 0x02, 0x02, 0x02, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x60, 0x09, 0x60, 0x09,
+                0x03
+            ],
             20
         )
     );
@@ -1247,7 +1319,10 @@ fn set_report_rate_lets_1000hz_through_the_1k_bound() {
         .set_report_rate(2)
         .expect_err("no feature transport in the fake");
 
-    assert!(!matches!(err, Error::InvalidValue { .. }), "the bound refused it: {err:?}");
+    assert!(
+        !matches!(err, Error::InvalidValue { .. }),
+        "the bound refused it: {err:?}"
+    );
     assert_nothing_sent(&mouse);
 }
 
@@ -1263,7 +1338,10 @@ fn set_report_rate_without_a_rate_table_is_unsupported() {
             .set_report_rate(index)
             .expect_err("4K has no table");
 
-        assert!(matches!(err, Error::Unsupported(_)), "index {index}: got {err:?}");
+        assert!(
+            matches!(err, Error::Unsupported(_)),
+            "index {index}: got {err:?}"
+        );
         assert_nothing_sent(&mouse);
     }
 }
@@ -1320,7 +1398,13 @@ fn button_asks_on_b3_and_returns_kind_and_data() {
         .expect("the reply was queued");
 
     assert_eq!(sent(&mouse), frame(0xb3, &[0x62, 0x08], 63));
-    assert_eq!(mapping, RawButton { kind: 0x01, data: [0x10, 0x00, 0x00] });
+    assert_eq!(
+        mapping,
+        RawButton {
+            kind: 0x01,
+            data: [0x10, 0x00, 0x00]
+        }
+    );
 }
 
 /// "back front - shortcut key (brightness up)", 2026-12-05: `62 03 00 08 0c 6f`.
@@ -1328,13 +1412,22 @@ fn button_asks_on_b3_and_returns_kind_and_data() {
 #[test]
 fn button_returns_every_data_byte() {
     let (mut node, mouse) = fake_mouse();
-    reply(&mouse, &frame(0xb4, &[0x62, 0x03, 0x00, 0x08, 0x0c, 0x6f], LONG_LEN));
+    reply(
+        &mouse,
+        &frame(0xb4, &[0x62, 0x03, 0x00, 0x08, 0x0c, 0x6f], LONG_LEN),
+    );
 
     let raw = Keychron::new(&mut node, Dialect::EightK)
         .button(0x03)
         .expect("the reply was queued");
 
-    assert_eq!(raw, RawButton { kind: 0x08, data: [0x0c, 0x6f, 0x00] });
+    assert_eq!(
+        raw,
+        RawButton {
+            kind: 0x08,
+            data: [0x0c, 0x6f, 0x00]
+        }
+    );
 }
 
 /// 2026-12-05: `52 08 00 09` over `00 fe` read back `62 08 00 09 00 fe`. Kind 9
@@ -1343,13 +1436,22 @@ fn button_returns_every_data_byte() {
 #[test]
 fn button_keeps_leftover_data_bytes() {
     let (mut node, mouse) = fake_mouse();
-    reply(&mouse, &frame(0xb4, &[0x62, 0x08, 0x00, 0x09, 0x00, 0xfe], LONG_LEN));
+    reply(
+        &mouse,
+        &frame(0xb4, &[0x62, 0x08, 0x00, 0x09, 0x00, 0xfe], LONG_LEN),
+    );
 
     let raw = Keychron::new(&mut node, Dialect::EightK)
         .button(0x08)
         .expect("the reply was queued");
 
-    assert_eq!(raw, RawButton { kind: 0x09, data: [0x00, 0xfe, 0x00] });
+    assert_eq!(
+        raw,
+        RawButton {
+            kind: 0x09,
+            data: [0x00, 0xfe, 0x00]
+        }
+    );
 }
 
 /// "back front - shortcut key (brightness up)", 2026-12-05, cut at the last data
@@ -1361,9 +1463,13 @@ const BUTTON_3_SHORTCUT: [u8; 7] = [0x62, 0x03, 0x00, 0x08, 0x0c, 0x6f, 0x00];
 #[test]
 fn a_truncated_button_reply_is_an_error() {
     for len in 0..7 {
-        let err = RawButton::parse(&BUTTON_3_SHORTCUT[..len])
-            .expect_err(&format!("{len} bytes can't hold kind and three data bytes, but parsed"));
-        assert!(matches!(err, Error::InvalidValue { .. }), "{len} bytes: got {err:?}");
+        let err = RawButton::parse(&BUTTON_3_SHORTCUT[..len]).expect_err(&format!(
+            "{len} bytes can't hold kind and three data bytes, but parsed"
+        ));
+        assert!(
+            matches!(err, Error::InvalidValue { .. }),
+            "{len} bytes: got {err:?}"
+        );
     }
 }
 
@@ -1372,7 +1478,10 @@ fn a_truncated_button_reply_is_an_error() {
 fn a_seven_byte_button_reply_parses() {
     assert_eq!(
         RawButton::parse(&BUTTON_3_SHORTCUT).expect("seven bytes"),
-        RawButton { kind: 0x08, data: [0x0c, 0x6f, 0x00] }
+        RawButton {
+            kind: 0x08,
+            data: [0x0c, 0x6f, 0x00]
+        }
     );
 }
 
@@ -1383,7 +1492,13 @@ fn set_button_sends_the_captured_packet() {
     reply(&mouse, &frame(0xb6, &[0xe4, 0x00, 0x52], SHORT_LEN));
 
     Keychron::new(&mut node, Dialect::EightK)
-        .set_button(0x08, RawButton { kind: 0x01, data: [0x10, 0x00, 0x00] })
+        .set_button(
+            0x08,
+            RawButton {
+                kind: 0x01,
+                data: [0x10, 0x00, 0x00],
+            },
+        )
         .expect("acked");
 
     assert_eq!(
@@ -1399,7 +1514,13 @@ fn set_button_rejects_an_index_past_the_last_slot() {
         let (mut node, mouse) = fake_mouse();
 
         let err = Keychron::new(&mut node, Dialect::EightK)
-            .set_button(index, RawButton { kind: 0x01, data: [0x10, 0x00, 0x00] })
+            .set_button(
+                index,
+                RawButton {
+                    kind: 0x01,
+                    data: [0x10, 0x00, 0x00],
+                },
+            )
             .expect_err("past slot 0x0f");
 
         expect_invalid(&err);
@@ -1416,7 +1537,13 @@ fn set_button_sends_the_last_slot_with_every_data_byte() {
     reply(&mouse, &frame(0xb6, &[0xe4, 0x00, 0x52], SHORT_LEN));
 
     Keychron::new(&mut node, Dialect::EightK)
-        .set_button(0x0f, RawButton { kind: 0x01, data: [0x10, 0x02, 0xfe] })
+        .set_button(
+            0x0f,
+            RawButton {
+                kind: 0x01,
+                data: [0x10, 0x02, 0xfe],
+            },
+        )
         .expect("acked");
 
     assert_eq!(
@@ -1435,8 +1562,22 @@ fn the_8k_table_is_the_report_transport_on_b3_to_b6() {
     let spec = Dialect::EightK.spec().expect("captured");
 
     assert_eq!(spec.transport, Transport::Reports { ack_report: 0xb6 });
-    assert_eq!(spec.long, ChannelSpec { out_report: 0xb3, in_report: 0xb4, payload_len: 63 });
-    assert_eq!(spec.short, ChannelSpec { out_report: 0xb5, in_report: 0xb6, payload_len: 20 });
+    assert_eq!(
+        spec.long,
+        ChannelSpec {
+            out_report: 0xb3,
+            in_report: 0xb4,
+            payload_len: 63
+        }
+    );
+    assert_eq!(
+        spec.short,
+        ChannelSpec {
+            out_report: 0xb5,
+            in_report: 0xb6,
+            payload_len: 20
+        }
+    );
 }
 
 /// `FSET 51 07 ..` then `FGET 51 51 07 ..`: one report each way.
@@ -1445,8 +1586,22 @@ fn the_1k_table_is_feature_reports_51_and_52() {
     let spec = Dialect::OneK.spec().expect("captured");
 
     assert_eq!(spec.transport, Transport::Feature);
-    assert_eq!(spec.long, ChannelSpec { out_report: 0x52, in_report: 0x52, payload_len: 64 });
-    assert_eq!(spec.short, ChannelSpec { out_report: 0x51, in_report: 0x51, payload_len: 20 });
+    assert_eq!(
+        spec.long,
+        ChannelSpec {
+            out_report: 0x52,
+            in_report: 0x52,
+            payload_len: 64
+        }
+    );
+    assert_eq!(
+        spec.short,
+        ChannelSpec {
+            out_report: 0x51,
+            in_report: 0x51,
+            payload_len: 20
+        }
+    );
 }
 
 /// The 8K asks `02` (short) and `06` (long); the M6 asks `06` and `07`, both
@@ -1477,7 +1632,10 @@ fn the_setter_tails_are_as_captured() {
     let eight_k = Dialect::EightK.spec().expect("captured");
     let one_k = Dialect::OneK.spec().expect("captured");
 
-    assert_eq!(eight_k.polling_tail, &[0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06]);
+    assert_eq!(
+        eight_k.polling_tail,
+        &[0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06]
+    );
     assert_eq!(one_k.polling_tail, &[0x00, 0x01, 0x02]);
     assert_eq!(eight_k.sys_features_tail, &[0x00, 0x01, 0x00, 0x02]);
     assert_eq!(one_k.sys_features_tail, &[0x00, 0x02]);
@@ -1505,8 +1663,8 @@ fn uncaptured_dialects_have_no_table() {
 
 /// M6 connect, `FGET 51 51 07 00 22 22 02 ..`, report ID dropped.
 const BASE_INFO_1K: [u8; 20] = [
-    0x07, 0x00, 0x22, 0x22, 0x02, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0x88, 0x13,
-    0x75, 0x05, 0x08, 0x00, 0x00,
+    0x07, 0x00, 0x22, 0x22, 0x02, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0x88, 0x13, 0x75,
+    0x05, 0x08, 0x00, 0x00,
 ];
 
 /// Bits 5-6 of byte 15 (`0x60`) aren't decoded and land in `sensor_flags` as
@@ -1532,11 +1690,18 @@ fn base_info_parses_the_1k_reply() {
 /// `FGET 51 51 06 01 00 34 34 3f d0 07 01 00 64 01`, report ID dropped.
 #[test]
 fn descriptor_parses_the_1k_reply() {
-    let reply = [0x06, 0x01, 0x00, 0x34, 0x34, 0x3f, 0xd0, 0x07, 0x01, 0x00, 0x64, 0x01];
+    let reply = [
+        0x06, 0x01, 0x00, 0x34, 0x34, 0x3f, 0xd0, 0x07, 0x01, 0x00, 0x64, 0x01,
+    ];
 
     assert_eq!(
         Descriptor::parse(&reply).expect("12 bytes"),
-        Descriptor { protocol: 1, vendor: 0x3434, product: 0xd03f, firmware: (1, 0, 7) }
+        Descriptor {
+            protocol: 1,
+            vendor: 0x3434,
+            product: 0xd03f,
+            firmware: (1, 0, 7)
+        }
     );
 }
 
@@ -1547,7 +1712,10 @@ fn raw_button_parses_the_1k_reply() {
 
     assert_eq!(
         RawButton::parse(&reply).expect("7 bytes"),
-        RawButton { kind: 0x02, data: [0x00, 0x3a, 0x00] }
+        RawButton {
+            kind: 0x02,
+            data: [0x00, 0x3a, 0x00]
+        }
     );
 }
 
@@ -1609,15 +1777,24 @@ fn a_key_kind_without_a_modifier_is_that_key() {
 /// can't ride along. Not a macro yet either.
 #[test]
 fn a_key_kind_with_a_modifier_is_unknown_for_now() {
-    assert_eq!(decode_button(raw(0x02, [0x02, 0x0a, 0x00])), ButtonAction::Unknown);
+    assert_eq!(
+        decode_button(raw(0x02, [0x02, 0x0a, 0x00])),
+        ButtonAction::Unknown
+    );
 }
 
 /// `03 e9` / `03 ea`, labelled volume up / down on the M6. evdev:
 /// KEY_VOLUMEUP 115, KEY_VOLUMEDOWN 114.
 #[test]
 fn a_consumer_kind_is_the_consumer_key() {
-    assert_eq!(decode_button(raw(0x03, [0xe9, 0x00, 0x00])), ButtonAction::Key(115));
-    assert_eq!(decode_button(raw(0x03, [0xea, 0x00, 0x00])), ButtonAction::Key(114));
+    assert_eq!(
+        decode_button(raw(0x03, [0xe9, 0x00, 0x00])),
+        ButtonAction::Key(115)
+    );
+    assert_eq!(
+        decode_button(raw(0x03, [0xea, 0x00, 0x00])),
+        ButtonAction::Key(114)
+    );
 }
 
 /// The live M5 8K read kind 0 on every slot (2026-12-08) with leftovers like
@@ -1625,7 +1802,11 @@ fn a_consumer_kind_is_the_consumer_key() {
 #[test]
 fn the_default_kind_is_unknown_whatever_its_data() {
     for data in [[0x01, 0x00, 0x00], [0x0c, 0x6f, 0x00], [0x00, 0x00, 0x00]] {
-        assert_eq!(decode_button(raw(0x00, data)), ButtonAction::Unknown, "{data:02x?}");
+        assert_eq!(
+            decode_button(raw(0x00, data)),
+            ButtonAction::Unknown,
+            "{data:02x?}"
+        );
     }
 }
 
@@ -1633,7 +1814,10 @@ fn the_default_kind_is_unknown_whatever_its_data() {
 #[test]
 fn unlabelled_kinds_are_unknown() {
     assert_eq!(decode_button(raw(0x09, [0x00; 3])), ButtonAction::Unknown);
-    assert_eq!(decode_button(raw(0x7f, [0x01, 0x00, 0x00])), ButtonAction::Unknown);
+    assert_eq!(
+        decode_button(raw(0x7f, [0x01, 0x00, 0x00])),
+        ButtonAction::Unknown
+    );
 }
 
 // -------------------------------------------------------------- encode_button ---
@@ -1745,10 +1929,7 @@ fn a_keycode_neither_table_has_is_rejected() {
 /// no honest wire form for it. Macros and specials aren't decoded yet either.
 #[test]
 fn actions_the_driver_cannot_express_are_rejected() {
-    let cases = [
-        ButtonAction::Unknown,
-        ButtonAction::Macro(Vec::new()),
-    ];
+    let cases = [ButtonAction::Unknown, ButtonAction::Macro(Vec::new())];
     for action in cases {
         let err = encode_button(&action).expect_err(&format!("{action:?} has no wire form"));
         expect_invalid(&err);
@@ -1791,11 +1972,17 @@ fn probe_exposes_five_profiles_with_only_the_active_one_filled() {
     for (i, profile) in profiles.iter().enumerate() {
         assert_eq!(profile.index, i as u32, "profiles are in index order");
         if i == 0 {
-            assert!(profile.is_active && !profile.disabled, "profile 0 is the active one");
+            assert!(
+                profile.is_active && !profile.disabled,
+                "profile 0 is the active one"
+            );
             assert!(!profile.resolutions.is_empty() && !profile.buttons.is_empty());
         } else {
             assert!(!profile.is_active && profile.disabled, "profile {i}");
-            assert!(profile.resolutions.is_empty(), "profile {i}: nothing was read");
+            assert!(
+                profile.resolutions.is_empty(),
+                "profile {i}: nothing was read"
+            );
             assert!(profile.buttons.is_empty(), "profile {i}: nothing was read");
         }
     }
@@ -1825,7 +2012,11 @@ fn the_active_profile_has_one_resolution_per_stage() {
     for (i, res) in profile.resolutions.iter().enumerate() {
         assert_eq!(res.index, i as u32);
         assert_eq!(res.is_active, i == 2, "resolution {i}");
-        assert_eq!(res.is_default, i == 2, "the stage the mouse is on, resolution {i}");
+        assert_eq!(
+            res.is_default,
+            i == 2,
+            "the stage the mouse is on, resolution {i}"
+        );
     }
 }
 
@@ -1834,7 +2025,11 @@ fn the_active_profile_has_one_resolution_per_stage() {
 fn only_the_stages_in_use_become_resolutions() {
     let profiles = profiles(&info(&BASE_INFO_3_STAGES), 3, &eight_buttons()).expect("profiles");
 
-    let dpis: Vec<Dpi> = active(&profiles).resolutions.iter().map(|r| r.dpi).collect();
+    let dpis: Vec<Dpi> = active(&profiles)
+        .resolutions
+        .iter()
+        .map(|r| r.dpi)
+        .collect();
     assert_eq!(dpis, [1400, 1800, 2400].map(Dpi::Single).to_vec());
 }
 
@@ -1859,7 +2054,10 @@ fn the_report_rate_is_the_wired_index_in_hz() {
 
     assert_eq!(active(&at_2000).report_rate, 2000);
     assert_eq!(active(&at_1000).report_rate, 1000);
-    assert_eq!(active(&at_2000).report_rates, vec![125, 500, 1000, 2000, 4000, 8000]);
+    assert_eq!(
+        active(&at_2000).report_rates,
+        vec![125, 500, 1000, 2000, 4000, 8000]
+    );
 }
 
 /// Byte 15: `1e` has angle snap on, `16` (labelled "angle snap -> off") off.
@@ -1911,16 +2109,43 @@ fn profiles_rejects_what_the_tables_cant_hold() {
     let buttons = eight_buttons();
 
     let cases: [(&str, BaseInfo, usize, &[RawButton]); 6] = [
-        ("sixth profile", BaseInfo { active_profile: 5, ..good.clone() }, 5, &buttons),
-        ("seventh rate", BaseInfo { polling_wired: 6, ..good.clone() }, 5, &buttons),
+        (
+            "sixth profile",
+            BaseInfo {
+                active_profile: 5,
+                ..good.clone()
+            },
+            5,
+            &buttons,
+        ),
+        (
+            "seventh rate",
+            BaseInfo {
+                polling_wired: 6,
+                ..good.clone()
+            },
+            5,
+            &buttons,
+        ),
         ("no stages", good.clone(), 0, &buttons),
         ("six stages", good.clone(), 6, &buttons),
-        ("active stage past the count", BaseInfo { active_dpi: 3, ..good.clone() }, 3, &buttons),
+        (
+            "active stage past the count",
+            BaseInfo {
+                active_dpi: 3,
+                ..good.clone()
+            },
+            3,
+            &buttons,
+        ),
         ("seven buttons", good, 5, &buttons[..7]),
     ];
     for (name, info, count, buttons) in cases {
         let err = profiles(&info, count, buttons).expect_err(name);
-        assert!(matches!(err, Error::InvalidValue { .. }), "{name}: got {err:?}");
+        assert!(
+            matches!(err, Error::InvalidValue { .. }),
+            "{name}: got {err:?}"
+        );
     }
 }
 
@@ -1928,7 +2153,11 @@ fn profiles_rejects_what_the_tables_cant_hold() {
 
 /// One button reply on B4: `62 <index> 00 <kind> <data×3>`.
 fn button_reply(index: u8, kind: u8, data: [u8; BUTTON_DATA_LEN]) -> Vec<u8> {
-    frame(0xb4, &[0x62, index, 0x00, kind, data[0], data[1], data[2]], LONG_LEN)
+    frame(
+        0xb4,
+        &[0x62, index, 0x00, kind, data[0], data[1], data[2]],
+        LONG_LEN,
+    )
 }
 
 /// Synthetic state, built from captured codes, one per observed index in
@@ -1964,7 +2193,10 @@ fn probed_device() -> (Device, KeychronBackend) {
     device.devnode = Some("/dev/hidraw-fake-keychron".into());
     device.firmware_version = "1.0.4".to_string();
     device.profiles = profiles(&before, 5, &eight_buttons()).expect("profiles");
-    let backend = KeychronBackend { dialect: Dialect::EightK, base_info: before };
+    let backend = KeychronBackend {
+        dialect: Dialect::EightK,
+        base_info: before,
+    };
     (device, backend)
 }
 
@@ -1977,9 +2209,17 @@ fn reload_asks_for_base_info_then_each_observed_button() {
 
     backend.reload(&mut device, &mut node).expect("reload");
 
-    assert_eq!(sent(&mouse), frame(0xb3, &[0x06], LONG_LEN), "base info first");
+    assert_eq!(
+        sent(&mouse),
+        frame(0xb3, &[0x06], LONG_LEN),
+        "base info first"
+    );
     for index in [0x01, 0x02, 0x03, 0x04, 0x08, 0x09, 0x0a, 0x0b] {
-        assert_eq!(sent(&mouse), frame(0xb3, &[0x62, index], LONG_LEN), "button {index:#04x}");
+        assert_eq!(
+            sent(&mouse),
+            frame(0xb3, &[0x62, index], LONG_LEN),
+            "button {index:#04x}"
+        );
     }
     assert_nothing_sent(&mouse);
 }
@@ -1998,7 +2238,10 @@ fn reload_replaces_the_profiles_with_what_the_mouse_reports() {
     assert_eq!(profile.index, 0, "the mouse moved to profile 1");
     assert_eq!(profile.report_rate, 2000);
     let dpis: Vec<Dpi> = profile.resolutions.iter().map(|r| r.dpi).collect();
-    assert_eq!(dpis, [1400, 1800, 2400, 3200, 5000].map(Dpi::Single).to_vec());
+    assert_eq!(
+        dpis,
+        [1400, 1800, 2400, 3200, 5000].map(Dpi::Single).to_vec()
+    );
     let actions: Vec<ButtonAction> = profile.buttons.iter().map(|b| b.action.clone()).collect();
     assert_eq!(
         actions,
@@ -2014,8 +2257,14 @@ fn reload_replaces_the_profiles_with_what_the_mouse_reports() {
         ]
     );
     let old = &device.profiles[1];
-    assert!(old.disabled && !old.is_active, "profile 2 isn't active any more");
-    assert!(old.resolutions.is_empty() && old.buttons.is_empty(), "and nothing current is known about it");
+    assert!(
+        old.disabled && !old.is_active,
+        "profile 2 isn't active any more"
+    );
+    assert!(
+        old.resolutions.is_empty() && old.buttons.is_empty(),
+        "and nothing current is known about it"
+    );
 }
 
 /// Commit builds `OP_SET_DPI` from the cache, so a stale cache would write old
@@ -2044,7 +2293,10 @@ fn reload_drops_staged_changes() {
     backend.reload(&mut device, &mut node).expect("reload");
 
     assert!(!device.is_dirty(), "nothing is staged after a reload");
-    assert!(device.profiles.iter().all(|p| p.report_rate != 500), "the staged rate is gone");
+    assert!(
+        device.profiles.iter().all(|p| p.report_rate != 500),
+        "the staged rate is gone"
+    );
 }
 
 /// Which device this is doesn't change on a reload.
@@ -2059,8 +2311,14 @@ fn reload_keeps_the_device_identity() {
     assert_eq!(device.name, "Keychron M5 8K");
     assert_eq!(device.driver, "keychron");
     assert_eq!(device.firmware_version, "1.0.4");
-    assert_eq!(device.devnode.as_deref(), Some(std::path::Path::new("/dev/hidraw-fake-keychron")));
-    assert_eq!((device.model.vendor, device.model.product), (0x3434, 0xd048));
+    assert_eq!(
+        device.devnode.as_deref(),
+        Some(std::path::Path::new("/dev/hidraw-fake-keychron"))
+    );
+    assert_eq!(
+        (device.model.vendor, device.model.product),
+        (0x3434, 0xd048)
+    );
 }
 
 /// The fourth button never answers. All or nothing: the device and the cache
@@ -2074,7 +2332,9 @@ fn a_failed_reload_leaves_the_device_and_cache_untouched() {
     let cache_before = backend.base_info.clone();
     queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 3);
 
-    let err = backend.reload(&mut device, &mut node).expect_err("button 0x04 is silent");
+    let err = backend
+        .reload(&mut device, &mut node)
+        .expect_err("button 0x04 is silent");
 
     assert!(matches!(err, Error::Timeout { .. }), "got {err:?}");
     assert_eq!(format!("{device:?}"), device_before, "device half-updated");
@@ -2090,7 +2350,9 @@ fn reload_talks_in_the_backends_dialect() {
     backend.dialect = Dialect::FourK;
     let device_before = format!("{device:?}");
 
-    let err = backend.reload(&mut device, &mut node).expect_err("4K isn't supported");
+    let err = backend
+        .reload(&mut device, &mut node)
+        .expect_err("4K isn't supported");
 
     assert!(matches!(err, Error::Unsupported(_)), "got {err:?}");
     assert_nothing_sent(&mouse);
@@ -2105,11 +2367,21 @@ fn read_profiles_asks_for_base_info_then_each_observed_button() {
     let (mut node, mouse) = fake_mouse();
     queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
 
-    Keychron::new(&mut node, Dialect::EightK).read_profiles().expect("read");
+    Keychron::new(&mut node, Dialect::EightK)
+        .read_profiles()
+        .expect("read");
 
-    assert_eq!(sent(&mouse), frame(0xb3, &[0x06], LONG_LEN), "base info first");
+    assert_eq!(
+        sent(&mouse),
+        frame(0xb3, &[0x06], LONG_LEN),
+        "base info first"
+    );
     for index in [0x01, 0x02, 0x03, 0x04, 0x08, 0x09, 0x0a, 0x0b] {
-        assert_eq!(sent(&mouse), frame(0xb3, &[0x62, index], LONG_LEN), "button {index:#04x}");
+        assert_eq!(
+            sent(&mouse),
+            frame(0xb3, &[0x62, index], LONG_LEN),
+            "button {index:#04x}"
+        );
     }
     assert_nothing_sent(&mouse);
 }
@@ -2120,7 +2392,9 @@ fn read_profiles_returns_the_base_info_it_read() {
     let (mut node, mouse) = fake_mouse();
     queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
 
-    let (base_info, _) = Keychron::new(&mut node, Dialect::EightK).read_profiles().expect("read");
+    let (base_info, _) = Keychron::new(&mut node, Dialect::EightK)
+        .read_profiles()
+        .expect("read");
 
     assert_eq!(base_info, info(&BASE_INFO_2000HZ));
 }
@@ -2131,14 +2405,19 @@ fn read_profiles_builds_the_profiles_from_the_replies() {
     let (mut node, mouse) = fake_mouse();
     queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
 
-    let (_, profiles) = Keychron::new(&mut node, Dialect::EightK).read_profiles().expect("read");
+    let (_, profiles) = Keychron::new(&mut node, Dialect::EightK)
+        .read_profiles()
+        .expect("read");
 
     assert_eq!(profiles.len(), 5);
     let profile = active(&profiles);
     assert_eq!(profile.index, 0);
     assert_eq!(profile.report_rate, 2000);
     let dpis: Vec<Dpi> = profile.resolutions.iter().map(|r| r.dpi).collect();
-    assert_eq!(dpis, [1400, 1800, 2400, 3200, 5000].map(Dpi::Single).to_vec());
+    assert_eq!(
+        dpis,
+        [1400, 1800, 2400, 3200, 5000].map(Dpi::Single).to_vec()
+    );
     let actions: Vec<ButtonAction> = profile.buttons.iter().map(|b| b.action.clone()).collect();
     assert_eq!(
         actions,
@@ -2162,9 +2441,15 @@ fn read_profiles_takes_the_stage_count_from_byte_16() {
     let (mut node, mouse) = fake_mouse();
     queue_mouse_state(&mouse, &BASE_INFO_3_STAGES, 8);
 
-    let (_, profiles) = Keychron::new(&mut node, Dialect::EightK).read_profiles().expect("read");
+    let (_, profiles) = Keychron::new(&mut node, Dialect::EightK)
+        .read_profiles()
+        .expect("read");
 
-    let dpis: Vec<Dpi> = active(&profiles).resolutions.iter().map(|r| r.dpi).collect();
+    let dpis: Vec<Dpi> = active(&profiles)
+        .resolutions
+        .iter()
+        .map(|r| r.dpi)
+        .collect();
     assert_eq!(dpis, [1400, 1800, 2400].map(Dpi::Single).to_vec());
 }
 
@@ -2196,12 +2481,26 @@ fn backend_switch_sends_the_switch_then_reloads() {
     reply(&mouse, &ack(0x0e));
     queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
 
-    backend.set_active_profile(&mut device, &mut node, 0).expect("switch");
+    backend
+        .set_active_profile(&mut device, &mut node, 0)
+        .expect("switch");
 
-    assert_eq!(sent(&mouse), frame(0xb5, &[0x0e, 0x00, 0x05], SHORT_LEN), "the switch first");
-    assert_eq!(sent(&mouse), frame(0xb3, &[0x06], LONG_LEN), "then base info");
+    assert_eq!(
+        sent(&mouse),
+        frame(0xb5, &[0x0e, 0x00, 0x05], SHORT_LEN),
+        "the switch first"
+    );
+    assert_eq!(
+        sent(&mouse),
+        frame(0xb3, &[0x06], LONG_LEN),
+        "then base info"
+    );
     for index in [0x01, 0x02, 0x03, 0x04, 0x08, 0x09, 0x0a, 0x0b] {
-        assert_eq!(sent(&mouse), frame(0xb3, &[0x62, index], LONG_LEN), "button {index:#04x}");
+        assert_eq!(
+            sent(&mouse),
+            frame(0xb3, &[0x62, index], LONG_LEN),
+            "button {index:#04x}"
+        );
     }
     assert_nothing_sent(&mouse);
 }
@@ -2214,11 +2513,19 @@ fn backend_switch_fills_the_new_profile() {
     reply(&mouse, &ack(0x0e));
     queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
 
-    backend.set_active_profile(&mut device, &mut node, 0).expect("switch");
+    backend
+        .set_active_profile(&mut device, &mut node, 0)
+        .expect("switch");
 
     assert_eq!(active(&device.profiles).index, 0);
-    assert!(!device.profiles[0].resolutions.is_empty(), "profile 1 was read");
-    assert!(device.profiles[1].disabled && device.profiles[1].buttons.is_empty(), "profile 2 is stale now");
+    assert!(
+        !device.profiles[0].resolutions.is_empty(),
+        "profile 1 was read"
+    );
+    assert!(
+        device.profiles[1].disabled && device.profiles[1].buttons.is_empty(),
+        "profile 2 is stale now"
+    );
     assert_eq!(backend.base_info, info(&BASE_INFO_2000HZ));
 }
 
@@ -2230,7 +2537,9 @@ fn a_refused_switch_leaves_the_device_untouched() {
     let before = format!("{device:?}");
     reply(&mouse, &frame(0xb6, &[0xe4, 0x01, 0x0e], SHORT_LEN));
 
-    let err = backend.set_active_profile(&mut device, &mut node, 0).expect_err("status 01");
+    let err = backend
+        .set_active_profile(&mut device, &mut node, 0)
+        .expect_err("status 01");
 
     assert!(matches!(err, Error::Commit(_)), "got {err:?}");
     assert_eq!(sent(&mouse), frame(0xb5, &[0x0e, 0x00, 0x05], SHORT_LEN));
@@ -2244,9 +2553,20 @@ fn a_profile_index_past_a_byte_is_refused_before_sending() {
     let (mut node, mouse) = fake_mouse();
     let (mut device, mut backend) = probed_device();
 
-    let err = backend.set_active_profile(&mut device, &mut node, 256).expect_err("no profile 256");
+    let err = backend
+        .set_active_profile(&mut device, &mut node, 256)
+        .expect_err("no profile 256");
 
-    assert!(matches!(err, Error::NoSuchIndex { kind: "profile", index: 256 }), "got {err:?}");
+    assert!(
+        matches!(
+            err,
+            Error::NoSuchIndex {
+                kind: "profile",
+                index: 256
+            }
+        ),
+        "got {err:?}"
+    );
     assert_nothing_sent(&mouse);
 }
 
@@ -2256,7 +2576,9 @@ fn a_sixth_profile_is_refused_before_sending() {
     let (mut node, mouse) = fake_mouse();
     let (mut device, mut backend) = probed_device();
 
-    let err = backend.set_active_profile(&mut device, &mut node, 5).expect_err("no profile 6");
+    let err = backend
+        .set_active_profile(&mut device, &mut node, 5)
+        .expect_err("no profile 6");
 
     expect_invalid(&err);
     assert_nothing_sent(&mouse);
@@ -2268,9 +2590,16 @@ fn a_sixth_profile_is_refused_before_sending() {
 /// stage 3 of 1400 1800 2400 3200 5000.
 fn read_device() -> (Device, KeychronBackend) {
     let now = info(&BASE_INFO_2000HZ);
-    let mut device = Device::new(ModelId::new(BusType::Usb, 0x3434, 0xd048), "Keychron M5 8K", "keychron");
+    let mut device = Device::new(
+        ModelId::new(BusType::Usb, 0x3434, 0xd048),
+        "Keychron M5 8K",
+        "keychron",
+    );
     device.profiles = profiles(&now, 5, &eight_buttons()).expect("profiles");
-    let backend = KeychronBackend { dialect: Dialect::EightK, base_info: now };
+    let backend = KeychronBackend {
+        dialect: Dialect::EightK,
+        base_info: now,
+    };
     (device, backend)
 }
 
@@ -2279,7 +2608,9 @@ fn commit_with_nothing_staged_sends_nothing() {
     let (mut node, mouse) = fake_mouse();
     let (mut device, mut backend) = read_device();
 
-    backend.commit(&mut device, &mut node).expect("nothing to do");
+    backend
+        .commit(&mut device, &mut node)
+        .expect("nothing to do");
 
     assert_nothing_sent(&mouse);
 }
@@ -2290,7 +2621,9 @@ fn commit_with_nothing_staged_sends_nothing() {
 fn a_changed_button_is_written_to_its_observed_slot() {
     let (mut node, mouse) = fake_mouse();
     let (mut device, mut backend) = read_device();
-    device.profiles[0].buttons[6].set_action(ButtonAction::Button(4)).expect("stage");
+    device.profiles[0].buttons[6]
+        .set_action(ButtonAction::Button(4))
+        .expect("stage");
     reply(&mouse, &ack(0x52));
 
     backend.commit(&mut device, &mut node).expect("commit");
@@ -2300,7 +2633,10 @@ fn a_changed_button_is_written_to_its_observed_slot() {
         frame(0xb3, &[0x52, 0x0a, 0x00, 0x01, 0x08, 0x00, 0x00], LONG_LEN)
     );
     assert_nothing_sent(&mouse);
-    assert!(!device.is_dirty(), "committed changes aren't staged any more");
+    assert!(
+        !device.is_dirty(),
+        "committed changes aren't staged any more"
+    );
 }
 
 /// No per-stage setter, so one changed stage sends the whole table with the
@@ -2309,7 +2645,9 @@ fn a_changed_button_is_written_to_its_observed_slot() {
 fn a_changed_dpi_sends_the_whole_table() {
     let (mut node, mouse) = fake_mouse();
     let (mut device, mut backend) = read_device();
-    device.profiles[0].resolutions[4].set_dpi(Dpi::Single(5050)).expect("stage");
+    device.profiles[0].resolutions[4]
+        .set_dpi(Dpi::Single(5050))
+        .expect("stage");
     reply(&mouse, &ack(0x40));
 
     backend.commit(&mut device, &mut node).expect("commit");
@@ -2318,7 +2656,10 @@ fn a_changed_dpi_sends_the_whole_table() {
         sent(&mouse),
         frame(
             0xb5,
-            &[0x40, 0x02, 0x02, 0x02, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0xba, 0x13, 0x05],
+            &[
+                0x40, 0x02, 0x02, 0x02, 0x78, 0x05, 0x08, 0x07, 0x60, 0x09, 0x80, 0x0c, 0xba, 0x13,
+                0x05
+            ],
             SHORT_LEN
         )
     );
@@ -2330,9 +2671,16 @@ fn a_changed_dpi_sends_the_whole_table() {
 /// not five.
 fn read_three_stage_device() -> (Device, KeychronBackend) {
     let now = info(&BASE_INFO_3_STAGES);
-    let mut device = Device::new(ModelId::new(BusType::Usb, 0x3434, 0xd048), "Keychron M5 8K", "keychron");
+    let mut device = Device::new(
+        ModelId::new(BusType::Usb, 0x3434, 0xd048),
+        "Keychron M5 8K",
+        "keychron",
+    );
     device.profiles = profiles(&now, 3, &eight_buttons()).expect("profiles");
-    let backend = KeychronBackend { dialect: Dialect::EightK, base_info: now };
+    let backend = KeychronBackend {
+        dialect: Dialect::EightK,
+        base_info: now,
+    };
     (device, backend)
 }
 
@@ -2342,7 +2690,9 @@ fn read_three_stage_device() -> (Device, KeychronBackend) {
 fn a_three_stage_dpi_change_keeps_three_stages() {
     let (mut node, mouse) = fake_mouse();
     let (mut device, mut backend) = read_three_stage_device();
-    device.profiles[0].resolutions[0].set_dpi(Dpi::Single(1450)).expect("stage");
+    device.profiles[0].resolutions[0]
+        .set_dpi(Dpi::Single(1450))
+        .expect("stage");
     reply(&mouse, &ack(0x40));
 
     backend.commit(&mut device, &mut node).expect("commit");
@@ -2351,7 +2701,10 @@ fn a_three_stage_dpi_change_keeps_three_stages() {
         sent(&mouse),
         frame(
             0xb5,
-            &[0x40, 0x02, 0x02, 0x02, 0xaa, 0x05, 0x08, 0x07, 0x60, 0x09, 0x60, 0x09, 0x60, 0x09, 0x03],
+            &[
+                0x40, 0x02, 0x02, 0x02, 0xaa, 0x05, 0x08, 0x07, 0x60, 0x09, 0x60, 0x09, 0x60, 0x09,
+                0x03
+            ],
             SHORT_LEN
         )
     );
@@ -2365,7 +2718,9 @@ fn a_three_stage_dpi_change_keeps_three_stages() {
 fn a_three_stage_commit_pads_the_cache_like_the_mouse() {
     let (mut node, mouse) = fake_mouse();
     let (mut device, mut backend) = read_three_stage_device();
-    device.profiles[0].resolutions[0].set_dpi(Dpi::Single(1450)).expect("stage");
+    device.profiles[0].resolutions[0]
+        .set_dpi(Dpi::Single(1450))
+        .expect("stage");
     reply(&mouse, &ack(0x40));
 
     backend.commit(&mut device, &mut node).expect("commit");
@@ -2397,13 +2752,20 @@ fn a_changed_report_rate_sends_its_index() {
 fn a_refused_write_leaves_the_changes_staged() {
     let (mut node, mouse) = fake_mouse();
     let (mut device, mut backend) = read_device();
-    device.profiles[0].resolutions[4].set_dpi(Dpi::Single(5050)).expect("stage");
+    device.profiles[0].resolutions[4]
+        .set_dpi(Dpi::Single(5050))
+        .expect("stage");
     reply(&mouse, &frame(0xb6, &[0xe4, 0x01, 0x40], SHORT_LEN));
 
-    let err = backend.commit(&mut device, &mut node).expect_err("status 01");
+    let err = backend
+        .commit(&mut device, &mut node)
+        .expect_err("status 01");
 
     assert!(matches!(err, Error::Commit(_)), "got {err:?}");
-    assert!(device.is_dirty(), "nothing was confirmed, so nothing is cleared");
+    assert!(
+        device.is_dirty(),
+        "nothing was confirmed, so nothing is cleared"
+    );
 }
 
 /// Button 9 passes `set_action` (it's a Button) but has no mask bit. Refused
@@ -2412,9 +2774,13 @@ fn a_refused_write_leaves_the_changes_staged() {
 fn a_binding_the_mouse_cannot_hold_is_refused_before_sending() {
     let (mut node, mouse) = fake_mouse();
     let (mut device, mut backend) = read_device();
-    device.profiles[0].buttons[0].set_action(ButtonAction::Button(9)).expect("stage");
+    device.profiles[0].buttons[0]
+        .set_action(ButtonAction::Button(9))
+        .expect("stage");
 
-    let err = backend.commit(&mut device, &mut node).expect_err("no mask bit for 9");
+    let err = backend
+        .commit(&mut device, &mut node)
+        .expect_err("no mask bit for 9");
 
     expect_invalid(&err);
     assert_nothing_sent(&mouse);
@@ -2429,7 +2795,9 @@ fn changes_to_an_inactive_profile_are_refused() {
     let (mut device, mut backend) = read_device();
     device.profiles[2].is_dirty = true;
 
-    let err = backend.commit(&mut device, &mut node).expect_err("profile 3 isn't active");
+    let err = backend
+        .commit(&mut device, &mut node)
+        .expect_err("profile 3 isn't active");
 
     expect_invalid(&err);
     assert_nothing_sent(&mouse);

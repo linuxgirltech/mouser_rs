@@ -10,14 +10,15 @@
 //! Features are addressed by per-device index. Ask the root feature (index 0,
 //! function 0) for an ID's index; 0 back means unsupported.
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::{Dpi, ModelId, Resolution};
 use crate::descriptor::ReportDescriptor;
 use crate::device::{Device, Profile};
 use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult};
 use crate::error::{Error, Result};
 use crate::hid::HidrawDevice;
+use crate::{Dpi, ModelId, Resolution};
 
 pub const REPORT_ID_SHORT: u8 = 0x10;
 pub const REPORT_ID_LONG: u8 = 0x11;
@@ -90,6 +91,18 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
 /// send hundreds of reports inside it, so keep this well above that.
 const MAX_SKIPPED_REPORTS: usize = 1024;
 
+/// Where [`Hidpp20::request`] takes its software IDs from. One for the whole
+/// process: a `Hidpp20` is built per call, so a per-instance counter would
+/// restart at the same ID and meet its own late replies.
+static NEXT_SOFTWARE_ID: AtomicU8 = AtomicU8::new(0);
+
+/// The next software ID from `counter`, rotating through `1..=15` so each
+/// value comes round once per 15 calls. A reply that arrives after its
+/// request timed out carries the old ID, and so can't answer the next one.
+fn next_software_id(counter: &AtomicU8) -> u8 {
+    counter.update(Ordering::Relaxed, Ordering::Relaxed, |n| (n + 1) % 15) + 1
+}
+
 /// One HID++ message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
@@ -106,30 +119,57 @@ pub struct Message {
 impl Message {
     /// Identifies our traffic in replies. Must be non-zero.
     pub const SOFTWARE_ID: u8 = 0x0a;
+    /// The function half of `function`; the low nibble is the software ID
+    pub const FUNCTION_MASK: u8 = 0xf0;
+    pub const SOFTWARE_ID_MASK: u8 = 0x0f;
 
     /// Report ID, device index, feature index, function|swid.
     pub const HEADER_LEN: usize = 4;
 
     /// Pads `params` and packs `function` with [`Message::SOFTWARE_ID`].
     pub fn short(device_index: u8, feature_index: u8, function: u8, params: &[u8]) -> Result<Self> {
-        Self::new(REPORT_ID_SHORT, device_index, feature_index, function, params)
+        Self::new(
+            REPORT_ID_SHORT,
+            device_index,
+            feature_index,
+            function,
+            params,
+        )
     }
 
     pub fn long(device_index: u8, feature_index: u8, function: u8, params: &[u8]) -> Result<Self> {
-        Self::new(REPORT_ID_LONG, device_index, feature_index, function, params)
+        Self::new(
+            REPORT_ID_LONG,
+            device_index,
+            feature_index,
+            function,
+            params,
+        )
     }
 
-    fn new(report_id: u8, device_index: u8, feature_index: u8, function: u8, params: &[u8]) -> Result<Self> {
+    fn new(
+        report_id: u8,
+        device_index: u8,
+        feature_index: u8,
+        function: u8,
+        params: &[u8],
+    ) -> Result<Self> {
         let capacity = Self::param_len(report_id)?;
         if params.len() > capacity {
-            return Err(Error::invalid("params", format!("{} bytes do not fit {capacity}", params.len())));
+            return Err(Error::invalid(
+                "params",
+                format!("{} bytes do not fit {capacity}", params.len()),
+            ));
         }
         if function > 0x0f {
-            return Err(Error::invalid("function", format!("{function:#04x} is not valid HID++")));
+            return Err(Error::invalid(
+                "function",
+                format!("{function:#04x} is not valid HID++"),
+            ));
         }
         let mut padded = params.to_vec();
         padded.resize(capacity, 0);
-        Ok(Self{
+        Ok(Self {
             report_id,
             device_index,
             feature_index,
@@ -143,15 +183,18 @@ impl Message {
         match report_id {
             REPORT_ID_SHORT => Ok(SHORT_LEN - Self::HEADER_LEN),
             REPORT_ID_LONG => Ok(LONG_LEN - Self::HEADER_LEN),
-            _ => Err(Error::invalid("report id", format!("{report_id:#04x} is not HID++"))),
+            _ => Err(Error::invalid(
+                "report id",
+                format!("{report_id:#04x} is not HID++"),
+            )),
         }
     }
 
     /// Serialise to the bytes written to the node.
     pub fn to_bytes(&self) -> Vec<u8> {
         debug_assert_eq!(
-            Self::param_len(self.report_id).ok(), 
-            Some(self.params.len()), 
+            Self::param_len(self.report_id).ok(),
+            Some(self.params.len()),
             "params do not match the report id = a field was mutated directly"
         );
         let mut bytes = vec![
@@ -166,12 +209,28 @@ impl Message {
 
     /// Rejects unknown report IDs and short buffers.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let &[report_id, device_index, feature_index, function, ref rest @ ..] = bytes else {
-            return Err(Error::invalid("report", format!("{} bytes is shorter than a HID++ header", bytes.len())));
+        let &[
+            report_id,
+            device_index,
+            feature_index,
+            function,
+            ref rest @ ..,
+        ] = bytes
+        else {
+            return Err(Error::invalid(
+                "report",
+                format!("{} bytes is shorter than a HID++ header", bytes.len()),
+            ));
         };
         let capacity = Self::param_len(report_id)?;
         if rest.len() < capacity {
-            return Err(Error::invalid("report", format!("a {report_id:#04x} report needs {capacity} params, got {}", rest.len())));
+            return Err(Error::invalid(
+                "report",
+                format!(
+                    "a {report_id:#04x} report needs {capacity} params, got {}",
+                    rest.len()
+                ),
+            ));
         }
         Ok(Self {
             report_id,
@@ -179,7 +238,7 @@ impl Message {
             feature_index,
             function,
             params: rest[..capacity].to_vec(),
-        }) 
+        })
     }
 
     /// True when the device answered with an error instead of a result.
@@ -199,15 +258,19 @@ pub fn parse_dpi_list(params: &[u8]) -> Result<Vec<u32>> {
     let Some((_sensor, rest)) = params.split_first() else {
         return Err(Error::invalid("dpi list", "empty reply".to_owned()));
     };
-    let mut bytes = rest.chunks_exact(2)
-                        .map(|c| u16::from_be_bytes([c[0], c[1]]))
-                        .take_while(|&v| v != 0);
+    let mut bytes = rest
+        .chunks_exact(2)
+        .map(|c| u16::from_be_bytes([c[0], c[1]]))
+        .take_while(|&v| v != 0);
     let mut dpi_list = Vec::new();
     while let Some(entry) = bytes.next() {
         if entry & DPI_STEP_FLAG != DPI_STEP_FLAG {
             let value = u32::from(entry);
             if dpi_list.last().is_some_and(|&last| value <= last) {
-                return Err(Error::invalid("dpi list", format!("{entry:#06x} must be greater than previous value")));
+                return Err(Error::invalid(
+                    "dpi list",
+                    format!("{entry:#06x} must be greater than previous value"),
+                ));
             }
             dpi_list.push(value);
             continue;
@@ -216,13 +279,21 @@ pub fn parse_dpi_list(params: &[u8]) -> Result<Vec<u32>> {
         if size == 0 {
             return Err(Error::invalid("dpi list", "invalid step"));
         }
-        let bottom = dpi_list.last().copied().ok_or_else(|| Error::invalid("dpi list", "step with nothing before it"))?;
-        let top = bytes.next().ok_or_else(|| Error::invalid("dpi list", "step with nothing after it"))?;
+        let bottom = dpi_list
+            .last()
+            .copied()
+            .ok_or_else(|| Error::invalid("dpi list", "step with nothing before it"))?;
+        let top = bytes
+            .next()
+            .ok_or_else(|| Error::invalid("dpi list", "step with nothing after it"))?;
         if top & DPI_STEP_FLAG == DPI_STEP_FLAG {
-            return Err(Error::invalid("dpi list", format!("{top:#06x}: a step can't be the top of a range")));
+            return Err(Error::invalid(
+                "dpi list",
+                format!("{top:#06x}: a step can't be the top of a range"),
+            ));
         }
         let top = u32::from(top);
-        
+
         if top <= bottom {
             return Err(Error::invalid("dpi list", "always has to be ascending"));
         }
@@ -250,17 +321,25 @@ impl SensorDpi {
     /// `params` is the whole reply, sensor index first.
     pub fn parse(params: &[u8]) -> Result<Self> {
         let &[sensor, cur_hi, cur_lo, def_hi, def_lo, ..] = params else {
-            return Err(Error::invalid("sensor dpi", format!("{} bytes, need 5", params.len())));
+            return Err(Error::invalid(
+                "sensor dpi",
+                format!("{} bytes, need 5", params.len()),
+            ));
         };
         let current = u16::from_be_bytes([cur_hi, cur_lo]);
         let default = u16::from_be_bytes([def_hi, def_lo]);
-        Ok(Self { sensor, current, default })
+        Ok(Self {
+            sensor,
+            current,
+            default,
+        })
     }
 }
 
 /// Supported rates in Hz, ascending, from a `getReportRateList` flags byte.
 pub fn parse_report_rate_list(flags: u8) -> Vec<u32> {
-    (0u8..8).rev()
+    (0u8..8)
+        .rev()
         .filter(|n| flags & (1 << n) != 0)
         .map(|n| interval_to_hz(n + 1).expect("n + 1 is never 0"))
         .collect()
@@ -280,9 +359,13 @@ pub fn hz_to_interval(hz: u32) -> Result<u8> {
     if hz == 0 {
         return Err(Error::invalid("report rate", "cannot be 0 Hz".to_owned()));
     }
-    let ms = u8::try_from(1000 / hz).map_err(|_| Error::invalid("ms", format!("{hz} Hz is slower than a 255 ms interval")))?;
+    let ms = u8::try_from(1000 / hz)
+        .map_err(|_| Error::invalid("ms", format!("{hz} Hz is slower than a 255 ms interval")))?;
     if interval_to_hz(ms)? != hz {
-        return Err(Error::invalid("report rate", format!("no interval gives exactly {hz} Hz")));
+        return Err(Error::invalid(
+            "report rate",
+            format!("no interval gives exactly {hz} Hz"),
+        ));
     }
     Ok(ms)
 }
@@ -318,7 +401,8 @@ impl HostState {
         profile.report_rate = self.report_rate.unwrap_or(0);
         profile.report_rates = self.report_rates.clone();
         if let Some(sensor) = &self.dpi {
-            let mut res = Resolution::new(0, Dpi::Single(u32::from(sensor.current)), self.dpis.clone());
+            let mut res =
+                Resolution::new(0, Dpi::Single(u32::from(sensor.current)), self.dpis.clone());
             res.is_active = true;
             res.is_default = true;
             profile.resolutions.push(res);
@@ -344,7 +428,9 @@ impl<'a> Hidpp20<'a> {
     /// Skips notifications (wrong device index or function), up to a limit.
     pub fn request(&mut self, message: &Message) -> Result<Message> {
         // Send the request
-        self.hidraw.write_output_report(&message.to_bytes())?;
+        let mut request = message.clone();
+        request.function = (request.function & Message::FUNCTION_MASK)  | next_software_id(&NEXT_SOFTWARE_ID);    
+        self.hidraw.write_output_report(&request.to_bytes())?;
         // One deadline for the whole exchange
         let deadline = Instant::now() + REQUEST_TIMEOUT;
         // Big enough for the largest HID++ report
@@ -358,21 +444,23 @@ impl<'a> Hidpp20<'a> {
                 continue;
             };
             // HID++, but not the answer to *our* request (a notification): skip it
-            if !Self::is_reply_to(&reply, message) {
+            if !Self::is_reply_to(&reply, &request) {
                 continue;
             }
             // Our answer. The device either said "error" or gave us a result
             if reply.is_error() {
                 return Err(Error::Hidpp {
-                    feature_index: message.feature_index,
-                    function: message.function >> 4,
+                    feature_index: request.feature_index,
+                    function: request.function >> 4,
                     code: reply.params.get(1).copied().unwrap_or(0),
                 });
             }
-            return Ok(reply)
+            return Ok(reply);
         }
         // Threw away 1024 reports and none of them was a reply
-        Err(Error::Other(format!("no HID++ reply after skipping {MAX_SKIPPED_REPORTS} reports")))
+        Err(Error::Other(format!(
+            "no HID++ reply after skipping {MAX_SKIPPED_REPORTS} reports"
+        )))
     }
 
     /// The index a feature ID lives at, or `None` if unsupported.
@@ -380,7 +468,7 @@ impl<'a> Hidpp20<'a> {
         // The root feature is always index 0, and asking for it would come back
         // as 0, which below means "not supported". Answer it directly here
         if feature == FEATURE_ROOT {
-            return Ok(Some(0x00))
+            return Ok(Some(0x00));
         }
         // Root feature, function 0 "getFeature", feature ID as two big-endian bytes
         let request = Message::short(self.device_index, 0x00, 0x00, &feature.to_be_bytes())?;
@@ -409,7 +497,10 @@ impl<'a> Hidpp20<'a> {
     pub fn features(&mut self) -> Result<Features> {
         let adjustable_dpi = self.feature_index(FEATURE_ADJUSTABLE_DPI)?;
         let report_rate = self.feature_index(FEATURE_REPORT_RATE)?;
-        Ok(Features { adjustable_dpi, report_rate })
+        Ok(Features {
+            adjustable_dpi,
+            report_rate,
+        })
     }
 
     /// `feature` is the device's index for [`FEATURE_ADJUSTABLE_DPI`].
@@ -420,7 +511,12 @@ impl<'a> Hidpp20<'a> {
     }
 
     pub fn sensor_dpi_list(&mut self, feature: u8, sensor: u8) -> Result<Vec<u32>> {
-        let msg = Message::short(self.device_index, feature, DPI_GET_SENSOR_DPI_LIST, &[sensor])?;
+        let msg = Message::short(
+            self.device_index,
+            feature,
+            DPI_GET_SENSOR_DPI_LIST,
+            &[sensor],
+        )?;
         let reply = self.request(&msg)?;
         parse_dpi_list(&reply.params)
     }
@@ -435,7 +531,12 @@ impl<'a> Hidpp20<'a> {
     /// it matters.
     pub fn set_sensor_dpi(&mut self, feature: u8, sensor: u8, dpi: u16) -> Result<()> {
         let [hi, lo] = dpi.to_be_bytes();
-        let msg = Message::short(self.device_index, feature, DPI_SET_SENSOR_DPI, &[sensor, hi, lo])?;
+        let msg = Message::short(
+            self.device_index,
+            feature,
+            DPI_SET_SENSOR_DPI,
+            &[sensor, hi, lo],
+        )?;
         self.request(&msg)?;
         Ok(())
     }
@@ -484,7 +585,8 @@ impl<'a> Hidpp20<'a> {
         if reply.is_error() {
             // Error layout: function holds the failed feature index, params[0]
             // the failed function|swid. Verified against a G502 HERO.
-            reply.function == request.feature_index && reply.params.first() == Some(&request.function)
+            reply.function == request.feature_index
+                && reply.params.first() == Some(&request.function)
         } else {
             reply.feature_index == request.feature_index && reply.function == request.function
         }
@@ -503,9 +605,12 @@ impl Driver for Hidpp20Driver {
     /// For now always the synthetic one, from [`HostState::to_profile`].
     fn probe(&self, ctx: ProbeContext<'_>) -> Result<ProbeResult> {
         if !Hidpp20::speaks_hidpp(ctx.hidraw)? {
-            return Err(Error::ProbeFailed { driver: self.id().to_owned(), message: "not the configuration interface".to_owned() });
+            return Err(Error::ProbeFailed {
+                driver: self.id().to_owned(),
+                message: "not the configuration interface".to_owned(),
+            });
         }
-        let device_index = DEVICE_INDEX_WIRED;
+        let device_index = ctx.slot.unwrap_or(DEVICE_INDEX_WIRED);
         let mut mouse = Hidpp20::new(ctx.hidraw, device_index);
         let features = mouse.features()?;
         let state = mouse.read_state(&features)?;
@@ -513,13 +618,20 @@ impl Driver for Hidpp20Driver {
         let mut device = Device::new(
             ModelId::new(info.bus, info.vendor, info.product),
             ctx.entry.name.clone(),
-            self.id()
+            self.id(),
         );
         device.device_type = ctx.entry.device_type;
         device.devnode = Some(ctx.hidraw.path().to_path_buf());
         device.profiles = vec![state.to_profile()];
-        let backend = Hidpp20Backend { device_index, features, state };
-        Ok(ProbeResult { device, backend: Box::new(backend) })
+        let backend = Hidpp20Backend {
+            device_index,
+            features,
+            state,
+        };
+        Ok(ProbeResult {
+            device,
+            backend: Box::new(backend),
+        })
     }
 }
 
@@ -537,12 +649,19 @@ impl DeviceBackend for Hidpp20Backend {
         if !device.is_dirty() {
             return Ok(());
         }
-        let active_profile = device.active_profile().ok_or_else(|| Error::invalid("active profile", "no active profile on device"))?;
+        let active_profile = device
+            .active_profile()
+            .ok_or_else(|| Error::invalid("active profile", "no active profile on device"))?;
         let hz = active_profile.report_rate;
         let mut mouse = Hidpp20::new(hidraw, self.device_index);
         if let Some(feature) = self.features.adjustable_dpi {
-            let resolution = active_profile.resolutions.iter().find(|r| r.is_active).ok_or_else(|| Error::invalid("resolution", "no valid active resolution"))?;
-            let dpi = u16::try_from(resolution.dpi.x()).map_err(|_| Error::invalid("dpi", "unable to get dpi"))?;
+            let resolution = active_profile
+                .resolutions
+                .iter()
+                .find(|r| r.is_active)
+                .ok_or_else(|| Error::invalid("resolution", "no valid active resolution"))?;
+            let dpi = u16::try_from(resolution.dpi.x())
+                .map_err(|_| Error::invalid("dpi", "unable to get dpi"))?;
             if self.state.dpi.map(|s| s.current) != Some(dpi) {
                 mouse.set_sensor_dpi(feature, DEFAULT_SENSOR, dpi)?;
                 if let Some(s) = &mut self.state.dpi {
@@ -550,7 +669,9 @@ impl DeviceBackend for Hidpp20Backend {
                 }
             }
         }
-        if let Some(feature) = self.features.report_rate && self.state.report_rate != Some(hz) {
+        if let Some(feature) = self.features.report_rate
+            && self.state.report_rate != Some(hz)
+        {
             mouse.set_report_rate(feature, hz)?;
             self.state.report_rate = Some(hz);
         }
