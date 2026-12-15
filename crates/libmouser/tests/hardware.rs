@@ -17,7 +17,7 @@ use libmouser::driver::c18::{C18, Command, NUM_RESOLUTIONS, OP_SET_DPI_STAGE};
 use libmouser::driver::hidpp20::{
     DEVICE_INDEX_WIRED, FEATURE_ADJUSTABLE_DPI, FEATURE_COLOR_LED_EFFECTS,
     FEATURE_DEVICE_FW_VERSION, FEATURE_FEATURE_SET, FEATURE_ONBOARD_PROFILES, FEATURE_REPORT_RATE,
-    FEATURE_ROOT, Hidpp20, Hidpp20Driver, Message,
+    FEATURE_ROOT, Hidpp20, Hidpp20Driver, Message, OnboardInfo, OnboardMode,
 };
 use libmouser::driver::keychron::{
     BaseInfo, Channel, DPI_MAX, DPI_STEP, Dialect, INFO_DPI_COUNT, Keychron, KeychronDriver,
@@ -36,6 +36,9 @@ use libmouser::{
 
 /// Vendor and product of the development device.
 const G502: (u16, u16) = (0x046d, 0xc08b);
+
+/// G903 LIGHTSPEED w/ HERO on its cable. Not in any `.device` file here.
+const G903_WIRED: (u16, u16) = (0x046d, 0xc091);
 
 /// From sysfs: `syspath/device` is the HID device that owns the descriptor.
 fn report_descriptor(syspath: &Path) -> Option<Vec<u8>> {
@@ -2924,6 +2927,8 @@ fn the_g502_nodes_without_hidpp_are_not_claimed_by_add_node() {
 
 const NAME_G502: &str = "G502 HERO Gaming Mouse";
 const NAME_MX_MASTER_3S: &str = "MX Master 3S";
+/// Captured over 0x0005: 45 bytes, three chunks.
+const NAME_G903: &str = "G903 LIGHTSPEED Wireless Gaming Mouse w/ HERO";
 
 fn mouse_named(name: &str) -> Unlisted {
     Unlisted {
@@ -3014,5 +3019,189 @@ fn an_unlisted_mouse_behind_the_bolt_is_probed_under_its_own_name() {
     assert_eq!(
         d.model.product, 0xb034,
         "the wireless PID, not the receiver's"
+    );
+}
+
+#[test]
+#[ignore = "requires a G903 LIGHTSPEED on its cable"]
+fn the_hidpp20_claim_takes_the_g903_by_what_it_says() {
+    let _guard = hidpp_lock();
+    let path = hidpp_node(G903_WIRED.0, G903_WIRED.1).expect("G903 plugged in by cable?");
+    let mut dev = HidrawDevice::open(&path).unwrap();
+    let found = Hidpp20Driver::claim(&mut dev, None).expect("claim");
+    assert_eq!(found, Some(mouse_named(NAME_G903)));
+}
+
+#[test]
+#[ignore = "requires a G903 LIGHTSPEED on its cable"]
+fn an_unlisted_g903_is_probed_under_its_own_name() {
+    // A mouse nobody wrote a test against before it was plugged in.
+    let _guard = hidpp_lock();
+    let path = hidpp_node(G903_WIRED.0, G903_WIRED.1).expect("G903 plugged in by cable?");
+    let mut ctx = empty_db_context();
+
+    let indices = ctx.add_node(&path).expect("add_node with no .device file");
+    assert_eq!(indices.len(), 1);
+    let d = ctx.devices()[indices[0]].device();
+    assert_eq!(d.name, NAME_G903);
+    assert_eq!(d.device_type, DeviceType::Mouse);
+    assert_eq!(d.driver, "hidpp20");
+    assert_eq!((d.model.vendor, d.model.product), (0x046d, 0xc091));
+    assert!(!d.profiles.is_empty(), "probed, not just named");
+    println!(
+        "{}: {} profile(s), {} resolution(s), {} button(s), {} LED(s)",
+        d.name,
+        d.profiles.len(),
+        d.profiles[0].resolutions.len(),
+        d.profiles[0].buttons.len(),
+        d.profiles[0].leds.len(),
+    );
+}
+
+#[test]
+#[ignore = "requires a Logitech HID++ mouse"]
+fn list_every_feature_each_hidpp_mouse_implements() {
+    // 0x0001 FeatureSet: fn0 getCount, fn1 getFeatureID(index) →
+    // [id hi, id lo, type flags, version]. Index 0 is Root, not counted.
+    let _guard = hidpp_lock();
+    let targets = hidpp_targets();
+    assert!(!targets.is_empty(), "no Logitech HID++ mouse reachable");
+
+    for Target { slug, path, index } in targets {
+        println!(
+            "\n// ---- {slug} at {}, device index {index:#04x}",
+            path.display()
+        );
+        let mut dev = open_awake(&path, index, &slug);
+        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let set = hidpp
+            .feature_index(0x0001)
+            .unwrap()
+            .expect("FeatureSet is mandatory");
+        let count = hidpp
+            .request(&Message::short(index, set, 0x00, &[]).unwrap())
+            .unwrap()
+            .params[0];
+        for i in 1..=count {
+            let r = hidpp
+                .request(&Message::short(index, set, 0x01, &[i]).unwrap())
+                .unwrap();
+            let id = u16::from_be_bytes([r.params[0], r.params[1]]);
+            println!(
+                "// {i:#04x}: {id:#06x} v{} flags {:#04x}",
+                r.params[3], r.params[2]
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a Logitech HID++ mouse with onboard profiles"]
+fn capture_onboard_profiles_description_from_every_hidpp_mouse() {
+    // 0x8100 OnboardProfiles, read-only: fn0 getProfilesDescription,
+    // fn2 getMode, fn4 getCurrentProfile, fn11 getCurrentDpiIndex.
+    let _guard = hidpp_lock();
+    let targets = hidpp_targets();
+    assert!(!targets.is_empty(), "no Logitech HID++ mouse reachable");
+
+    for Target { slug, path, index } in targets {
+        println!(
+            "\n// ---- {slug} at {}, device index {index:#04x}",
+            path.display()
+        );
+        let mut dev = open_awake(&path, index, &slug);
+        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let Some(f) = hidpp.feature_index(0x8100).unwrap() else {
+            println!("// no OnboardProfiles");
+            continue;
+        };
+        println!("// OnboardProfiles at index {f:#04x}");
+        capture(
+            &mut hidpp,
+            &format!("{slug}_PROFILES_DESCRIPTION"),
+            f,
+            0x00,
+            &[],
+        );
+        capture(&mut hidpp, &format!("{slug}_PROFILES_MODE"), f, 0x02, &[]);
+        capture(&mut hidpp, &format!("{slug}_CURRENT_PROFILE"), f, 0x04, &[]);
+        capture(
+            &mut hidpp,
+            &format!("{slug}_CURRENT_DPI_INDEX"),
+            f,
+            0x0b,
+            &[],
+        );
+    }
+}
+
+/// What `getProfilesDescription` said on capture. Same values as the unit
+/// vectors; here they check the parse against the live mouse.
+const G502_ONBOARD: OnboardInfo = OnboardInfo {
+    memory_model: 1,
+    profile_format: 2,
+    macro_format: 1,
+    profile_count: 5,
+    factory_profile_count: 5,
+    button_count: 11,
+    sector_count: 16,
+    sector_size: 256,
+    mechanical_layout: 0x0a,
+    various_info: 0x01,
+};
+const G903_ONBOARD: OnboardInfo = OnboardInfo {
+    memory_model: 1,
+    profile_format: 4,
+    macro_format: 1,
+    profile_count: 5,
+    factory_profile_count: 1,
+    button_count: 12,
+    sector_count: 16,
+    sector_size: 255,
+    mechanical_layout: 0x0a,
+    various_info: 0x04,
+};
+
+/// Reads 0x8100's layout, mode and running sector from a wired mouse.
+fn read_onboard(product: u16) -> (OnboardInfo, OnboardMode, u16) {
+    let path = hidpp_node(0x046d, product).expect("mouse plugged in by cable?");
+    let mut dev = HidrawDevice::open(&path).unwrap();
+    let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
+    hidpp.wake().unwrap();
+    let f = hidpp
+        .feature_index(FEATURE_ONBOARD_PROFILES)
+        .unwrap()
+        .expect("0x8100");
+    let info = hidpp.onboard_info(f).expect("onboard_info");
+    let mode = hidpp.onboard_mode(f).expect("onboard_mode");
+    let sector = hidpp
+        .current_profile_sector(f)
+        .expect("current_profile_sector");
+    (info, mode, sector)
+}
+
+#[test]
+#[ignore = "requires a wired G502 HERO"]
+fn the_g502_describes_its_onboard_memory() {
+    let _guard = hidpp_lock();
+    let (info, mode, sector) = read_onboard(G502.1);
+    assert_eq!(info, G502_ONBOARD);
+    println!("G502: {mode:?}, running sector {sector:#06x}");
+    assert!(
+        (1..=u16::from(info.profile_count)).contains(&sector),
+        "a writable profile's sector"
+    );
+}
+
+#[test]
+#[ignore = "requires a G903 LIGHTSPEED on its cable"]
+fn the_g903_describes_its_onboard_memory() {
+    let _guard = hidpp_lock();
+    let (info, mode, sector) = read_onboard(G903_WIRED.1);
+    assert_eq!(info, G903_ONBOARD);
+    println!("G903: {mode:?}, running sector {sector:#06x}");
+    assert!(
+        (1..=u16::from(info.profile_count)).contains(&sector),
+        "a writable profile's sector"
     );
 }

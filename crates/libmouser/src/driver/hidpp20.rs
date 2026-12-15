@@ -295,6 +295,27 @@ impl Message {
     }
 }
 
+// ----------------------------------------------- 0x8100 OnboardProfiles ---
+//
+// G-series mice keep their settings in flash, one profile per sector:
+// resolutions, report rate, buttons, LEDs. The mouse runs from those unless
+// switched to host mode. Profile N lives at sector N; 0x0000 is the profile
+// directory, 0x01xx are the read-only factory copies. Only the reads here.
+
+/// `[] -> [memory model, profile format, macro format, profile count,
+/// factory profile count, button count, sector count, sector size (BE 2),
+/// mechanical layout, various info]`
+pub const ONBOARD_GET_DESCRIPTION: u8 = 0x00;
+/// `[] -> [mode]`, one of the `ONBOARD_MODE_*`.
+pub const ONBOARD_GET_MODE: u8 = 0x02;
+/// `[] -> [sector (BE 2)]`: where the running profile lives, not its number.
+pub const ONBOARD_GET_CURRENT_PROFILE: u8 = 0x04;
+
+/// Running from flash. Both G mice here start in it.
+pub const ONBOARD_MODE_ONBOARD: u8 = 0x01;
+/// Running from what the host last set; 0x8060 and 0x2201 writes stick.
+pub const ONBOARD_MODE_HOST: u8 = 0x02;
+
 // ------------------------------------------------------------ decoding ---
 
 /// Expand a `getSensorDpiList` reply into every selectable DPI, ascending.
@@ -383,6 +404,47 @@ impl SensorDpi {
             current,
             default,
         })
+    }
+}
+
+/// A `getProfilesDescription` reply: how the mouse lays out its flash.
+/// The G502 and G903 differ in format (2, 4) and sector size (256, 255),
+/// so later slices must take these from here, not assume them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OnboardInfo {
+    pub memory_model: u8,
+    pub profile_format: u8,
+    pub macro_format: u8,
+    /// Writable profiles, at sectors 1..=profile_count.
+    pub profile_count: u8,
+    /// Factory profiles, at 0x0101 onward. Read-only.
+    pub factory_profile_count: u8,
+    pub button_count: u8,
+    pub sector_count: u8,
+    /// Bytes, CRC included.
+    pub sector_size: u16,
+    pub mechanical_layout: u8,
+    pub various_info: u8,
+}
+
+impl OnboardInfo {
+    /// `params` is the whole reply. Fewer than 11 bytes is an error.
+    pub fn parse(params: &[u8]) -> Result<Self> {
+        todo!()
+    }
+}
+
+/// `getMode`. Anything else the mouse says is an error, not a guess.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnboardMode {
+    Onboard,
+    Host,
+}
+
+impl OnboardMode {
+    /// `None` for anything but [`ONBOARD_MODE_ONBOARD`] or [`ONBOARD_MODE_HOST`].
+    pub fn from_wire(value: u8) -> Option<Self> {
+        todo!()
     }
 }
 
@@ -668,6 +730,22 @@ impl<'a> Hidpp20<'a> {
         let msg = Message::short(self.device_index, feature, RATE_GET_LIST, &[])?;
         let reply = self.request(&msg)?;
         Ok(parse_report_rate_list(reply.params[0]))
+    }
+
+    /// `feature` is the device's index for [`FEATURE_ONBOARD_PROFILES`].
+    pub fn onboard_info(&mut self, feature: u8) -> Result<OnboardInfo> {
+        todo!()
+    }
+
+    /// `feature` is the device's index for [`FEATURE_ONBOARD_PROFILES`].
+    pub fn onboard_mode(&mut self, feature: u8) -> Result<OnboardMode> {
+        todo!()
+    }
+
+    /// The sector the running profile lives at. `feature` is the device's
+    /// index for [`FEATURE_ONBOARD_PROFILES`].
+    pub fn current_profile_sector(&mut self, feature: u8) -> Result<u16> {
+        todo!()
     }
 
     /// Hz.

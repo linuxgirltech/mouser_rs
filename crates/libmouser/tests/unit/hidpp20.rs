@@ -758,7 +758,16 @@ const G502_NAME: [u8; 22] = [
     0x20, 0x4d, 0x6f, 0x75, 0x73, 0x65,
 ];
 
-/// Both mice answered `getDeviceType` with 3.
+const G903_NAME_INDEX: u8 = 0x03;
+/// "G903 LIGHTSPEED Wireless Gaming Mouse w/ HERO", 45 bytes: three chunks,
+/// the last one 13 bytes and zero-padded.
+const G903_NAME: [u8; 45] = [
+    0x47, 0x39, 0x30, 0x33, 0x20, 0x4c, 0x49, 0x47, 0x48, 0x54, 0x53, 0x50, 0x45, 0x45, 0x44, 0x20,
+    0x57, 0x69, 0x72, 0x65, 0x6c, 0x65, 0x73, 0x73, 0x20, 0x47, 0x61, 0x6d, 0x69, 0x6e, 0x67, 0x20,
+    0x4d, 0x6f, 0x75, 0x73, 0x65, 0x20, 0x77, 0x2f, 0x20, 0x48, 0x45, 0x52, 0x4f,
+];
+
+/// All three mice answered `getDeviceType` with 3.
 const MOUSE_KIND: u8 = 0x03;
 
 /// Answers like a device with DeviceName at `index` (any other feature is
@@ -901,6 +910,28 @@ fn a_long_name_takes_a_chunk_per_16_bytes() {
 }
 
 #[test]
+fn a_45_byte_name_takes_three_chunks_and_stops_at_the_length() {
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = device_name_responder(mouse, G903_NAME_INDEX, &G903_NAME, MOUSE_KIND);
+    let name = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED)
+        .device_name(G903_NAME_INDEX)
+        .unwrap();
+    let seen = device.join().unwrap();
+
+    assert_eq!(name, "G903 LIGHTSPEED Wireless Gaming Mouse w/ HERO");
+    assert_eq!(
+        calls(&seen),
+        [(0x03, 0x00), (0x03, 0x01), (0x03, 0x01), (0x03, 0x01)]
+    );
+    assert_eq!(
+        [seen[1][4], seen[2][4], seen[3][4]],
+        [0x00, 0x10, 0x20],
+        "offsets 0, 16 and 32"
+    );
+}
+
+#[test]
 fn an_empty_name_asks_for_no_chunk() {
     let _serial = serial();
     let (mut node, mouse) = fake_node();
@@ -974,4 +1005,234 @@ fn describe_reports_a_keyboard_as_one() {
     device.join().unwrap();
 
     assert_eq!(found.map(|f| f.device_type), Some(DeviceType::Keyboard));
+}
+
+// ------------------------------------------------- 0x8100 OnboardProfiles ---
+
+/// Where each mouse keeps 0x8100.
+const G502_ONBOARD_INDEX: u8 = 0x0c;
+const G903_ONBOARD_INDEX: u8 = 0x08;
+
+/// `getProfilesDescription` from a wired G502 HERO: format 2, 5 profiles,
+/// 5 factory, 11 buttons, 16 sectors of 256 bytes.
+const G502_DESCRIPTION: [u8; 16] = [
+    0x01, 0x02, 0x01, 0x05, 0x05, 0x0b, 0x10, 0x01, 0x00, 0x0a, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+/// From a wired G903 HERO: format 4, 5 profiles, 1 factory, 12 buttons,
+/// 16 sectors of 255 bytes.
+const G903_DESCRIPTION: [u8; 16] = [
+    0x01, 0x04, 0x01, 0x05, 0x01, 0x0c, 0x10, 0x00, 0xff, 0x0a, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+/// `getMode` from both: onboard.
+const ONBOARD_MODE_REPLY: [u8; 1] = [0x01];
+/// `getCurrentProfile` from both: sector 1.
+const CURRENT_PROFILE_REPLY: [u8; 2] = [0x00, 0x01];
+
+/// Answers one request with `params` and hands back what it was asked.
+fn answer_once(mouse: UnixDatagram, params: &'static [u8]) -> thread::JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let request = recv(&mouse);
+        mouse.send(&reply(&request, params)).unwrap();
+        request
+    })
+}
+
+// --- OnboardInfo::parse ---
+
+#[test]
+fn the_g502_description_parses_field_by_field() {
+    assert_eq!(
+        OnboardInfo::parse(&G502_DESCRIPTION).unwrap(),
+        OnboardInfo {
+            memory_model: 1,
+            profile_format: 2,
+            macro_format: 1,
+            profile_count: 5,
+            factory_profile_count: 5,
+            button_count: 11,
+            sector_count: 16,
+            sector_size: 256,
+            mechanical_layout: 0x0a,
+            various_info: 0x01,
+        }
+    );
+}
+
+#[test]
+fn the_g903_description_parses_field_by_field() {
+    assert_eq!(
+        OnboardInfo::parse(&G903_DESCRIPTION).unwrap(),
+        OnboardInfo {
+            memory_model: 1,
+            profile_format: 4,
+            macro_format: 1,
+            profile_count: 5,
+            factory_profile_count: 1,
+            button_count: 12,
+            sector_count: 16,
+            sector_size: 255,
+            mechanical_layout: 0x0a,
+            various_info: 0x04,
+        }
+    );
+}
+
+#[test]
+fn the_sector_size_is_big_endian() {
+    // 01 00 is 256, not 1; 00 ff is 255, not 65280.
+    assert_eq!(
+        OnboardInfo::parse(&G502_DESCRIPTION).unwrap().sector_size,
+        256
+    );
+    assert_eq!(
+        OnboardInfo::parse(&G903_DESCRIPTION).unwrap().sector_size,
+        255
+    );
+}
+
+#[test]
+fn eleven_bytes_are_enough() {
+    let info = OnboardInfo::parse(&G502_DESCRIPTION[..11]).unwrap();
+    assert_eq!(info.various_info, 0x01);
+}
+
+#[test]
+fn ten_bytes_are_an_error_not_a_panic() {
+    let result = OnboardInfo::parse(&G502_DESCRIPTION[..10]);
+    assert!(result.is_err(), "{result:?}");
+}
+
+#[test]
+fn no_bytes_are_an_error_not_a_panic() {
+    assert!(OnboardInfo::parse(&[]).is_err());
+}
+
+// --- OnboardMode::from_wire ---
+
+#[test]
+fn mode_1_is_onboard_and_2_is_host() {
+    assert_eq!(OnboardMode::from_wire(0x01), Some(OnboardMode::Onboard));
+    assert_eq!(OnboardMode::from_wire(0x02), Some(OnboardMode::Host));
+}
+
+#[test]
+fn any_other_mode_is_none() {
+    for value in [0x00, 0x03, 0xff] {
+        assert_eq!(OnboardMode::from_wire(value), None, "{value:#04x}");
+    }
+}
+
+// --- requests ---
+
+#[test]
+fn onboard_info_asks_function_0_with_no_params() {
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = answer_once(mouse, &G502_DESCRIPTION);
+    let info = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED)
+        .onboard_info(G502_ONBOARD_INDEX)
+        .unwrap();
+    let seen = device.join().unwrap();
+
+    assert_eq!(
+        seen[..3],
+        [0x10, 0xff, 0x0c],
+        "short, wired, OnboardProfiles"
+    );
+    assert_eq!(seen[3] >> 4, 0x00, "getProfilesDescription");
+    assert_eq!(seen[4..7], [0x00, 0x00, 0x00], "no params");
+    assert_eq!(info.profile_count, 5);
+    assert_eq!(info.sector_size, 256);
+}
+
+#[test]
+fn onboard_info_uses_the_index_it_is_given() {
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = answer_once(mouse, &G903_DESCRIPTION);
+    let info = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED)
+        .onboard_info(G903_ONBOARD_INDEX)
+        .unwrap();
+    let seen = device.join().unwrap();
+
+    assert_eq!(seen[2], 0x08);
+    assert_eq!(info.button_count, 12);
+}
+
+#[test]
+fn a_refused_description_is_an_error() {
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let request = recv(&mouse);
+        mouse.send(&error_reply(&request, 0x05)).unwrap(); // not allowed
+    });
+    let result = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED).onboard_info(G502_ONBOARD_INDEX);
+    device.join().unwrap();
+    assert!(result.is_err(), "{result:?}");
+}
+
+#[test]
+fn onboard_mode_asks_function_2() {
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = answer_once(mouse, &ONBOARD_MODE_REPLY);
+    let mode = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED)
+        .onboard_mode(G502_ONBOARD_INDEX)
+        .unwrap();
+    let seen = device.join().unwrap();
+
+    assert_eq!(seen[..3], [0x10, 0xff, 0x0c]);
+    assert_eq!(seen[3] >> 4, 0x02, "getMode");
+    assert_eq!(mode, OnboardMode::Onboard);
+}
+
+#[test]
+fn host_mode_comes_back_as_host() {
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = answer_once(mouse, &[0x02]);
+    let mode = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED)
+        .onboard_mode(G502_ONBOARD_INDEX)
+        .unwrap();
+    device.join().unwrap();
+    assert_eq!(mode, OnboardMode::Host);
+}
+
+#[test]
+fn a_mode_the_mouse_should_not_send_is_an_error() {
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = answer_once(mouse, &[0x00]);
+    let result = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED).onboard_mode(G502_ONBOARD_INDEX);
+    device.join().unwrap();
+    assert!(result.is_err(), "{result:?}");
+}
+
+#[test]
+fn current_profile_sector_asks_function_4() {
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = answer_once(mouse, &CURRENT_PROFILE_REPLY);
+    let sector = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED)
+        .current_profile_sector(G903_ONBOARD_INDEX)
+        .unwrap();
+    let seen = device.join().unwrap();
+
+    assert_eq!(seen[..3], [0x10, 0xff, 0x08]);
+    assert_eq!(seen[3] >> 4, 0x04, "getCurrentProfile");
+    assert_eq!(sector, 0x0001);
+}
+
+#[test]
+fn current_profile_sector_is_big_endian() {
+    // Not captured: a factory sector, to pin the byte order.
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = answer_once(mouse, &[0x01, 0x01]);
+    let sector = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED)
+        .current_profile_sector(G502_ONBOARD_INDEX)
+        .unwrap();
+    device.join().unwrap();
+    assert_eq!(sector, 0x0101);
 }

@@ -26,6 +26,10 @@ KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046d", ATTRS{idProduct
 # number together (they live on different parent devices).
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", IMPORT{builtin}="usb_id", ENV{ID_USB_VENDOR_ID}=="046d", ENV{ID_USB_MODEL_ID}=="c548", ENV{ID_USB_INTERFACE_NUM}=="02", TAG+="uaccess"
 
+# Logitech G903 LIGHTSPEED w/ HERO, wired (046d:c091). Interface 2 only: that's
+# the HID++ one (vendor page, report 0x10). Interface 1 is a keyboard.
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", IMPORT{builtin}="usb_id", ENV{ID_USB_VENDOR_ID}=="046d", ENV{ID_USB_MODEL_ID}=="c091", ENV{ID_USB_INTERFACE_NUM}=="02", TAG+="uaccess"
+
 # Keychron M5 8K (3434:d048). Covers all five nodes, including a keyboard one.
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3434", ATTRS{idProduct}=="d048", TAG+="uaccess"
 
