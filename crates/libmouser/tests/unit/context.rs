@@ -161,3 +161,108 @@ fn a_device_removed_is_no_longer_found() {
     // And the wired mouse moved down to index 0.
     assert_eq!(ctx.find_device(Path::new(WIRED), None), Some(0));
 }
+
+// --- take_devices: the daemon takes ownership ---
+
+#[test]
+fn take_devices_hands_over_every_device_in_order() {
+    let mut ctx = mixed();
+    let taken: Vec<_> = ctx
+        .take_devices()
+        .iter()
+        .map(|d| (d.device().devnode.clone().unwrap(), d.slot()))
+        .collect();
+    assert_eq!(
+        taken,
+        [
+            (RECEIVER.into(), Some(1)),
+            (RECEIVER.into(), Some(2)),
+            (WIRED.into(), None)
+        ]
+    );
+}
+
+#[test]
+fn take_devices_leaves_the_context_empty() {
+    let mut ctx = mixed();
+    ctx.take_devices();
+    assert!(ctx.devices().is_empty());
+    assert_eq!(ctx.find_device(Path::new(WIRED), None), None);
+}
+
+#[test]
+fn take_devices_twice_is_empty_the_second_time() {
+    let mut ctx = mixed();
+    assert_eq!(ctx.take_devices().len(), 3);
+    assert!(ctx.take_devices().is_empty());
+}
+
+#[test]
+fn devices_added_after_a_take_are_taken_next_time() {
+    // Hotplug: probe one node, take what it found, and only that.
+    let mut ctx = mixed();
+    ctx.take_devices();
+    ctx.push_device(device(OTHER_WIRED, None));
+    let taken = ctx.take_devices();
+    assert_eq!(taken.len(), 1);
+    assert_eq!(
+        taken[0].device().devnode.as_deref(),
+        Some(Path::new(OTHER_WIRED))
+    );
+}
+
+// --- add_node: failure without hardware ---
+
+#[test]
+fn add_node_on_a_missing_node_is_an_error_and_adds_nothing() {
+    let mut ctx = mixed();
+    assert!(ctx.add_node("/dev/hidraw-does-not-exist").is_err());
+    assert_eq!(ctx.devices().len(), 3);
+}
+
+#[test]
+fn add_node_on_something_that_is_not_hidraw_is_an_error() {
+    // /dev/null opens but refuses the hidraw identity ioctl.
+    let mut ctx = mixed();
+    assert!(ctx.add_node("/dev/null").is_err());
+    assert_eq!(ctx.devices().len(), 3);
+}
+
+// --- log_probe: how many were added. Log levels aren't checked here ---
+
+fn logged(result: Result<Vec<usize>>) -> usize {
+    Context::log_probe(Path::new("/dev/hidraw3"), result)
+}
+
+#[test]
+fn log_probe_counts_a_wired_mouse_as_one() {
+    assert_eq!(logged(Ok(vec![4])), 1);
+}
+
+#[test]
+fn log_probe_counts_every_slot_a_receiver_added() {
+    assert_eq!(logged(Ok(vec![2, 3, 4])), 3);
+}
+
+#[test]
+fn log_probe_counts_a_receiver_with_nothing_usable_as_none() {
+    assert_eq!(logged(Ok(vec![])), 0);
+}
+
+#[test]
+fn log_probe_counts_every_error_as_none() {
+    let errors = [
+        Error::UnknownDevice("usb:1234:5678".into()),
+        Error::UnknownDriver("nope".into()),
+        Error::ProbeFailed {
+            driver: "hidpp20".into(),
+            message: "no answer".into(),
+        },
+        Error::PlainIo(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+        Error::Other("anything else".into()),
+    ];
+    for err in errors {
+        let shown = err.to_string();
+        assert_eq!(logged(Err(err)), 0, "{shown}");
+    }
+}

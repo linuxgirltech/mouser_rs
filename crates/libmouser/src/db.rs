@@ -20,6 +20,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::Error;
+use crate::driver::Unlisted;
 use crate::error::Result;
 use crate::types::{BusType, DeviceType};
 
@@ -93,6 +94,30 @@ pub struct DeviceEntry {
 }
 
 impl DeviceEntry {
+    /// For hardware with no `.device` file: named and typed by the hardware
+    /// itself, with no driver sections. `product` is the wireless PID for a
+    /// device behind a receiver, whose node carries the receiver's.
+    pub fn unlisted(
+        bus: BusType,
+        vendor: u16,
+        product: u16,
+        found: Unlisted,
+        driver: &str,
+    ) -> Self {
+        Self {
+            path: PathBuf::new(),
+            name: found.name,
+            device_type: found.device_type,
+            driver: driver.to_owned(),
+            matches: vec![DeviceMatch {
+                bus,
+                vendor,
+                product,
+            }],
+            driver_sections: BTreeMap::new(),
+        }
+    }
+
     /// The `[Driver/<driver>]` section for this entry's own driver.
     pub fn driver_section(&self) -> Option<&BTreeMap<String, String>> {
         self.driver_sections.get(&self.driver)

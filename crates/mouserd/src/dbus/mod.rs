@@ -13,3 +13,4 @@ pub mod led;
 pub mod manager;
 pub mod profile;
 pub mod resolution;
+pub mod tree;

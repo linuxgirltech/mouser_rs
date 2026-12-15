@@ -28,6 +28,9 @@ pub mod types;
 #[cfg(feature = "udev")]
 pub mod enumerate;
 
+#[cfg(feature = "test-support")]
+pub mod test_support;
+
 pub use db::{DeviceDb, DeviceEntry};
 pub use device::{Button, Device, Led, Profile, Resolution};
 pub use driver::{DeviceBackend, Driver, DriverRegistry, ProbeResult};
@@ -156,11 +159,15 @@ impl Context {
         // Copy the IDs out: `info()` borrows `hidraw`, and `probe` needs it mutably
         let info = hidraw.info();
         let (bus, vendor, product) = (info.bus, info.vendor, info.product);
-        let entry = self
-            .db
-            .find(bus, vendor, product)
-            .ok_or_else(|| Error::UnknownDevice(ModelId::new(bus, vendor, product).to_string()))?;
-        let mut result = self.registry.probe(entry, &mut hidraw, None)?;
+        let entry = match self.db.find(bus, vendor, product) {
+            Some(entry) => entry.clone(),
+            None => self
+                .unlisted_entry(&mut hidraw, None, product)?
+                .ok_or_else(|| {
+                    Error::UnknownDevice(ModelId::new(bus, vendor, product).to_string())
+                })?,
+        };
+        let mut result = self.registry.probe(&entry, &mut hidraw, None)?;
         result.device.devnode = Some(path.to_path_buf());
         let index = self.devices.len();
         self.devices
@@ -168,10 +175,31 @@ impl Context {
         Ok(index)
     }
 
+    /// A stand-in entry for hardware the database doesn't list, if a driver
+    /// claims it. `product` is the node's own, or a receiver slot's wireless PID.
+    fn unlisted_entry(
+        &self,
+        hidraw: &mut HidrawDevice,
+        slot: Option<u8>,
+        product: u16,
+    ) -> Result<Option<DeviceEntry>> {
+        let Some((driver, found)) = self.registry.find_claimant(hidraw, slot)? else {
+            return Ok(None);
+        };
+        let info = hidraw.info();
+        Ok(Some(DeviceEntry::unlisted(
+            info.bus,
+            info.vendor,
+            product,
+            found,
+            driver,
+        )))
+    }
+
     /// A Bolt receiver's node: one device per paired slot whose wireless PID
-    /// is in the database, each on its own fd to the node. Returns the new
-    /// devices' indices. A paired device that's asleep is skipped, not an
-    /// error; a receiver with nothing usable gives an empty `Vec`.
+    /// is in the database and unlisted devices, each on its own fd to the node.
+    /// Returns the new devices' indices. A paired device that's asleep is skipped,
+    /// not an error; a receiver with nothing usable gives an empty `Vec`.
     pub fn add_receiver(&mut self, path: impl AsRef<Path>) -> Result<Vec<usize>> {
         let path = path.as_ref();
         let mut hidraw = HidrawDevice::open(path)?;
@@ -181,13 +209,19 @@ impl Context {
         let (bus, vendor) = (info.bus, info.vendor);
         drop(hidraw);
         'pairing: for pairing in pairings {
-            let Some(entry) = self.db.find(bus, vendor, pairing.wpid) else {
-                continue 'pairing;
-            };
             let mut slot_hidraw = HidrawDevice::open(path)?;
+            let entry = match self.db.find(bus, vendor, pairing.wpid) {
+                Some(listed) => listed.clone(),
+                None => {
+                    match self.unlisted_entry(&mut slot_hidraw, Some(pairing.slot), pairing.wpid) {
+                        Ok(Some(unlisted)) => unlisted,
+                        Ok(None) | Err(_) => continue 'pairing,
+                    }
+                }
+            };
             match self
                 .registry
-                .probe(entry, &mut slot_hidraw, Some(pairing.slot))
+                .probe(&entry, &mut slot_hidraw, Some(pairing.slot))
             {
                 Ok(mut result) => {
                     result.device.devnode = Some(path.to_path_buf());
@@ -202,11 +236,73 @@ impl Context {
                 }
                 Err(Error::Timeout { .. }) => continue 'pairing,
                 Err(_) => {
-                    continue 'pairing; 
+                    continue 'pairing;
                 }
             }
         }
         Ok(indices)
+    }
+
+    /// Probe one node, routed as `probe_all` routes each: a receiver's
+    /// pairings through `add_receiver`, anything else through `add_hidraw`.
+    /// Returns the new devices' indices. For hotplug, where udev hands over
+    /// one node at a time. Errors are `add_hidraw`'s and `add_receiver`'s,
+    /// unchanged, so the caller can log them as `probe_all` does.
+    pub fn add_node(&mut self, path: impl AsRef<Path>) -> Result<Vec<usize>> {
+        let path = path.as_ref();
+        let hidraw = HidrawDevice::open(path)?;
+        let descriptor = hidraw
+            .report_descriptor()
+            .and_then(|bytes| ReportDescriptor::parse(&bytes))?;
+        let info = hidraw.info();
+        let (vendor, product) = (info.vendor, info.product);
+        drop(hidraw);
+        if receiver::is_receiver_node(vendor, product, &descriptor) {
+            self.add_receiver(path)
+        } else {
+            self.add_hidraw(path).map(|index| vec![index])
+        }
+    }
+
+    /// Log what [`Context::add_node`] made of `path`, the same way for
+    /// `probe_all` and hotplug, and return how many devices it added.
+    ///
+    /// - `Ok` with none: debug. `Ok`: nothing logged here.
+    /// - `UnknownDevice`: trace. Most hidraw nodes aren't mice.
+    /// - `UnknownDriver`, `ProbeFailed`: debug.
+    /// - `Io`, `PlainIo`, `Parse`: debug. Can't open or read the node,
+    ///   usually someone else's device.
+    /// - anything else: warn.
+    pub fn log_probe(path: &Path, result: Result<Vec<usize>>) -> usize {
+        let node = path.display();
+        match result {
+            Ok(indices) => {
+                if indices.is_empty() {
+                    tracing::debug!(%node, "Nothing usable on node");
+                }
+                indices.len()
+            }
+            Err(err) => {
+                match err {
+                    Error::UnknownDevice(_) => tracing::trace!(%node, %err),
+                    Error::UnknownDriver(_) | Error::ProbeFailed { .. } => {
+                        tracing::debug!(%node, %err, "Node not claimed")
+                    }
+                    Error::Io { .. } | Error::PlainIo(_) | Error::Parse { .. } => {
+                        tracing::debug!(%node, %err, "Can't read node")
+                    }
+                    _ => tracing::warn!(%node, %err, "Probe failed"),
+                }
+                0
+            }
+        }
+    }
+
+    /// Hand every device over, leaving none. The daemon owns devices once
+    /// they're probed, each behind its own lock; after this the Context
+    /// only probes.
+    pub fn take_devices(&mut self) -> Vec<ManagedDevice> {
+        std::mem::take(&mut self.devices)
     }
 
     /// The index of the device at `devnode` and `slot`, if it's been added.
@@ -226,8 +322,7 @@ impl Context {
         self.devices.len() != initial
     }
 
-    /// Returns how many were added. `UnknownDevice` is silent, `UnknownDriver` and
-    /// `ProbeFailed` log at debug, anything else at warn.
+    /// Returns how many were added. Logging is [`Context::log_probe`]'s.
     #[cfg(feature = "udev")]
     pub fn probe_all(&mut self) -> Result<usize> {
         let nodes = crate::enumerate::enumerate()?;
@@ -241,53 +336,8 @@ impl Context {
             {
                 continue;
             }
-
-            let hidraw = match HidrawDevice::open(&node.devnode) {
-                Ok(h) => h,
-                Err(err) => {
-                    tracing::debug!(node = %node.devnode.display(), %err, "Can't open node");
-                    continue;
-                }
-            };
-            let descriptor = match hidraw
-                .report_descriptor()
-                .and_then(|bytes| ReportDescriptor::parse(&bytes))
-            {
-                Ok(d) => d,
-                Err(err) => {
-                    tracing::debug!(node = %node.devnode.display(), %err, "Unreadable report descriptor");
-                    continue;
-                }
-            };
-            let info = hidraw.info();
-
-            let (vendor, product) = (info.vendor, info.product);
-            drop(hidraw);
-
-            if receiver::is_receiver_node(vendor, product, &descriptor) {
-                match self.add_receiver(&node.devnode) {
-                    Ok(indices) if indices.is_empty() => {
-                        tracing::debug!(node = %node.devnode.display(), "Receiver has nothing we can use");
-                    }
-                    Ok(indices) => added += indices.len(),
-                    Err(err) => {
-                        tracing::warn!(node = %node.devnode.display(), %err, "Receiver failed");
-                    }
-                }
-            } else {
-                match self.add_hidraw(&node.devnode) {
-                    Ok(_) => added += 1,
-                    Err(err @ Error::UnknownDevice(_)) => {
-                        tracing::trace!(node = %node.devnode.display(), %err);
-                    }
-                    Err(err @ (Error::UnknownDriver(_) | Error::ProbeFailed { .. })) => {
-                        tracing::debug!(node = %node.devnode.display(), %err, "Node not claimed");
-                    }
-                    Err(err) => {
-                        tracing::warn!(node = %node.devnode.display(), %err, "Probe failed");
-                    }
-                }
-            }
+            let result = self.add_node(&node.devnode);
+            added += Self::log_probe(&node.devnode, result);
         }
         Ok(added)
     }

@@ -16,3 +16,5 @@ udev = { features = ["send"],  workspace = true, optional = true }
 [features]
 # Discovery and hotplug via libudev. Without it, use `Context::add_hidraw`.
 default = ["udev"]
+# A fake `ManagedDevice` for other crates' tests. Never enable outside dev-dependencies.
+test-support = []

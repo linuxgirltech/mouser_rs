@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use libmouser::descriptor::ReportDescriptor;
 use libmouser::driver::ProbeContext;
+use libmouser::driver::Unlisted;
 use libmouser::driver::c18::{C18, Command, NUM_RESOLUTIONS, OP_SET_DPI_STAGE};
 use libmouser::driver::hidpp20::{
     DEVICE_INDEX_WIRED, FEATURE_ADJUSTABLE_DPI, FEATURE_COLOR_LED_EFFECTS,
@@ -28,7 +29,10 @@ use libmouser::driver::receiver::{
 };
 use libmouser::enumerate::{HotplugEvent, Monitor, enumerate};
 use libmouser::hid::HID_MAX_DESCRIPTOR_SIZE;
-use libmouser::{BusType, ButtonAction, Context, DeviceDb, Dpi, Driver, Error, HidrawDevice};
+use libmouser::{
+    BusType, ButtonAction, Context, DeviceDb, DeviceType, Dpi, Driver, DriverRegistry, Error,
+    HidrawDevice,
+};
 
 /// Vendor and product of the development device.
 const G502: (u16, u16) = (0x046d, 0xc08b);
@@ -765,6 +769,52 @@ fn capture_dpi_and_report_rate_from_every_hidpp_mouse() {
                 list.params[0]
             );
         }
+    }
+}
+
+#[test]
+#[ignore = "requires a Logitech HID++ mouse"]
+fn capture_device_name_and_kind_from_every_hidpp_mouse() {
+    // 0x0005 DeviceName: what an unlisted mouse says it is.
+    let _guard = hidpp_lock();
+    let targets = hidpp_targets();
+    assert!(!targets.is_empty(), "no Logitech HID++ mouse reachable");
+
+    for Target { slug, path, index } in targets {
+        println!(
+            "\n// ---- {slug} at {}, device index {index:#04x}",
+            path.display()
+        );
+        let mut dev = open_awake(&path, index, &slug);
+        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let Some(f) = hidpp.feature_index(0x0005).unwrap() else {
+            println!("// no DeviceName");
+            continue;
+        };
+        println!("// DeviceName at index {f:#04x}");
+        let feature = capture(
+            &mut hidpp,
+            &format!("{slug}_GET_FEATURE_NAME"),
+            0x00,
+            0x00,
+            &[0x00, 0x05],
+        );
+        assert_eq!(feature.params[0], f);
+        let count = capture(&mut hidpp, &format!("{slug}_NAME_COUNT"), f, 0x00, &[]);
+        let len = count.params[0];
+        let mut offset = 0u8;
+        while offset < len {
+            capture(
+                &mut hidpp,
+                &format!("{slug}_NAME_AT_{offset}"),
+                f,
+                0x01,
+                &[offset],
+            );
+            offset = offset.saturating_add(16);
+        }
+        let kind = capture(&mut hidpp, &format!("{slug}_KIND"), f, 0x02, &[]);
+        println!("// kind {}", kind.params[0]);
     }
 }
 
@@ -2814,4 +2864,155 @@ fn keychron_1k_config_dialect_picks_one_node() {
     assert_eq!(seen, 3, "the wired M6 has three nodes");
     assert_eq!(found.len(), 1, "claimed {found:?}");
     assert_eq!(found[0].1, Dialect::OneK);
+}
+
+// --- Context::add_node: one node, as hotplug hands it over ---
+
+#[test]
+#[ignore = "requires a Bolt receiver with the MX Master 3S"]
+fn add_node_on_the_bolt_adds_its_paired_mouse() {
+    let _guard = hidpp_lock();
+    let slot = wake_mx_master_3s();
+    let path = bolt_receiver_path();
+    let mut ctx =
+        Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices")).unwrap();
+
+    let indices = ctx.add_node(&path).expect("add_node on the Bolt");
+    let mx: Vec<_> = indices
+        .iter()
+        .map(|&i| &ctx.devices()[i])
+        .filter(|d| d.device().name == "Logitech MX Master 3S")
+        .collect();
+    assert_eq!(mx.len(), 1, "the MX once");
+    assert_eq!(mx[0].slot(), Some(slot));
+    assert_eq!(mx[0].device().devnode.as_deref(), Some(path.as_path()));
+}
+
+#[test]
+#[ignore = "requires a wired G502 HERO"]
+fn add_node_on_the_g502_adds_one_wired_device() {
+    let _guard = hidpp_lock();
+    let path = hidpp_node(G502.0, G502.1).expect("G502 plugged in?");
+    let mut ctx =
+        Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices")).unwrap();
+
+    let indices = ctx.add_node(&path).expect("add_node on the G502");
+    assert_eq!(indices.len(), 1);
+    let d = &ctx.devices()[indices[0]];
+    assert_eq!(d.slot(), None);
+    assert_eq!(d.device().devnode.as_deref(), Some(path.as_path()));
+}
+
+#[test]
+#[ignore = "requires a wired G502 HERO"]
+fn the_g502_nodes_without_hidpp_are_not_claimed_by_add_node() {
+    // The mouse's other node: same IDs, no vendor collection.
+    let _guard = hidpp_lock();
+    let hidpp = hidpp_node(G502.0, G502.1).expect("G502 plugged in?");
+    let other = nodes_for(G502.0, G502.1)
+        .into_iter()
+        .find(|n| *n != hidpp)
+        .expect("the G502's second node");
+    let mut ctx =
+        Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices")).unwrap();
+
+    assert!(ctx.add_node(&other).map_or(true, |i| i.is_empty()));
+    assert!(ctx.devices().is_empty());
+}
+
+// --- unlisted devices: the hidpp20 claim ---
+
+const NAME_G502: &str = "G502 HERO Gaming Mouse";
+const NAME_MX_MASTER_3S: &str = "MX Master 3S";
+
+fn mouse_named(name: &str) -> Unlisted {
+    Unlisted {
+        name: name.to_string(),
+        device_type: DeviceType::Mouse,
+    }
+}
+
+/// Drivers, but no `.device` files: everything is unlisted.
+fn empty_db_context() -> Context {
+    Context::new(DeviceDb::new(), DriverRegistry::with_builtin())
+}
+
+#[test]
+#[ignore = "requires a wired G502 HERO"]
+fn the_hidpp20_claim_takes_the_g502_by_what_it_says() {
+    let _guard = hidpp_lock();
+    let path = hidpp_node(G502.0, G502.1).expect("G502 plugged in?");
+    let mut dev = HidrawDevice::open(&path).unwrap();
+    let found = Hidpp20Driver::claim(&mut dev, None).expect("claim");
+    assert_eq!(found, Some(mouse_named(NAME_G502)));
+}
+
+#[test]
+#[ignore = "requires a Bolt receiver with the MX Master 3S"]
+fn the_hidpp20_claim_asks_the_slot_not_the_receiver() {
+    let _guard = hidpp_lock();
+    let slot = wake_mx_master_3s();
+    let mut dev = HidrawDevice::open(bolt_receiver_path()).unwrap();
+    let found = Hidpp20Driver::claim(&mut dev, Some(slot)).expect("claim");
+    assert_eq!(found, Some(mouse_named(NAME_MX_MASTER_3S)));
+}
+
+#[test]
+#[ignore = "requires a wired G502 HERO"]
+fn the_hidpp20_claim_passes_over_a_node_without_hidpp() {
+    let _guard = hidpp_lock();
+    let hidpp = hidpp_node(G502.0, G502.1).expect("G502 plugged in?");
+    let other = nodes_for(G502.0, G502.1)
+        .into_iter()
+        .find(|n| *n != hidpp)
+        .expect("the G502's second node");
+    let mut dev = HidrawDevice::open(&other).unwrap();
+    assert_eq!(Hidpp20Driver::claim(&mut dev, None).expect("claim"), None);
+}
+
+#[test]
+#[ignore = "requires a wired G502 HERO"]
+fn an_unlisted_g502_is_probed_under_its_own_name() {
+    // Needs `claims_unlisted` overridden to call `claim`.
+    let _guard = hidpp_lock();
+    let path = hidpp_node(G502.0, G502.1).expect("G502 plugged in?");
+    let mut ctx = empty_db_context();
+
+    let indices = ctx.add_node(&path).expect("add_node with no .device file");
+    assert_eq!(indices.len(), 1);
+    let d = ctx.devices()[indices[0]].device();
+    assert_eq!(d.name, NAME_G502);
+    assert_eq!(d.device_type, DeviceType::Mouse);
+    assert_eq!(d.driver, "hidpp20");
+    assert_eq!((d.model.vendor, d.model.product), (0x046d, 0xc08b));
+    assert!(!d.profiles.is_empty(), "probed, not just named");
+}
+
+#[test]
+#[ignore = "requires a Bolt receiver with the MX Master 3S"]
+fn an_unlisted_mouse_behind_the_bolt_is_probed_under_its_own_name() {
+    // Needs the claimant tried in `add_receiver` too.
+    let _guard = hidpp_lock();
+    let slot = wake_mx_master_3s();
+    let mut ctx = empty_db_context();
+
+    let indices = ctx
+        .add_node(bolt_receiver_path())
+        .expect("add_node on the Bolt");
+    let mx: Vec<_> = indices
+        .iter()
+        .map(|&i| &ctx.devices()[i])
+        .filter(|d| d.slot() == Some(slot))
+        .collect();
+    assert_eq!(mx.len(), 1, "the MX's slot, once");
+    let d = mx[0].device();
+    assert_eq!(
+        d.name, NAME_MX_MASTER_3S,
+        "the mouse's name, not the receiver's"
+    );
+    assert_eq!(d.device_type, DeviceType::Mouse);
+    assert_eq!(
+        d.model.product, 0xb034,
+        "the wireless PID, not the receiver's"
+    );
 }

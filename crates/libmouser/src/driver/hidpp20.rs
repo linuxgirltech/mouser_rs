@@ -13,11 +13,13 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::DeviceType::{Keyboard, Mouse, Other};
 use crate::descriptor::ReportDescriptor;
 use crate::device::{Device, Profile};
-use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult};
+use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult, Unlisted};
 use crate::error::{Error, Result};
 use crate::hid::HidrawDevice;
+use crate::types::DeviceType;
 use crate::{Dpi, ModelId, Resolution};
 
 pub const REPORT_ID_SHORT: u8 = 0x10;
@@ -35,6 +37,8 @@ pub const FEATURE_ROOT: u16 = 0x0000;
 pub const FEATURE_FEATURE_SET: u16 = 0x0001;
 /// `DeviceInfo`: firmware version strings.
 pub const FEATURE_DEVICE_FW_VERSION: u16 = 0x0003;
+/// `DeviceName`: what the device calls itself, and what kind it is.
+pub const FEATURE_DEVICE_NAME: u16 = 0x0005;
 pub const FEATURE_ADJUSTABLE_DPI: u16 = 0x2201;
 pub const FEATURE_REPORT_RATE: u16 = 0x8060;
 pub const FEATURE_COLOR_LED_EFFECTS: u16 = 0x8070;
@@ -42,6 +46,41 @@ pub const FEATURE_ONBOARD_PROFILES: u16 = 0x8100;
 
 /// The HID++ collection's usage page. Compare exactly.
 const CONFIG_USAGE_PAGE: u16 = 0xff00;
+
+// --------------------------------------------------- 0x0005 DeviceName ---
+//
+// The two things a `.device` file says that probing can't otherwise learn.
+// The name is ASCII with no terminator, padded with zeros past its length;
+// the G502 leaves "Logitech" off. Read-only, so safe on unknown hardware.
+
+/// `[] -> [length]`
+pub const NAME_GET_COUNT: u8 = 0x00;
+/// `[offset] -> [up to 16 name bytes]`
+pub const NAME_GET_NAME: u8 = 0x01;
+/// `[] -> [kind]`
+pub const NAME_GET_KIND: u8 = 0x02;
+pub const NAME_CHUNK_LEN: usize = 16;
+
+/// `getDeviceType` codes, as Solaar names them. Later ones (headset,
+/// webcam, ...) aren't anything a mouse driver should touch.
+pub const KIND_KEYBOARD: u8 = 0;
+pub const KIND_REMOTE_CONTROL: u8 = 1;
+pub const KIND_NUMPAD: u8 = 2;
+pub const KIND_MOUSE: u8 = 3;
+pub const KIND_TRACKPAD: u8 = 4;
+pub const KIND_TRACKBALL: u8 = 5;
+pub const KIND_PRESENTER: u8 = 6;
+pub const KIND_RECEIVER: u8 = 7;
+
+/// Mice, trackpads and trackballs all point, so all are `Mouse`; keyboards
+/// and numpads are `Keyboard`; anything else is `Other`.
+pub fn device_type_for_kind(kind: u8) -> DeviceType {
+    match kind {
+        KIND_MOUSE | KIND_TRACKPAD | KIND_TRACKBALL => Mouse,
+        KIND_KEYBOARD | KIND_NUMPAD => Keyboard,
+        _ => Other,
+    }
+}
 
 // ------------------------------------------------- 0x2201 AdjustableDpi ---
 //
@@ -545,6 +584,47 @@ impl<'a> Hidpp20<'a> {
         })
     }
 
+    /// `feature` is the device's index for [`FEATURE_DEVICE_NAME`].
+    pub fn device_kind(&mut self, feature: u8) -> Result<u8> {
+        let msg = Message::short(self.device_index, feature, NAME_GET_KIND, &[])?;
+        let reply = self.request(&msg)?;
+        Ok(reply.params[0])
+    }
+
+    /// The whole name: the length, then as many chunks as it takes.
+    pub fn device_name(&mut self, feature: u8) -> Result<String> {
+        let msg = Message::short(self.device_index, feature, NAME_GET_COUNT, &[])?;
+        let reply = self.request(&msg)?;
+        let length = usize::from(reply.params[0]);
+        let mut name = Vec::with_capacity(length);
+        while name.len() < length {
+            let offset = name.len() as u8;
+            let name_msg = Message::short(self.device_index, feature, NAME_GET_NAME, &[offset])?;
+            let name_reply = self.request(&name_msg)?;
+            let take = NAME_CHUNK_LEN
+                .min(length - name.len())
+                .min(name_reply.params.len());
+            if take == 0 {
+                break;
+            }
+            name.extend_from_slice(&name_reply.params[..take]);
+        }
+        Ok(String::from_utf8_lossy(&name).into_owned())
+    }
+
+    /// Name and type, as a `.device` file would give them. `None` if the
+    /// device lacks [`FEATURE_DEVICE_NAME`]. Doesn't judge the kind; a
+    /// keyboard comes back as one.
+    pub fn describe(&mut self) -> Result<Option<Unlisted>> {
+        let Some(index) = self.feature_index(FEATURE_DEVICE_NAME)? else {
+            return Ok(None);
+        };
+        let name = self.device_name(index)?;
+        let kind = self.device_kind(index)?;
+        let device_type = device_type_for_kind(kind);
+        Ok(Some(Unlisted { name, device_type }))
+    }
+
     /// `feature` is the device's index for [`FEATURE_ADJUSTABLE_DPI`].
     pub fn sensor_count(&mut self, feature: u8) -> Result<u8> {
         let msg = Message::short(self.device_index, feature, DPI_GET_SENSOR_COUNT, &[])?;
@@ -637,9 +717,34 @@ impl<'a> Hidpp20<'a> {
 
 pub struct Hidpp20Driver;
 
+impl Hidpp20Driver {
+    /// The body for `claims_unlisted`: the HID++ node only, woken, then
+    /// [`Hidpp20::describe`], claimed only if [`device_type_for_kind`] says
+    /// it points. Errors, a timeout included, are the caller's to judge.
+    pub fn claim(hidraw: &mut HidrawDevice, slot: Option<u8>) -> Result<Option<Unlisted>> {
+        if !Hidpp20::speaks_hidpp(hidraw)? {
+            return Ok(None);
+        };
+        let device_index = slot.unwrap_or(DEVICE_INDEX_WIRED);
+        let mut mouse = Hidpp20::new(hidraw, device_index);
+        mouse.wake()?;
+        Ok(mouse
+            .describe()?
+            .filter(|found| found.device_type == DeviceType::Mouse))
+    }
+}
+
 impl Driver for Hidpp20Driver {
     fn id(&self) -> &'static str {
         "hidpp20"
+    }
+
+    fn claims_unlisted(
+        &self,
+        hidraw: &mut HidrawDevice,
+        slot: Option<u8>,
+    ) -> Result<Option<Unlisted>> {
+        Self::claim(hidraw, slot)
     }
 
     /// Discover features, then build profiles, resolutions, buttons and LEDs.

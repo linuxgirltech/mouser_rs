@@ -45,7 +45,9 @@ fn two_mice_on_one_receiver_get_two_ids() {
 
 #[test]
 fn every_slot_on_a_receiver_is_distinct() {
-    let mut ids: Vec<String> = (1..=6).map(|slot| id("/dev/hidraw19", Some(slot))).collect();
+    let mut ids: Vec<String> = (1..=6)
+        .map(|slot| id("/dev/hidraw19", Some(slot)))
+        .collect();
     ids.sort();
     ids.dedup();
     assert_eq!(ids.len(), 6, "{ids:?}");

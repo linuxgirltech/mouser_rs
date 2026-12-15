@@ -12,6 +12,7 @@ use crate::driver::hidpp20::Hidpp20Driver;
 use crate::driver::keychron::KeychronDriver;
 use crate::error::{Error, Result};
 use crate::hid::HidrawDevice;
+use crate::types::DeviceType;
 
 pub mod c18;
 pub mod hidpp20;
@@ -43,6 +44,25 @@ pub trait Driver: Send + Sync + 'static {
 
     /// Read the device's current configuration and describe it.
     fn probe(&self, ctx: ProbeContext<'_>) -> Result<ProbeResult>;
+
+    /// Whether to take a node the database doesn't list, and if so what the
+    /// hardware says it is. Opt in only if the protocol can describe itself
+    /// with reads alone: a wrong guess must not write anything. `slot` as in
+    /// [`ProbeContext`], so a receiver's device is asked, not the receiver.
+    fn claims_unlisted(
+        &self,
+        _hidraw: &mut HidrawDevice,
+        _slot: Option<u8>,
+    ) -> Result<Option<Unlisted>> {
+        Ok(None)
+    }
+}
+
+/// What a `.device` file would have said, read from hardware that has none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unlisted {
+    pub name: String,
+    pub device_type: DeviceType,
 }
 
 /// Per-device state, and the writes.
@@ -98,6 +118,21 @@ impl DriverRegistry {
 
     pub fn ids(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.drivers.keys().copied()
+    }
+
+    /// The first driver, in id order, that claims an unlisted node, with
+    /// what it found.
+    pub fn find_claimant(
+        &self,
+        hidraw: &mut HidrawDevice,
+        slot: Option<u8>,
+    ) -> Result<Option<(&'static str, Unlisted)>> {
+        for (id, driver) in &self.drivers {
+            if let Some(found) = driver.claims_unlisted(hidraw, slot)? {
+                return Ok(Some((*id, found)));
+            }
+        }
+        Ok(None)
     }
 
     /// Probe `hidraw` with whichever driver `entry` names. `slot` as in [`ProbeContext`].
