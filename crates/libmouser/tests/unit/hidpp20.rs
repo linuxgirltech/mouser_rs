@@ -735,3 +735,243 @@ fn the_wired_index_is_pinged_too() {
     assert_eq!(device.join().unwrap(), 0xff);
     assert_eq!(version, (4, 2), "the G502's HID++ 4.2");
 }
+
+// ------------------------------------------------- 0x0005 DeviceName ---
+//
+// Params captured from the MX Master 3S in Bolt slot 1 (DeviceName at index
+// 3) and the wired G502 HERO (index 4). `reply` rebuilds each header around
+// the request's own software ID, so only the params are kept.
+
+const MX_NAME_INDEX: u8 = 0x03;
+/// "MX Master 3S", 12 bytes, then padding.
+const MX_NAME: [u8; 12] = [
+    0x4d, 0x58, 0x20, 0x4d, 0x61, 0x73, 0x74, 0x65, 0x72, 0x20, 0x33, 0x53,
+];
+const MX_NAME_AT_0: [u8; 16] = [
+    0x4d, 0x58, 0x20, 0x4d, 0x61, 0x73, 0x74, 0x65, 0x72, 0x20, 0x33, 0x53, 0x00, 0x00, 0x00, 0x00,
+];
+
+const G502_NAME_INDEX: u8 = 0x04;
+/// "G502 HERO Gaming Mouse", 22 bytes: no "Logitech".
+const G502_NAME: [u8; 22] = [
+    0x47, 0x35, 0x30, 0x32, 0x20, 0x48, 0x45, 0x52, 0x4f, 0x20, 0x47, 0x61, 0x6d, 0x69, 0x6e, 0x67,
+    0x20, 0x4d, 0x6f, 0x75, 0x73, 0x65,
+];
+
+/// Both mice answered `getDeviceType` with 3.
+const MOUSE_KIND: u8 = 0x03;
+
+/// Answers like a device with DeviceName at `index` (any other feature is
+/// absent) until nothing comes for `QUIET`. Returns every request seen.
+fn device_name_responder(
+    mouse: UnixDatagram,
+    index: u8,
+    name: &'static [u8],
+    kind: u8,
+) -> thread::JoinHandle<Vec<Vec<u8>>> {
+    thread::spawn(move || {
+        mouse.set_read_timeout(Some(QUIET)).unwrap();
+        let mut seen = Vec::new();
+        let mut buf = [0u8; 64];
+        while let Ok(n) = mouse.recv(&mut buf) {
+            let req = buf[..n].to_vec();
+            let params = match (req[2], req[3] >> 4) {
+                (0x00, 0x00) if req[4..6] == [0x00, 0x05] => vec![index, 0x00, 0x00],
+                (0x00, 0x00) => vec![0x00, 0x00, 0x00],
+                (0x00, 0x01) => VERSION.to_vec(),
+                (f, 0x00) if f == index => vec![name.len() as u8],
+                (f, 0x01) if f == index => {
+                    let from = usize::from(req[4]).min(name.len());
+                    name[from..].iter().copied().take(16).collect()
+                }
+                (f, 0x02) if f == index => vec![kind],
+                _ => panic!("a request DeviceName doesn't have: {req:02x?}"),
+            };
+            mouse.send(&reply(&req, &params)).unwrap();
+            seen.push(req);
+        }
+        seen
+    })
+}
+
+/// `(feature index, function)` of each request, software ID dropped.
+fn calls(seen: &[Vec<u8>]) -> Vec<(u8, u8)> {
+    seen.iter().map(|r| (r[2], r[3] >> 4)).collect()
+}
+
+// --- device_type_for_kind ---
+
+#[test]
+fn mice_trackpads_and_trackballs_are_all_mice() {
+    for kind in [3, 4, 5] {
+        assert_eq!(device_type_for_kind(kind), DeviceType::Mouse, "kind {kind}");
+    }
+}
+
+#[test]
+fn keyboards_and_numpads_are_keyboards() {
+    for kind in [0, 2] {
+        assert_eq!(
+            device_type_for_kind(kind),
+            DeviceType::Keyboard,
+            "kind {kind}"
+        );
+    }
+}
+
+#[test]
+fn every_other_kind_is_other() {
+    // remote, presenter, receiver, headset, and codes past the known ones
+    for kind in [1, 6, 7, 8, 0x13, 0xff] {
+        assert_eq!(device_type_for_kind(kind), DeviceType::Other, "kind {kind}");
+    }
+}
+
+// --- device_kind / device_name ---
+
+#[test]
+fn device_kind_asks_function_2_and_returns_the_code() {
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = device_name_responder(mouse, MX_NAME_INDEX, &MX_NAME, MOUSE_KIND);
+    let kind = Hidpp20::new(&mut node, SLOT)
+        .device_kind(MX_NAME_INDEX)
+        .unwrap();
+    let seen = device.join().unwrap();
+
+    assert_eq!(kind, 3);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        seen[0][..3],
+        [0x10, 0x01, 0x03],
+        "short, slot 1, DeviceName"
+    );
+    assert_eq!(seen[0][3] >> 4, 0x02, "getDeviceType");
+}
+
+#[test]
+fn a_short_name_is_the_length_then_one_chunk() {
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = device_name_responder(mouse, MX_NAME_INDEX, &MX_NAME, MOUSE_KIND);
+    let name = Hidpp20::new(&mut node, SLOT)
+        .device_name(MX_NAME_INDEX)
+        .unwrap();
+    let seen = device.join().unwrap();
+
+    assert_eq!(name, "MX Master 3S");
+    assert_eq!(calls(&seen), [(0x03, 0x00), (0x03, 0x01)]);
+    assert_eq!(seen[1][4], 0x00, "from offset 0");
+}
+
+#[test]
+fn padding_past_the_length_is_not_part_of_the_name() {
+    // The captured chunk: 12 name bytes and 4 zeros.
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let count = recv(&mouse);
+        mouse.send(&reply(&count, &[0x0c])).unwrap();
+        let chunk = recv(&mouse);
+        mouse.send(&reply(&chunk, &MX_NAME_AT_0)).unwrap();
+    });
+    let name = Hidpp20::new(&mut node, SLOT)
+        .device_name(MX_NAME_INDEX)
+        .unwrap();
+    device.join().unwrap();
+
+    assert_eq!(name.len(), 12);
+    assert!(!name.contains('\0'), "{name:?}");
+}
+
+#[test]
+fn a_long_name_takes_a_chunk_per_16_bytes() {
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = device_name_responder(mouse, G502_NAME_INDEX, &G502_NAME, MOUSE_KIND);
+    let name = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED)
+        .device_name(G502_NAME_INDEX)
+        .unwrap();
+    let seen = device.join().unwrap();
+
+    assert_eq!(name, "G502 HERO Gaming Mouse");
+    assert_eq!(calls(&seen), [(0x04, 0x00), (0x04, 0x01), (0x04, 0x01)]);
+    assert_eq!([seen[1][4], seen[2][4]], [0x00, 0x10], "offsets 0 and 16");
+    assert!(seen.iter().all(|r| r[1] == 0xff), "wired index throughout");
+}
+
+#[test]
+fn an_empty_name_asks_for_no_chunk() {
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = device_name_responder(mouse, MX_NAME_INDEX, b"", MOUSE_KIND);
+    let name = Hidpp20::new(&mut node, SLOT)
+        .device_name(MX_NAME_INDEX)
+        .unwrap();
+    let seen = device.join().unwrap();
+
+    assert_eq!(name, "");
+    assert_eq!(calls(&seen), [(0x03, 0x00)]);
+}
+
+#[test]
+fn a_chunk_the_device_refuses_is_an_error() {
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let count = recv(&mouse);
+        mouse.send(&reply(&count, &[0x0c])).unwrap();
+        let chunk = recv(&mouse);
+        mouse.send(&error_reply(&chunk, 0x02)).unwrap(); // invalid argument
+    });
+    let result = Hidpp20::new(&mut node, SLOT).device_name(MX_NAME_INDEX);
+    device.join().unwrap();
+    assert!(result.is_err(), "{result:?}");
+}
+
+// --- describe ---
+
+#[test]
+fn describe_finds_device_name_then_reads_name_and_type() {
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = device_name_responder(mouse, MX_NAME_INDEX, &MX_NAME, MOUSE_KIND);
+    let found = Hidpp20::new(&mut node, SLOT).describe().unwrap();
+    let seen = device.join().unwrap();
+
+    assert_eq!(
+        found,
+        Some(Unlisted {
+            name: "MX Master 3S".to_string(),
+            device_type: DeviceType::Mouse,
+        })
+    );
+    assert_eq!(seen[0][..3], [0x10, 0x01, 0x00], "root feature first");
+    assert_eq!(seen[0][4..6], [0x00, 0x05], "getFeature(0x0005)");
+}
+
+#[test]
+fn describe_a_device_without_device_name_is_none() {
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    // Index 0 for 0x0005: absent.
+    let device = device_name_responder(mouse, 0x00, &MX_NAME, MOUSE_KIND);
+    let found = Hidpp20::new(&mut node, SLOT).describe().unwrap();
+    let seen = device.join().unwrap();
+
+    assert_eq!(found, None);
+    assert_eq!(seen.len(), 1, "nothing asked after getFeature");
+}
+
+#[test]
+fn describe_reports_a_keyboard_as_one() {
+    // Hand-built: the MX's answers with kind 0. Judging the kind is the
+    // claim's job, not describe's.
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = device_name_responder(mouse, MX_NAME_INDEX, &MX_NAME, KIND_KEYBOARD);
+    let found = Hidpp20::new(&mut node, SLOT).describe().unwrap();
+    device.join().unwrap();
+
+    assert_eq!(found.map(|f| f.device_type), Some(DeviceType::Keyboard));
+}

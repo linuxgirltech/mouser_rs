@@ -161,9 +161,11 @@ impl Context {
         let (bus, vendor, product) = (info.bus, info.vendor, info.product);
         let entry = match self.db.find(bus, vendor, product) {
             Some(entry) => entry.clone(),
-            None => self.unlisted_entry(&hidraw)?.ok_or_else(|| {
-                Error::UnknownDevice(ModelId::new(bus, vendor, product).to_string())
-            })?,
+            None => self
+                .unlisted_entry(&mut hidraw, None, product)?
+                .ok_or_else(|| {
+                    Error::UnknownDevice(ModelId::new(bus, vendor, product).to_string())
+                })?,
         };
         let mut result = self.registry.probe(&entry, &mut hidraw, None)?;
         result.device.devnode = Some(path.to_path_buf());
@@ -174,18 +176,30 @@ impl Context {
     }
 
     /// A stand-in entry for hardware the database doesn't list, if a driver
-    /// claims it.
-    fn unlisted_entry(&self, hidraw: &HidrawDevice) -> Result<Option<DeviceEntry>> {
-        let Some(driver) = self.registry.find_claimant(hidraw)? else {
+    /// claims it. `product` is the node's own, or a receiver slot's wireless PID.
+    fn unlisted_entry(
+        &self,
+        hidraw: &mut HidrawDevice,
+        slot: Option<u8>,
+        product: u16,
+    ) -> Result<Option<DeviceEntry>> {
+        let Some((driver, found)) = self.registry.find_claimant(hidraw, slot)? else {
             return Ok(None);
         };
-        Ok(Some(DeviceEntry::unlisted(hidraw.info(), driver)))
+        let info = hidraw.info();
+        Ok(Some(DeviceEntry::unlisted(
+            info.bus,
+            info.vendor,
+            product,
+            found,
+            driver,
+        )))
     }
 
     /// A Bolt receiver's node: one device per paired slot whose wireless PID
-    /// is in the database, each on its own fd to the node. Returns the new
-    /// devices' indices. A paired device that's asleep is skipped, not an
-    /// error; a receiver with nothing usable gives an empty `Vec`.
+    /// is in the database and unlisted devices, each on its own fd to the node.
+    /// Returns the new devices' indices. A paired device that's asleep is skipped,
+    /// not an error; a receiver with nothing usable gives an empty `Vec`.
     pub fn add_receiver(&mut self, path: impl AsRef<Path>) -> Result<Vec<usize>> {
         let path = path.as_ref();
         let mut hidraw = HidrawDevice::open(path)?;
@@ -195,14 +209,19 @@ impl Context {
         let (bus, vendor) = (info.bus, info.vendor);
         drop(hidraw);
         'pairing: for pairing in pairings {
-            // TODO: try claimants for unlisted wireless PIDs too.
-            let Some(entry) = self.db.find(bus, vendor, pairing.wpid) else {
-                continue 'pairing;
-            };
             let mut slot_hidraw = HidrawDevice::open(path)?;
+            let entry = match self.db.find(bus, vendor, pairing.wpid) {
+                Some(listed) => listed.clone(),
+                None => {
+                    match self.unlisted_entry(&mut slot_hidraw, Some(pairing.slot), pairing.wpid) {
+                        Ok(Some(unlisted)) => unlisted,
+                        Ok(None) | Err(_) => continue 'pairing,
+                    }
+                }
+            };
             match self
                 .registry
-                .probe(entry, &mut slot_hidraw, Some(pairing.slot))
+                .probe(&entry, &mut slot_hidraw, Some(pairing.slot))
             {
                 Ok(mut result) => {
                     result.device.devnode = Some(path.to_path_buf());
