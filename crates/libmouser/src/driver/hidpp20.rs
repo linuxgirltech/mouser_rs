@@ -430,7 +430,39 @@ pub struct OnboardInfo {
 impl OnboardInfo {
     /// `params` is the whole reply. Fewer than 11 bytes is an error.
     pub fn parse(params: &[u8]) -> Result<Self> {
-        todo!()
+        let &[
+            memory_model,
+            profile_format,
+            macro_format,
+            profile_count,
+            factory_profile_count,
+            button_count,
+            sector_count,
+            size_hi,
+            size_lo,
+            mechanical_layout,
+            various_info,
+            ..,
+        ] = params
+        else {
+            return Err(Error::invalid(
+                "onboard description",
+                format!("{} bytes, need 11", params.len()),
+            ));
+        };
+        let sector_size = u16::from_be_bytes([size_hi, size_lo]);
+        Ok(Self {
+            memory_model,
+            profile_format,
+            macro_format,
+            profile_count,
+            factory_profile_count,
+            button_count,
+            sector_count,
+            sector_size,
+            mechanical_layout,
+            various_info,
+        })
     }
 }
 
