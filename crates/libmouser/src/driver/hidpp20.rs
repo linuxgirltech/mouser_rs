@@ -316,6 +316,15 @@ pub const ONBOARD_MODE_ONBOARD: u8 = 0x01;
 /// Running from what the host last set; 0x8060 and 0x2201 writes stick.
 pub const ONBOARD_MODE_HOST: u8 = 0x02;
 
+/// `[sector (BE 2), offset (BE 2)] -> [16 bytes]`. Four params, so a long
+/// request. An offset whose 16 bytes would run past the sector is error 2,
+/// `INVALID_ARGUMENT`: the G903's 255-byte sectors can't be read at 0xf0.
+pub const ONBOARD_MEMORY_READ: u8 = 0x05;
+/// What one `memoryRead` returns.
+pub const MEMORY_CHUNK_LEN: usize = 16;
+/// The profile directory: 4-byte entries, `ff ff` ends the list.
+pub const DIRECTORY_SECTOR: u16 = 0x0000;
+
 // ------------------------------------------------------------ decoding ---
 
 /// Expand a `getSensorDpiList` reply into every selectable DPI, ascending.
@@ -482,6 +491,19 @@ impl OnboardMode {
             _ => return None,
         })
     }
+}
+
+/// CRC-16/CCITT-FALSE: polynomial 0x1021, starting at 0xffff, MSB first,
+/// no final XOR. Every sector ends in this, over the bytes before it.
+/// Checked against all four captured sectors.
+pub fn crc_ccitt(data: &[u8]) -> u16 {
+    todo!()
+}
+
+/// `sector` is the whole sector as read, its last two bytes the CRC (BE)
+/// of the rest. An error if it doesn't match, or there's no room for one.
+pub fn verify_sector(sector: &[u8]) -> Result<()> {
+    todo!()
 }
 
 /// Supported rates in Hz, ascending, from a `getReportRateList` flags byte.
@@ -780,12 +802,12 @@ impl<'a> Hidpp20<'a> {
         let msg = Message::short(self.device_index, feature, ONBOARD_GET_MODE, &[])?;
         let reply = self.request(&msg)?;
         let mode = reply.params[0];
-        Ok(OnboardMode::from_wire(mode).ok_or_else(|| {
+        OnboardMode::from_wire(mode).ok_or_else(|| {
             Error::invalid(
                 "onboard mode",
                 format!("{mode:#04x}, expected 1 (onboard) or 2 (host)"),
             )
-        })?)
+        })
     }
 
     /// The sector the running profile lives at. `feature` is the device's
@@ -794,6 +816,25 @@ impl<'a> Hidpp20<'a> {
         let msg = Message::short(self.device_index, feature, ONBOARD_GET_CURRENT_PROFILE, &[])?;
         let reply = self.request(&msg)?;
         Ok(u16::from_be_bytes([reply.params[0], reply.params[1]]))
+    }
+
+    /// One `memoryRead`: the 16 bytes at `offset` in `sector`. `feature` is
+    /// the device's index for [`FEATURE_ONBOARD_PROFILES`].
+    pub fn read_memory(
+        &mut self,
+        feature: u8,
+        sector: u16,
+        offset: u16,
+    ) -> Result<[u8; MEMORY_CHUNK_LEN]> {
+        todo!()
+    }
+
+    /// The whole of `sector`, `size` bytes (from [`OnboardInfo::sector_size`]),
+    /// CRC checked. When `size` isn't a multiple of 16 the last read starts
+    /// at `size - 16` and keeps only the bytes not yet read. A `size` under
+    /// 16 is an error, before anything is sent.
+    pub fn read_sector(&mut self, feature: u8, sector: u16, size: u16) -> Result<Vec<u8>> {
+        todo!()
     }
 
     /// Hz.

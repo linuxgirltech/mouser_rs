@@ -15,7 +15,7 @@ use libmouser::driver::ProbeContext;
 use libmouser::driver::Unlisted;
 use libmouser::driver::c18::{C18, Command, NUM_RESOLUTIONS, OP_SET_DPI_STAGE};
 use libmouser::driver::hidpp20::{
-    DEVICE_INDEX_WIRED, FEATURE_ADJUSTABLE_DPI, FEATURE_COLOR_LED_EFFECTS,
+    DEVICE_INDEX_WIRED, DIRECTORY_SECTOR, FEATURE_ADJUSTABLE_DPI, FEATURE_COLOR_LED_EFFECTS,
     FEATURE_DEVICE_FW_VERSION, FEATURE_FEATURE_SET, FEATURE_ONBOARD_PROFILES, FEATURE_REPORT_RATE,
     FEATURE_ROOT, Hidpp20, Hidpp20Driver, Message, OnboardInfo, OnboardMode,
 };
@@ -3203,5 +3203,117 @@ fn the_g903_describes_its_onboard_memory() {
     assert!(
         (1..=u16::from(info.profile_count)).contains(&sector),
         "a writable profile's sector"
+    );
+}
+
+#[test]
+#[ignore = "requires a Logitech HID++ mouse with onboard profiles"]
+fn capture_onboard_sectors_from_every_hidpp_mouse() {
+    // 0x8100 fn5 memoryRead, read-only: [sector BE 2, offset BE 2] -> 16
+    // bytes. Four params, so a long request. Sector 0x0000 is the directory;
+    // then the running profile's sector.
+    let _guard = hidpp_lock();
+    let targets = hidpp_targets();
+    assert!(!targets.is_empty(), "no Logitech HID++ mouse reachable");
+
+    for Target { slug, path, index } in targets {
+        println!(
+            "\n// ---- {slug} at {}, device index {index:#04x}",
+            path.display()
+        );
+        let mut dev = open_awake(&path, index, &slug);
+        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let Some(f) = hidpp.feature_index(FEATURE_ONBOARD_PROFILES).unwrap() else {
+            println!("// no OnboardProfiles");
+            continue;
+        };
+        let info = hidpp.onboard_info(f).unwrap();
+        let size = usize::from(info.sector_size);
+        let running = hidpp.current_profile_sector(f).unwrap();
+
+        for sector in [0x0000, running] {
+            let mut bytes = Vec::with_capacity(size + 16);
+            let mut offset = 0usize;
+            while offset < size {
+                // Past the end is error 2, so the last read on a 255-byte
+                // sector starts at size - 16 and keeps only what's new.
+                let at = offset.min(size - 16);
+                let [s_hi, s_lo] = sector.to_be_bytes();
+                let [o_hi, o_lo] = (at as u16).to_be_bytes();
+                let request = Message::long(index, f, 0x05, &[s_hi, s_lo, o_hi, o_lo]).unwrap();
+                let reply = hidpp
+                    .request(&request)
+                    .unwrap_or_else(|err| panic!("sector {sector:#06x} at {at:#06x}: {err}"));
+                if offset == 0 || at != offset {
+                    let name = format!("{slug}_SECTOR_{sector:04X}_AT_{at}");
+                    println!(
+                        "{}",
+                        literal(&format!("{name}_REQUEST"), &request.to_bytes())
+                    );
+                    println!("{}", literal(&format!("{name}_REPLY"), &reply.to_bytes()));
+                }
+                bytes.extend_from_slice(&reply.params[offset - at..16]);
+                offset += 16;
+            }
+            println!(
+                "// sector {sector:#06x}: read {} bytes of {size}",
+                bytes.len()
+            );
+            println!(
+                "{}",
+                literal(&format!("{slug}_SECTOR_{sector:04X}"), &bytes)
+            );
+        }
+    }
+}
+
+/// The directory and the running profile, each read whole and CRC-checked.
+fn read_both_sectors(product: u16) -> (OnboardInfo, Vec<u8>, u16, Vec<u8>) {
+    let path = hidpp_node(0x046d, product).expect("mouse plugged in by cable?");
+    let mut dev = HidrawDevice::open(&path).unwrap();
+    let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
+    hidpp.wake().unwrap();
+    let f = hidpp
+        .feature_index(FEATURE_ONBOARD_PROFILES)
+        .unwrap()
+        .expect("0x8100");
+    let info = hidpp.onboard_info(f).unwrap();
+    let directory = hidpp
+        .read_sector(f, DIRECTORY_SECTOR, info.sector_size)
+        .expect("directory");
+    let running = hidpp.current_profile_sector(f).unwrap();
+    let profile = hidpp
+        .read_sector(f, running, info.sector_size)
+        .expect("running profile");
+    (info, directory, running, profile)
+}
+
+#[test]
+#[ignore = "requires a wired G502 HERO"]
+fn the_g502_directory_and_running_profile_read_whole() {
+    let _guard = hidpp_lock();
+    let (info, directory, running, profile) = read_both_sectors(G502.1);
+    assert_eq!(directory.len(), usize::from(info.sector_size));
+    assert_eq!(profile.len(), usize::from(info.sector_size));
+    assert_eq!(directory[..2], [0x00, 0x01], "first entry is sector 1");
+    println!(
+        "G502 running sector {running:#06x}, CRC {:02x?}",
+        &profile[254..]
+    );
+}
+
+#[test]
+#[ignore = "requires a G903 LIGHTSPEED on its cable"]
+fn the_g903_directory_and_running_profile_read_whole() {
+    // 255-byte sectors: the read at 0xf0 would be refused.
+    let _guard = hidpp_lock();
+    let (info, directory, running, profile) = read_both_sectors(G903_WIRED.1);
+    assert_eq!(info.sector_size, 255);
+    assert_eq!(directory.len(), 255);
+    assert_eq!(profile.len(), 255);
+    assert_eq!(directory[..2], [0x00, 0x01], "first entry is sector 1");
+    println!(
+        "G903 running sector {running:#06x}, CRC {:02x?}",
+        &profile[253..]
     );
 }
