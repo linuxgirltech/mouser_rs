@@ -476,7 +476,11 @@ pub enum OnboardMode {
 impl OnboardMode {
     /// `None` for anything but [`ONBOARD_MODE_ONBOARD`] or [`ONBOARD_MODE_HOST`].
     pub fn from_wire(value: u8) -> Option<Self> {
-        todo!()
+        Some(match value {
+            1 => OnboardMode::Onboard,
+            2 => OnboardMode::Host,
+            _ => return None,
+        })
     }
 }
 
@@ -766,18 +770,30 @@ impl<'a> Hidpp20<'a> {
 
     /// `feature` is the device's index for [`FEATURE_ONBOARD_PROFILES`].
     pub fn onboard_info(&mut self, feature: u8) -> Result<OnboardInfo> {
-        todo!()
+        let msg = Message::short(self.device_index, feature, ONBOARD_GET_DESCRIPTION, &[])?;
+        let reply = self.request(&msg)?;
+        OnboardInfo::parse(&reply.params)
     }
 
     /// `feature` is the device's index for [`FEATURE_ONBOARD_PROFILES`].
     pub fn onboard_mode(&mut self, feature: u8) -> Result<OnboardMode> {
-        todo!()
+        let msg = Message::short(self.device_index, feature, ONBOARD_GET_MODE, &[])?;
+        let reply = self.request(&msg)?;
+        let mode = reply.params[0];
+        Ok(OnboardMode::from_wire(mode).ok_or_else(|| {
+            Error::invalid(
+                "onboard mode",
+                format!("{mode:#04x}, expected 1 (onboard) or 2 (host)"),
+            )
+        })?)
     }
 
     /// The sector the running profile lives at. `feature` is the device's
     /// index for [`FEATURE_ONBOARD_PROFILES`].
     pub fn current_profile_sector(&mut self, feature: u8) -> Result<u16> {
-        todo!()
+        let msg = Message::short(self.device_index, feature, ONBOARD_GET_CURRENT_PROFILE, &[])?;
+        let reply = self.request(&msg)?;
+        Ok(u16::from_be_bytes([reply.params[0], reply.params[1]]))
     }
 
     /// Hz.
