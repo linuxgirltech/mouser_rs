@@ -497,13 +497,39 @@ impl OnboardMode {
 /// no final XOR. Every sector ends in this, over the bytes before it.
 /// Checked against all four captured sectors.
 pub fn crc_ccitt(data: &[u8]) -> u16 {
-    todo!()
+    let mut crc: u16 = 0xffff;
+    for &byte in data {
+        crc ^= u16::from(byte) << 8;
+        for _ in 0..8 {
+            let top = crc & 0x8000 != 0;
+            crc <<= 1;
+            if top {
+                crc ^= 0x1021;
+            }
+        }
+    }
+    crc
 }
 
 /// `sector` is the whole sector as read, its last two bytes the CRC (BE)
 /// of the rest. An error if it doesn't match, or there's no room for one.
 pub fn verify_sector(sector: &[u8]) -> Result<()> {
-    todo!()
+    let Some((data, crc)) = sector.split_last_chunk::<2>() else {
+        return Err(Error::invalid(
+            "onboard sector",
+            format!("{} bytes, need the at least 2 for the crc", sector.len()),
+        ));
+    };
+    let stored = u16::from_be_bytes(*crc);
+    let computed = crc_ccitt(data);
+    if stored == computed {
+        Ok(())
+    } else {
+        Err(Error::invalid(
+            "sector",
+            format!("{} bytes. need at least 2", sector.len()),
+        ))
+    }
 }
 
 /// Supported rates in Hz, ascending, from a `getReportRateList` flags byte.
@@ -826,7 +852,22 @@ impl<'a> Hidpp20<'a> {
         sector: u16,
         offset: u16,
     ) -> Result<[u8; MEMORY_CHUNK_LEN]> {
-        todo!()
+        let [sector_hi, sector_lo] = sector.to_be_bytes();
+        let [offset_hi, offset_lo] = offset.to_be_bytes();
+        let msg = Message::long(
+            self.device_index,
+            feature,
+            ONBOARD_MEMORY_READ,
+            &[sector_hi, sector_lo, offset_hi, offset_lo],
+        )?;
+        let reply = self.request(&msg)?;
+        let Some(chunk) = reply.params.first_chunk::<MEMORY_CHUNK_LEN>() else {
+            return Err(Error::invalid(
+                "memory read",
+                format!("{} bytes, need {MEMORY_CHUNK_LEN}", reply.params.len()),
+            ));
+        };
+        Ok(*chunk)
     }
 
     /// The whole of `sector`, `size` bytes (from [`OnboardInfo::sector_size`]),
@@ -834,7 +875,22 @@ impl<'a> Hidpp20<'a> {
     /// at `size - 16` and keeps only the bytes not yet read. A `size` under
     /// 16 is an error, before anything is sent.
     pub fn read_sector(&mut self, feature: u8, sector: u16, size: u16) -> Result<Vec<u8>> {
-        todo!()
+        if size < 16 {
+            return Err(Error::invalid(
+                "sector size",
+                format!("{size}, need at least 16"),
+            ));
+        }
+        let mut bytes = Vec::with_capacity(usize::from(size));
+        let mut offset: u16 = 0;
+        while offset < size {
+            let at = offset.min(size - 16);
+            let chunk = self.read_memory(feature, sector, at)?;
+            bytes.extend_from_slice(&chunk[usize::from(offset - at)..]);
+            offset += 16;
+        }
+        verify_sector(&bytes)?;
+        Ok(bytes)
     }
 
     /// Hz.
