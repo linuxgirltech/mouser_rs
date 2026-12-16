@@ -17,7 +17,8 @@ use libmouser::driver::c18::{C18, Command, NUM_RESOLUTIONS, OP_SET_DPI_STAGE};
 use libmouser::driver::hidpp20::{
     DEVICE_INDEX_WIRED, DIRECTORY_SECTOR, FEATURE_ADJUSTABLE_DPI, FEATURE_COLOR_LED_EFFECTS,
     FEATURE_DEVICE_FW_VERSION, FEATURE_FEATURE_SET, FEATURE_ONBOARD_PROFILES, FEATURE_REPORT_RATE,
-    FEATURE_ROOT, Hidpp20, Hidpp20Driver, Message, OnboardInfo, OnboardMode,
+    FEATURE_ROOT, Hidpp20, Hidpp20Driver, Message, OnboardInfo, OnboardMode, ProfileHeader,
+    parse_directory,
 };
 use libmouser::driver::keychron::{
     BaseInfo, Channel, DPI_MAX, DPI_STEP, Dialect, INFO_DPI_COUNT, Keychron, KeychronDriver,
@@ -3316,4 +3317,69 @@ fn the_g903_directory_and_running_profile_read_whole() {
         "G903 running sector {running:#06x}, CRC {:02x?}",
         &profile[253..]
     );
+}
+
+/// Directory and running profile, parsed, plus what 0x8060 and 0x2201 say
+/// the mouse can do, to check the stored values against.
+fn check_stored_profile(product: u16) {
+    let path = hidpp_node(0x046d, product).expect("mouse plugged in by cable?");
+    let mut dev = HidrawDevice::open(&path).unwrap();
+    let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
+    hidpp.wake().unwrap();
+    let f = hidpp
+        .feature_index(FEATURE_ONBOARD_PROFILES)
+        .unwrap()
+        .expect("0x8100");
+    let info = hidpp.onboard_info(f).unwrap();
+    let directory = hidpp
+        .read_sector(f, DIRECTORY_SECTOR, info.sector_size)
+        .unwrap();
+    let running = hidpp.current_profile_sector(f).unwrap();
+    let profile = hidpp.read_sector(f, running, info.sector_size).unwrap();
+
+    let entries = parse_directory(&directory);
+    assert_eq!(entries.len(), usize::from(info.profile_count));
+    let entry = entries
+        .iter()
+        .find(|e| e.sector == running)
+        .expect("the running sector is in the directory");
+    assert!(entry.enabled, "the running profile is enabled");
+
+    let header = ProfileHeader::parse(&profile).unwrap();
+    println!("{header:?}");
+    let rate = hidpp.feature_index(FEATURE_REPORT_RATE).unwrap().unwrap();
+    assert!(
+        hidpp
+            .report_rates(rate)
+            .unwrap()
+            .contains(&header.report_rate),
+        "a rate 0x8060 offers"
+    );
+    assert!(usize::from(header.default_dpi) < header.dpis.len());
+    assert!(usize::from(header.switched_dpi) < header.dpis.len());
+    let dpi = hidpp
+        .feature_index(FEATURE_ADJUSTABLE_DPI)
+        .unwrap()
+        .unwrap();
+    let supported = hidpp.sensor_dpi_list(dpi, 0).unwrap();
+    for stored in header.dpis {
+        assert!(
+            supported.contains(&u32::from(stored)),
+            "{stored} DPI is one the sensor offers"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a wired G502 HERO"]
+fn the_g502_running_profile_holds_settings_the_mouse_supports() {
+    let _guard = hidpp_lock();
+    check_stored_profile(G502.1);
+}
+
+#[test]
+#[ignore = "requires a G903 LIGHTSPEED on its cable"]
+fn the_g903_running_profile_holds_settings_the_mouse_supports() {
+    let _guard = hidpp_lock();
+    check_stored_profile(G903_WIRED.1);
 }

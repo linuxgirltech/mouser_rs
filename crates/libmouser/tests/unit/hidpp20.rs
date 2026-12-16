@@ -1620,4 +1620,170 @@ mod onboard {
         assert!(result.is_err(), "{result:?}");
         assert!(seen.is_empty(), "{seen:?}");
     }
+
+    // --- slice 3: directory and profile header ---
+
+    /// Sectors 1-5, in order: the five writable profiles both mice have.
+    fn sectors(entries: &[DirectoryEntry]) -> Vec<u16> {
+        entries.iter().map(|e| e.sector).collect()
+    }
+
+    // parse_directory
+
+    #[test]
+    fn the_g502_directory_lists_five_profiles_with_only_the_first_enabled() {
+        let entries = parse_directory(&G502_DIRECTORY);
+        assert_eq!(
+            entries,
+            [
+                DirectoryEntry {
+                    sector: 0x0001,
+                    enabled: true
+                },
+                DirectoryEntry {
+                    sector: 0x0002,
+                    enabled: false
+                },
+                DirectoryEntry {
+                    sector: 0x0003,
+                    enabled: false
+                },
+                DirectoryEntry {
+                    sector: 0x0004,
+                    enabled: false
+                },
+                DirectoryEntry {
+                    sector: 0x0005,
+                    enabled: false
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_g903_directory_reads_the_same_despite_its_ff_fourth_bytes() {
+        let entries = parse_directory(&G903_DIRECTORY);
+        assert_eq!(sectors(&entries), [1, 2, 3, 4, 5]);
+        assert_eq!(
+            entries.iter().map(|e| e.enabled).collect::<Vec<_>>(),
+            [true, false, false, false, false]
+        );
+    }
+
+    #[test]
+    fn the_list_ends_at_ffff_not_at_the_end_of_the_sector() {
+        // 0xff padding follows the terminator; read on and every chunk of it
+        // would be a sector 0xffff entry.
+        assert_eq!(parse_directory(&G502_DIRECTORY).len(), 5);
+    }
+
+    #[test]
+    fn directory_sectors_are_big_endian() {
+        let mut sector = G502_DIRECTORY;
+        sector[0..2].copy_from_slice(&[0x01, 0x02]);
+        assert_eq!(parse_directory(&sector)[0].sector, 0x0102);
+    }
+
+    #[test]
+    fn any_nonzero_enabled_byte_is_enabled() {
+        let mut sector = G502_DIRECTORY;
+        sector[6] = 0x02; // second entry
+        assert!(parse_directory(&sector)[1].enabled);
+    }
+
+    #[test]
+    fn a_directory_with_no_terminator_stops_before_the_crc() {
+        // 254 bytes of entries, then a CRC: 63 whole entries, and the CRC
+        // bytes are never read as the start of a 64th.
+        let mut sector = [0u8; 256];
+        for chunk in sector[..252].as_chunks_mut::<4>().0 {
+            chunk.copy_from_slice(&[0x00, 0x01, 0x01, 0x00]);
+        }
+        sector[252..254].copy_from_slice(&[0x00, 0x02]);
+        sector[254..].copy_from_slice(&[0xab, 0xcd]);
+        let entries = parse_directory(&sector);
+        assert_eq!(entries.len(), 63);
+        assert!(entries.iter().all(|e| e.sector == 0x0001));
+    }
+
+    #[test]
+    fn an_empty_directory_is_no_entries() {
+        assert_eq!(parse_directory(&[]), []);
+        assert_eq!(parse_directory(&[0xff, 0xff, 0x00, 0x00, 0x12, 0x34]), []);
+    }
+
+    // ProfileHeader::parse
+
+    #[test]
+    fn the_g502_profile_header_parses() {
+        assert_eq!(
+            ProfileHeader::parse(&G502_PROFILE_1).unwrap(),
+            ProfileHeader {
+                report_rate: 1000,
+                default_dpi: 1,
+                switched_dpi: 0,
+                dpis: [1200, 1600, 2400, 3200, 4000],
+                angle_snapping: None,
+            }
+        );
+    }
+
+    #[test]
+    fn the_g903_profile_header_parses() {
+        assert_eq!(
+            ProfileHeader::parse(&G903_PROFILE_1).unwrap(),
+            ProfileHeader {
+                report_rate: 1000,
+                default_dpi: 1,
+                switched_dpi: 0,
+                dpis: [400, 800, 1600, 3200, 6400],
+                angle_snapping: Some(false),
+            }
+        );
+    }
+
+    #[test]
+    fn dpi_slots_are_little_endian() {
+        // b0 04 is 1200. Big-endian would read 45060.
+        assert_eq!(G502_PROFILE_1[3..5], [0xb0, 0x04]);
+        assert_eq!(ProfileHeader::parse(&G502_PROFILE_1).unwrap().dpis[0], 1200);
+    }
+
+    #[test]
+    fn the_report_rate_is_stored_as_an_interval() {
+        let mut sector = G502_PROFILE_1;
+        sector[0] = 0x02; // 2 ms
+        assert_eq!(ProfileHeader::parse(&sector).unwrap().report_rate, 500);
+        sector[0] = 0x08; // 8 ms
+        assert_eq!(ProfileHeader::parse(&sector).unwrap().report_rate, 125);
+    }
+
+    #[test]
+    fn a_zero_interval_is_an_error() {
+        let mut sector = G502_PROFILE_1;
+        sector[0] = 0x00;
+        assert!(ProfileHeader::parse(&sector).is_err());
+    }
+
+    #[test]
+    fn angle_snapping_01_is_on() {
+        let mut sector = G903_PROFILE_1;
+        sector[17] = 0x01;
+        assert_eq!(
+            ProfileHeader::parse(&sector).unwrap().angle_snapping,
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn eighteen_bytes_are_enough() {
+        let header = ProfileHeader::parse(&G903_PROFILE_1[..18]).unwrap();
+        assert_eq!(header.angle_snapping, Some(false));
+    }
+
+    #[test]
+    fn seventeen_bytes_are_an_error_not_a_panic() {
+        assert!(ProfileHeader::parse(&G903_PROFILE_1[..17]).is_err());
+        assert!(ProfileHeader::parse(&[]).is_err());
+    }
 }

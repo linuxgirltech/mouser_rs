@@ -325,6 +325,49 @@ pub const MEMORY_CHUNK_LEN: usize = 16;
 /// The profile directory: 4-byte entries, `ff ff` ends the list.
 pub const DIRECTORY_SECTOR: u16 = 0x0000;
 
+/// Directory entry: `[sector (BE 2), enabled, unused]`. The last byte is
+/// `00` on the G502 and `ff` on the G903; nothing reads it.
+pub const DIRECTORY_ENTRY_LEN: usize = 4;
+/// A directory entry with this sector ends the list.
+pub const DIRECTORY_END: u16 = 0xffff;
+
+// Where things sit in a profile sector. Formats 2 (G502) and 4 (G903) agree
+// on every offset here; they differ in what's filled in. Multi-byte values
+// in the sector are little-endian, unlike everything on the wire.
+
+/// Polling interval in ms, as 0x8060 sends it.
+pub const PROFILE_REPORT_RATE: usize = 0;
+/// Index into the DPI slots the profile starts on.
+pub const PROFILE_DEFAULT_DPI: usize = 1;
+/// Index the DPI-shift (sniper) button holds while pressed.
+pub const PROFILE_SWITCHED_DPI: usize = 2;
+/// Five DPI slots, each LE u16.
+pub const PROFILE_DPI: usize = 3;
+pub const PROFILE_DPI_SLOTS: usize = 5;
+/// Logo colour, RGB. `ff ff ff` on both mice.
+pub const PROFILE_COLOR: usize = 13;
+pub const PROFILE_POWER_MODE: usize = 16;
+/// `00` off, `01` on; `ff` on the G502, which has no setting for it.
+pub const PROFILE_ANGLE_SNAPPING: usize = 17;
+/// Seconds, LE u16 each. `ffff` on the corded G502; 60 and 240 on the G903.
+pub const PROFILE_POWERSAVE_TIMEOUT: usize = 28;
+pub const PROFILE_POWEROFF_TIMEOUT: usize = 30;
+/// 16 button bindings, 4 bytes each. Unused slots are `ff ff ff ff`.
+pub const PROFILE_BUTTONS: usize = 32;
+/// The same 16 again, for while G-shift is held.
+pub const PROFILE_SHIFTED_BUTTONS: usize = 96;
+pub const PROFILE_BUTTON_SLOTS: usize = 16;
+pub const BUTTON_BINDING_LEN: usize = 4;
+/// 48 bytes. All `00` on the G502 and all `ff` on the G903: both unnamed.
+pub const PROFILE_NAME: usize = 160;
+pub const PROFILE_NAME_LEN: usize = 48;
+/// Two LEDs, then the same two for G-shift. 11 bytes each: mode, then
+/// 10 bytes whose meaning depends on it.
+pub const PROFILE_LEDS: usize = 208;
+pub const PROFILE_SHIFTED_LEDS: usize = 230;
+pub const PROFILE_LED_SLOTS: usize = 2;
+pub const LED_LEN: usize = 11;
+
 // ------------------------------------------------------------ decoding ---
 
 /// Expand a `getSensorDpiList` reply into every selectable DPI, ascending.
@@ -516,8 +559,8 @@ pub fn crc_ccitt(data: &[u8]) -> u16 {
 pub fn verify_sector(sector: &[u8]) -> Result<()> {
     let Some((data, crc)) = sector.split_last_chunk::<2>() else {
         return Err(Error::invalid(
-            "onboard sector",
-            format!("{} bytes, need the at least 2 for the crc", sector.len()),
+            "sector",
+            format!("{} bytes, need at least 2 for the crc", sector.len()),
         ));
     };
     let stored = u16::from_be_bytes(*crc);
@@ -527,8 +570,45 @@ pub fn verify_sector(sector: &[u8]) -> Result<()> {
     } else {
         Err(Error::invalid(
             "sector",
-            format!("{} bytes. need at least 2", sector.len()),
+            format!("crc {stored:#06x}, computed {computed:#06x}"),
         ))
+    }
+}
+
+/// One entry of the profile directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DirectoryEntry {
+    pub sector: u16,
+    pub enabled: bool,
+}
+
+/// The entries of sector [`DIRECTORY_SECTOR`], in order, up to the first
+/// [`DIRECTORY_END`]. `sector` is the whole sector as read; its CRC is not an
+/// entry. Any nonzero enabled byte counts as enabled.
+pub fn parse_directory(sector: &[u8]) -> Vec<DirectoryEntry> {
+    todo!()
+}
+
+/// What a profile sector holds besides buttons, LEDs and its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProfileHeader {
+    /// Hz, from the stored interval.
+    pub report_rate: u32,
+    /// Indexes into `dpis`.
+    pub default_dpi: u8,
+    pub switched_dpi: u8,
+    /// As stored. How a mouse marks an unused slot hasn't been seen yet:
+    /// both mice here fill all five.
+    pub dpis: [u16; PROFILE_DPI_SLOTS],
+    /// `None` when the byte is neither `00` nor `01`.
+    pub angle_snapping: Option<bool>,
+}
+
+impl ProfileHeader {
+    /// `sector` is a profile sector as read. Too short to reach
+    /// [`PROFILE_ANGLE_SNAPPING`], or a report rate of 0 ms, is an error.
+    pub fn parse(sector: &[u8]) -> Result<Self> {
+        todo!()
     }
 }
 
