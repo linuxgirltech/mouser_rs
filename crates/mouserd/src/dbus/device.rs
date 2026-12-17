@@ -67,3 +67,7 @@ impl DeviceIface {
     #[zbus(signal)]
     async fn resync(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/device.rs"]
+mod tests;

@@ -15,6 +15,10 @@ pub mod profile;
 pub mod resolution;
 pub mod tree;
 
+#[cfg(test)]
+#[path = "../../tests/unit/fixture.rs"]
+pub(crate) mod fixture;
+
 use zbus::fdo;
 
 /// libmouser's errors as D-Bus errors. A bad value or index is the

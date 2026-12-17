@@ -197,3 +197,7 @@ impl ProfileIface {
             .map_err(fdo_error)
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/profile.rs"]
+mod tests;

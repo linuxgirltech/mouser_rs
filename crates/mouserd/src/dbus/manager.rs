@@ -38,3 +38,7 @@ impl Manager {
         self.state.read().await.device_paths()
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/manager.rs"]
+mod tests;

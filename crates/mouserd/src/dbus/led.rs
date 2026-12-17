@@ -111,3 +111,7 @@ impl LedIface {
         self.write(|l| l.set_brightness(value)).await
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/led.rs"]
+mod tests;

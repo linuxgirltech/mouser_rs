@@ -146,3 +146,7 @@ impl ResolutionIface {
             .map_err(fdo_error)
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/resolution.rs"]
+mod tests;
