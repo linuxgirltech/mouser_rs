@@ -3778,15 +3778,17 @@ fn the_g903_stores_a_patched_disabled_sector_and_takes_it_back() {
         has_leds: true,
     };
     assert!(
-        layout.dpis.contains(&500),
-        "500 DPI is one the sensor offers"
+        layout.dpis.contains(&1000),
+        "1000 DPI is one the sensor offers"
     );
 
     // Through the encoder, so this checks patch_profile against real flash
     // too, not only the fake mouse.
     let mut profile = profile_from_sector(4, &before, &layout).unwrap();
     assert_eq!(profile.resolutions[0].dpi, Dpi::Single(400));
-    profile.resolutions[0].set_dpi(Dpi::Single(500)).unwrap();
+    // 400 to 1000 moves both bytes of the slot: 90 01 to e8 03. (500 would
+    // be f4 01, the high byte unchanged.)
+    profile.resolutions[0].set_dpi(Dpi::Single(1000)).unwrap();
     let changed = patch_profile(&before, &profile).unwrap();
     let moved: Vec<usize> = (0..changed.len())
         .filter(|&i| changed[i] != before[i])
@@ -3796,7 +3798,7 @@ fn the_g903_stores_a_patched_disabled_sector_and_takes_it_back() {
         [3, 4, 253, 254],
         "the slot and the crc, nothing else"
     );
-    assert_eq!(changed[3..5], [0xf4, 0x01], "500, little-endian");
+    assert_eq!(changed[3..5], [0xe8, 0x03], "1000, little-endian");
 
     // Armed before the write: a panic anywhere from here puts sector 5 back.
     let mut restore = RestoreSector {
@@ -3813,7 +3815,7 @@ fn the_g903_stores_a_patched_disabled_sector_and_takes_it_back() {
         .read_sector(f, G903_SPARE_SECTOR, size)
         .expect("the changed sector reads with a valid crc");
     assert_eq!(stored, changed, "the change was stored, not just accepted");
-    assert_eq!(ProfileHeader::parse(&stored).unwrap().dpis[0], 500);
+    assert_eq!(ProfileHeader::parse(&stored).unwrap().dpis[0], 1000);
     assert_eq!(hidpp.current_profile_sector(f).unwrap(), running);
     assert_eq!(hidpp.onboard_mode(f).unwrap(), mode);
     assert_eq!(

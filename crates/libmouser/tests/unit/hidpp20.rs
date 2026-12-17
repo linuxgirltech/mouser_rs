@@ -2422,6 +2422,74 @@ mod onboard {
         assert!(result.is_err(), "{result:?}");
     }
 
+    // read_onboard: the same read, keeping what commit patches
+
+    #[test]
+    fn read_onboard_keeps_the_bytes_each_profile_came_from() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let device = onboard_responder(mouse, &G502_DESCRIPTION, 0x0001, 3, g502_flash());
+        let (profiles, stored) = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED)
+            .read_onboard(G502_ONBOARD_INDEX, &g502_state(), true)
+            .unwrap();
+        device.join().unwrap();
+
+        assert_eq!(profiles.len(), 5);
+        assert_eq!(stored.feature, G502_ONBOARD_INDEX);
+        assert_eq!(stored.running, 0x0001);
+        assert_eq!(stored.dpi_index, 3);
+        let sectors: Vec<u16> = stored.profiles.iter().map(|p| p.sector).collect();
+        assert_eq!(sectors, [1, 2, 3, 4, 5]);
+        let enabled: Vec<bool> = stored.profiles.iter().map(|p| p.enabled).collect();
+        assert_eq!(enabled, [true, false, false, false, false]);
+        assert_eq!(stored.profiles[0].bytes, G502_PROFILE_1);
+        assert_eq!(
+            stored.profiles[1].bytes,
+            rom_from(&G502_PROFILE_1),
+            "the copy the profile was built from, not the blank sector"
+        );
+    }
+
+    #[test]
+    fn read_onboard_gives_the_profiles_read_onboard_profiles_does() {
+        let read = |onboard: bool| {
+            let _serial = serial();
+            let (mut node, mouse) = fake_node();
+            let device = onboard_responder(mouse, &G502_DESCRIPTION, 0x0001, 3, g502_flash());
+            let mut mouse = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED);
+            let profiles = if onboard {
+                mouse
+                    .read_onboard(G502_ONBOARD_INDEX, &g502_state(), true)
+                    .unwrap()
+                    .0
+            } else {
+                mouse
+                    .read_onboard_profiles(G502_ONBOARD_INDEX, &g502_state(), true)
+                    .unwrap()
+            };
+            device.join().unwrap();
+            // Profile has no PartialEq.
+            format!("{profiles:?}")
+        };
+        assert_eq!(read(true), read(false));
+    }
+
+    #[test]
+    fn a_disabled_profile_left_empty_keeps_no_bytes() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let mut flash = g502_flash();
+        flash.retain(|(s, _)| *s < 0x0100);
+        let device = onboard_responder(mouse, &G502_DESCRIPTION, 0x0001, 1, flash);
+        let (_, stored) = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED)
+            .read_onboard(G502_ONBOARD_INDEX, &g502_state(), true)
+            .unwrap();
+        device.join().unwrap();
+        assert_eq!(stored.profiles.len(), 5, "still one per entry");
+        assert!(stored.profiles[1..].iter().all(|p| p.bytes.is_empty()));
+        assert_eq!(stored.profiles[0].bytes, G502_PROFILE_1);
+    }
+
     #[test]
     fn current_dpi_index_asks_function_11() {
         let _serial = serial();
@@ -2610,7 +2678,7 @@ mod onboard {
 
     // --- commit refuses what it can't write, before writing anything ---
 
-    fn backend(onboard: bool, buttons: Vec<ButtonAction>) -> Hidpp20Backend {
+    fn backend(onboard: Option<OnboardState>, buttons: Vec<ButtonAction>) -> Hidpp20Backend {
         Hidpp20Backend {
             device_index: SLOT,
             features: Features::default(),
@@ -2654,41 +2722,11 @@ mod onboard {
         device.profiles[0].buttons[3]
             .set_action(ButtonAction::Button(7))
             .unwrap();
-        let result = backend(false, mx_actions()).commit(&mut device, &mut node);
+        let result = backend(None, mx_actions()).commit(&mut device, &mut node);
 
         assert!(matches!(result, Err(Error::Unsupported(_))), "{result:?}");
         assert!(quiet.join().unwrap(), "nothing sent");
         assert!(device.is_dirty(), "still staged");
-    }
-
-    #[test]
-    fn a_dirty_onboard_device_is_unsupported_and_sends_nothing() {
-        let _serial = serial();
-        let (mut node, mouse) = fake_node();
-        let quiet = silent(mouse);
-        let mut profile = profile_from_sector(0, &G502_PROFILE_1, &g502_layout()).unwrap();
-        profile.is_active = true;
-        let mut device = device_with(profile);
-        device.profiles[0].resolutions[0]
-            .set_dpi(Dpi::Single(200))
-            .unwrap();
-        let result = backend(true, Vec::new()).commit(&mut device, &mut node);
-
-        assert!(matches!(result, Err(Error::Unsupported(_))), "{result:?}");
-        assert!(quiet.join().unwrap(), "nothing sent");
-    }
-
-    #[test]
-    fn a_clean_onboard_device_commits_as_a_no_op() {
-        let _serial = serial();
-        let (mut node, mouse) = fake_node();
-        let quiet = silent(mouse);
-        let profile = profile_from_sector(0, &G502_PROFILE_1, &g502_layout()).unwrap();
-        let mut device = device_with(profile);
-        backend(true, Vec::new())
-            .commit(&mut device, &mut node)
-            .unwrap();
-        assert!(quiet.join().unwrap());
     }
 
     // ======================================================== writing ====
@@ -3273,6 +3311,10 @@ mod onboard {
                         slot[offset..offset + length].copy_from_slice(&data);
                         reply(&req, &[])
                     }
+                    // The wake ping, on the root feature: echo its data byte.
+                    0x01 if req[2] == 0x00 => reply(&req, &[0x04, 0x02, req[6]]),
+                    // setCurrentProfile, setCurrentDpiIndex.
+                    0x03 | 0x0c => reply(&req, &[]),
                     0x05 => {
                         let sector = u16::from_be_bytes([req[4], req[5]]);
                         let offset = usize::from(u16::from_be_bytes([req[6], req[7]]));
@@ -3466,5 +3508,470 @@ mod onboard {
         let log = device.join().unwrap();
         assert!(result.is_err());
         assert!(log.requests.is_empty(), "{:?}", log.requests);
+    }
+
+    // ======================================================= committing ===
+
+    /// The G502 as probed: profile 1 enabled and running on slot 1, 2-5
+    /// disabled and built from the factory copy.
+    fn g502_stored() -> OnboardState {
+        let rom = rom_from(&G502_PROFILE_1).to_vec();
+        let mut profiles = vec![StoredProfile {
+            sector: 0x0001,
+            enabled: true,
+            bytes: G502_PROFILE_1.to_vec(),
+        }];
+        profiles.extend((2..=5).map(|sector| StoredProfile {
+            sector,
+            enabled: false,
+            bytes: rom.clone(),
+        }));
+        OnboardState {
+            feature: G502_ONBOARD_INDEX,
+            profiles,
+            running: 0x0001,
+            dpi_index: 1,
+        }
+    }
+
+    /// What a probe of `state` hands the caller, clean.
+    fn device_from(state: &OnboardState) -> Device {
+        let mut device = Device::new(
+            crate::ModelId::new(BusType::Usb, 0x046d, 0xc08b),
+            "G502",
+            "hidpp20",
+        );
+        for (i, stored) in state.profiles.iter().enumerate() {
+            let index = i as u32;
+            let mut profile = if stored.bytes.is_empty() {
+                Profile::new(index)
+            } else {
+                profile_from_sector(index, &stored.bytes, &g502_layout()).unwrap()
+            };
+            profile.disabled = !stored.enabled;
+            if stored.sector == state.running {
+                profile.is_active = true;
+                for r in &mut profile.resolutions {
+                    r.is_active = r.index == u32::from(state.dpi_index);
+                }
+            }
+            device.profiles.push(profile);
+        }
+        device.clear_dirty();
+        device
+    }
+
+    fn positions(plan: &CommitPlan) -> Vec<usize> {
+        plan.writes.iter().map(|(at, _)| *at).collect()
+    }
+
+    // --- plan: no IO ---
+
+    #[test]
+    fn a_clean_device_plans_nothing() {
+        let state = g502_stored();
+        assert_eq!(
+            state.plan(&device_from(&state)).unwrap(),
+            CommitPlan::default()
+        );
+    }
+
+    #[test]
+    fn a_profile_marked_dirty_but_unchanged_writes_nothing() {
+        let state = g502_stored();
+        let mut device = device_from(&state);
+        device.profiles[0].is_dirty = true;
+        assert_eq!(state.plan(&device).unwrap(), CommitPlan::default());
+    }
+
+    #[test]
+    fn a_dpi_change_writes_its_sector_and_reselects_it() {
+        let state = g502_stored();
+        let mut device = device_from(&state);
+        device.profiles[0].resolutions[0]
+            .set_dpi(Dpi::Single(200))
+            .unwrap();
+        let plan = state.plan(&device).unwrap();
+
+        assert_eq!(positions(&plan), [0]);
+        let bytes = &plan.writes[0].1;
+        assert_eq!(bytes[3..5], [0xc8, 0x00], "200, little-endian");
+        assert_eq!(changed(&G502_PROFILE_1, bytes), [3, 4, 254, 255]);
+        assert_eq!(plan.select, Some(0x0001), "running, and rewritten");
+        assert_eq!(plan.dpi_index, Some(1), "always after a select");
+    }
+
+    #[test]
+    fn a_change_to_a_disabled_profile_writes_it_with_a_crc_and_selects_nothing() {
+        // Built from the factory copy, which has ff ff for a CRC. Written to
+        // its own sector it needs a real one.
+        let state = g502_stored();
+        let mut device = device_from(&state);
+        device.profiles[2].resolutions[0]
+            .set_dpi(Dpi::Single(200))
+            .unwrap();
+        let plan = state.plan(&device).unwrap();
+
+        assert_eq!(positions(&plan), [2]);
+        let bytes = &plan.writes[0].1;
+        assert!(verify_sector(bytes).is_ok());
+        assert_ne!(bytes[254..], [0xff, 0xff]);
+        assert_eq!(plan.select, None);
+        assert_eq!(plan.dpi_index, None);
+    }
+
+    #[test]
+    fn moving_the_active_slot_sends_only_the_slot() {
+        let state = g502_stored();
+        let mut device = device_from(&state);
+        device.profiles[0].set_active_resolution(3).unwrap();
+        let plan = state.plan(&device).unwrap();
+        assert_eq!(
+            plan,
+            CommitPlan {
+                dpi_index: Some(3),
+                ..CommitPlan::default()
+            }
+        );
+    }
+
+    #[test]
+    fn switching_to_another_enabled_profile_selects_its_sector_and_slot() {
+        let mut state = g502_stored();
+        state.profiles[1].enabled = true;
+        let mut device = device_from(&state);
+        device.set_active_profile(1).unwrap();
+        let plan = state.plan(&device).unwrap();
+        assert_eq!(
+            plan,
+            CommitPlan {
+                writes: Vec::new(),
+                select: Some(0x0002),
+                // The copy's default slot, which is the one probe made active.
+                dpi_index: Some(1),
+            }
+        );
+    }
+
+    #[test]
+    fn a_switch_away_from_a_rewritten_profile_selects_the_new_one() {
+        let mut state = g502_stored();
+        state.profiles[1].enabled = true;
+        let mut device = device_from(&state);
+        device.profiles[0].resolutions[0]
+            .set_dpi(Dpi::Single(200))
+            .unwrap();
+        device.set_active_profile(1).unwrap();
+        let plan = state.plan(&device).unwrap();
+        assert_eq!(positions(&plan), [0]);
+        assert_eq!(plan.select, Some(0x0002));
+    }
+
+    #[test]
+    fn writes_come_in_position_order() {
+        let state = g502_stored();
+        let mut device = device_from(&state);
+        device.profiles[3].resolutions[0]
+            .set_dpi(Dpi::Single(200))
+            .unwrap();
+        device.profiles[0].resolutions[0]
+            .set_dpi(Dpi::Single(200))
+            .unwrap();
+        assert_eq!(positions(&state.plan(&device).unwrap()), [0, 3]);
+    }
+
+    #[test]
+    fn with_no_active_profile_nothing_is_selected() {
+        // A factory profile running: probe makes none active.
+        let mut state = g502_stored();
+        state.running = 0x0101;
+        let device = device_from(&state);
+        assert!(device.active_profile().is_none());
+        assert_eq!(state.plan(&device).unwrap(), CommitPlan::default());
+    }
+
+    #[test]
+    fn switching_to_a_disabled_profile_is_an_error() {
+        let state = g502_stored();
+        let mut device = device_from(&state);
+        device.set_active_profile(2).unwrap();
+        assert!(state.plan(&device).is_err());
+    }
+
+    #[test]
+    fn enabling_a_profile_is_unsupported() {
+        let state = g502_stored();
+        let mut device = device_from(&state);
+        device.profiles[2].disabled = false;
+        let result = state.plan(&device);
+        assert!(matches!(result, Err(Error::Unsupported(_))), "{result:?}");
+    }
+
+    #[test]
+    fn a_profile_count_that_doesnt_match_is_an_error() {
+        let state = g502_stored();
+        let mut device = device_from(&state);
+        device.profiles.pop();
+        assert!(state.plan(&device).is_err());
+    }
+
+    #[test]
+    fn a_changed_profile_with_nothing_to_patch_is_an_error() {
+        let mut state = g502_stored();
+        state.profiles[3].bytes.clear();
+        let mut device = device_from(&state);
+        device.profiles[3].is_dirty = true;
+        assert!(state.plan(&device).is_err());
+    }
+
+    #[test]
+    fn what_patch_profile_refuses_is_an_error() {
+        let state = g502_stored();
+        let mut device = device_from(&state);
+        device.profiles[0].report_rate = 300;
+        device.profiles[0].is_dirty = true;
+        assert!(state.plan(&device).is_err());
+    }
+
+    #[test]
+    fn an_unchanged_profile_that_wont_encode_doesnt_block_another() {
+        let state = g502_stored();
+        let mut device = device_from(&state);
+        // No dirty flag: as if stored that way, so it isn't patched.
+        device.profiles[4].report_rate = 300;
+        device.profiles[0].resolutions[0]
+            .set_dpi(Dpi::Single(200))
+            .unwrap();
+        assert_eq!(positions(&state.plan(&device).unwrap()), [0]);
+    }
+
+    // --- apply: against a fake mouse with writable flash ---
+
+    fn g502_writable_flash() -> Vec<(u16, Vec<u8>)> {
+        let rom = rom_from(&G502_PROFILE_1).to_vec();
+        let mut flash = vec![(0x0001, G502_PROFILE_1.to_vec())];
+        flash.extend((2..=5).map(|s| (s, rom.clone())));
+        flash
+    }
+
+    fn functions_after_wake(log: &FlashLog) -> Vec<u8> {
+        log.requests
+            .iter()
+            .filter(|r| r[2] != 0x00)
+            .map(|r| function(r))
+            .collect()
+    }
+
+    #[test]
+    fn apply_writes_then_selects_then_moves_the_slot() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let mut state = g502_stored();
+        let mut device = device_from(&state);
+        device.profiles[0].resolutions[0]
+            .set_dpi(Dpi::Single(200))
+            .unwrap();
+        device.profiles[0].set_active_resolution(3).unwrap();
+        let plan = state.plan(&device).unwrap();
+        let written = plan.writes[0].1.clone();
+
+        let fake = flash_responder(mouse, g502_writable_flash(), false, None);
+        state
+            .apply(&mut Hidpp20::new(&mut node, DEVICE_INDEX_WIRED), plan)
+            .unwrap();
+        let log = fake.join().unwrap();
+
+        let mut expected = vec![0x06];
+        expected.extend([0x07; 16]);
+        expected.push(0x08);
+        expected.extend([0x05; 16]);
+        expected.extend([0x03, 0x0c]);
+        assert_eq!(functions_after_wake(&log), expected);
+        let select = &log.requests[log.requests.len() - 2];
+        assert_eq!(select[4..6], [0x00, 0x01]);
+        assert_eq!(log.requests.last().unwrap()[4], 3);
+
+        assert_eq!(log.flash[0].1, written, "in flash");
+        assert_eq!(state.profiles[0].bytes, written, "and remembered");
+        assert_eq!(state.running, 0x0001);
+        assert_eq!(state.dpi_index, 3);
+    }
+
+    #[test]
+    fn apply_of_a_switch_alone_sends_select_and_slot() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let mut state = g502_stored();
+        let plan = CommitPlan {
+            writes: Vec::new(),
+            select: Some(0x0002),
+            dpi_index: Some(1),
+        };
+        let fake = flash_responder(mouse, g502_writable_flash(), false, None);
+        state
+            .apply(&mut Hidpp20::new(&mut node, DEVICE_INDEX_WIRED), plan)
+            .unwrap();
+        let log = fake.join().unwrap();
+        assert_eq!(functions_after_wake(&log), [0x03, 0x0c]);
+        assert_eq!(state.running, 0x0002);
+    }
+
+    #[test]
+    fn apply_of_an_empty_plan_sends_nothing() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let mut state = g502_stored();
+        let fake = flash_responder(mouse, g502_writable_flash(), false, None);
+        state
+            .apply(
+                &mut Hidpp20::new(&mut node, DEVICE_INDEX_WIRED),
+                CommitPlan::default(),
+            )
+            .unwrap();
+        assert!(fake.join().unwrap().requests.is_empty());
+        assert_eq!(state, g502_stored());
+    }
+
+    #[test]
+    fn a_failed_write_stops_before_the_select() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let mut state = g502_stored();
+        let mut device = device_from(&state);
+        device.profiles[0].resolutions[0]
+            .set_dpi(Dpi::Single(200))
+            .unwrap();
+        let plan = state.plan(&device).unwrap();
+
+        let fake = flash_responder(mouse, g502_writable_flash(), false, Some(0));
+        let result = state.apply(&mut Hidpp20::new(&mut node, DEVICE_INDEX_WIRED), plan);
+        let log = fake.join().unwrap();
+
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(functions_after_wake(&log), [0x06, 0x07]);
+        assert_eq!(state, g502_stored(), "nothing went through");
+    }
+
+    #[test]
+    fn a_write_that_went_through_stays_remembered_when_a_later_one_fails() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let mut state = g502_stored();
+        let mut device = device_from(&state);
+        for at in [0, 2] {
+            device.profiles[at].resolutions[0]
+                .set_dpi(Dpi::Single(200))
+                .unwrap();
+        }
+        let plan = state.plan(&device).unwrap();
+        let first = plan.writes[0].1.clone();
+
+        // Chunk 16 is the second sector's first.
+        let fake = flash_responder(mouse, g502_writable_flash(), false, Some(16));
+        let result = state.apply(&mut Hidpp20::new(&mut node, DEVICE_INDEX_WIRED), plan);
+        let log = fake.join().unwrap();
+
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(state.profiles[0].bytes, first, "it's in flash");
+        assert_eq!(state.profiles[2].bytes, g502_stored().profiles[2].bytes);
+        assert!(
+            !functions_after_wake(&log).contains(&0x03),
+            "no select after a failure"
+        );
+        assert_eq!(state.running, 0x0001);
+        assert_eq!(state.dpi_index, 1);
+    }
+
+    // --- commit, through the backend ---
+
+    #[test]
+    fn an_onboard_commit_that_wont_plan_is_refused_and_sends_nothing() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let quiet = silent(mouse);
+        let state = g502_stored();
+        let mut device = device_from(&state);
+        device.profiles[0].resolutions[0]
+            .set_dpi(Dpi::Single(200))
+            .unwrap();
+        device.profiles[2].disabled = false;
+        let result = backend(Some(state), Vec::new()).commit(&mut device, &mut node);
+
+        assert!(matches!(result, Err(Error::Unsupported(_))), "{result:?}");
+        assert!(quiet.join().unwrap(), "nothing sent, not even the wake");
+        assert!(device.is_dirty(), "still staged");
+    }
+
+    #[test]
+    fn a_clean_onboard_device_commits_as_a_no_op() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let quiet = silent(mouse);
+        let state = g502_stored();
+        let mut device = device_from(&state);
+        backend(Some(state), Vec::new())
+            .commit(&mut device, &mut node)
+            .unwrap();
+        assert!(quiet.join().unwrap());
+    }
+
+    #[test]
+    fn a_dirty_but_unchanged_onboard_device_sends_nothing_and_comes_back_clean() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let quiet = silent(mouse);
+        let state = g502_stored();
+        let mut device = device_from(&state);
+        device.profiles[0].is_dirty = true;
+        backend(Some(state), Vec::new())
+            .commit(&mut device, &mut node)
+            .unwrap();
+        assert!(quiet.join().unwrap());
+        assert!(!device.is_dirty());
+    }
+
+    #[test]
+    fn an_onboard_dpi_change_commits_to_flash() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let state = g502_stored();
+        let mut device = device_from(&state);
+        device.profiles[0].resolutions[0]
+            .set_dpi(Dpi::Single(200))
+            .unwrap();
+        let mut backend = backend(Some(state), Vec::new());
+
+        let fake = flash_responder(mouse, g502_writable_flash(), false, None);
+        backend.commit(&mut device, &mut node).unwrap();
+        let log = fake.join().unwrap();
+
+        assert_eq!(log.requests[0][2], 0x00, "woken first");
+        assert_eq!(log.flash[0].1[3..5], [0xc8, 0x00]);
+        assert!(verify_sector(&log.flash[0].1).is_ok());
+        assert_eq!(
+            backend.onboard.unwrap().profiles[0].bytes,
+            log.flash[0].1,
+            "the backend remembers what it wrote"
+        );
+        assert!(!device.is_dirty());
+    }
+
+    #[test]
+    fn a_profile_switch_alone_is_committed() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let mut state = g502_stored();
+        state.profiles[1].enabled = true;
+        let mut device = device_from(&state);
+        device.set_active_profile(1).unwrap();
+        assert!(!device.is_dirty(), "switching marks nothing dirty");
+        let mut backend = backend(Some(state), Vec::new());
+
+        let fake = flash_responder(mouse, g502_writable_flash(), false, None);
+        backend.commit(&mut device, &mut node).unwrap();
+        let log = fake.join().unwrap();
+
+        assert_eq!(functions_after_wake(&log), [0x03, 0x0c]);
+        assert_eq!(backend.onboard.unwrap().running, 0x0002);
     }
 }

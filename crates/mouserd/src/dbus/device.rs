@@ -33,25 +33,25 @@ impl DeviceIface {
     /// `s`, read-only, constant. `usb:046d:c08b:0` and so on. `unknown` is a driver bug.
     #[zbus(property)]
     async fn model(&self) -> String {
-        todo!()
+        self.device.read().await.device().model.to_string()
     }
 
     /// `s`, read-only, constant. Presentable name.
     #[zbus(property)]
     async fn name(&self) -> String {
-        todo!()
+        self.device.read().await.device().name.clone()
     }
 
     /// `s`, read-only, constant. Empty if none; the format is up to the driver.
     #[zbus(property, name = "FirmwareVersion")]
     async fn firmware_version(&self) -> String {
-        todo!()
+        self.device.read().await.device().firmware_version.clone()
     }
 
     /// `ao`, read-only. Only changes on devices that can add and remove profiles.
     #[zbus(property)]
     async fn profiles(&self) -> Vec<OwnedObjectPath> {
-        todo!()
+        self.profile_paths.clone()
     }
 
     /// Always succeeds. Spawn the write and return; on failure emit

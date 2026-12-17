@@ -35,6 +35,6 @@ impl Manager {
     /// generates `devices_changed`).
     #[zbus(property)]
     async fn devices(&self) -> Vec<OwnedObjectPath> {
-        todo!()
+        self.state.read().await.device_paths()
     }
 }

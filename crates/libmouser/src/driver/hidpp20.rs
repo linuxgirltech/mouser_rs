@@ -1910,6 +1910,21 @@ impl<'a> Hidpp20<'a> {
         Ok(profiles)
     }
 
+    /// [`Hidpp20::read_onboard_profiles`], plus what commit needs to write
+    /// them back: an [`OnboardState`] holding each profile's sector, its
+    /// enabled flag and the bytes its profile was built from, the running
+    /// sector and the DPI slot. The bytes are the factory copy's when that's
+    /// what was used, and empty for a disabled profile that came back empty.
+    /// Once this is written, `read_onboard_profiles` is its first half.
+    pub fn read_onboard(
+        &mut self,
+        feature: u8,
+        state: &HostState,
+        has_leds: bool,
+    ) -> Result<(Vec<Profile>, OnboardState)> {
+        todo!()
+    }
+
     /// `sector`, or the factory copy for directory position `position` if it
     /// won't read.
     fn read_profile_sector(
@@ -2062,12 +2077,13 @@ impl Driver for Hidpp20Driver {
         mouse.wake()?;
         let features = mouse.features()?;
         let state = mouse.read_state(&features)?;
-        let onboard = running_onboard(&mut mouse, &features)?;
-        let profiles = match onboard {
+        let (profiles, onboard) = match running_onboard(&mut mouse, &features)? {
             Some(feature) => {
-                mouse.read_onboard_profiles(feature, &state, features.leds.is_some())?
+                let (profiles, onboard) =
+                    mouse.read_onboard(feature, &state, features.leds.is_some())?;
+                (profiles, Some(onboard))
             }
-            None => vec![state.to_profile()],
+            None => (vec![state.to_profile()], None),
         };
         let info = ctx.hidraw.info();
         let mut device = Device::new(
@@ -2082,7 +2098,7 @@ impl Driver for Hidpp20Driver {
             device_index,
             features,
             state,
-            onboard: onboard.is_some(),
+            onboard,
         };
         Ok(ProbeResult {
             device,
@@ -2097,10 +2113,79 @@ pub struct Hidpp20Backend {
     pub device_index: u8,
     pub features: Features,
     pub state: HostState,
-    /// Profiles came from onboard memory. Saving them back isn't written
-    /// yet, and a live 0x2201/0x8060 write would be undone by the next DPI
-    /// button press or profile switch, so commit refuses rather than pretend.
-    pub onboard: bool,
+    /// Set when the profiles came from onboard memory. Commit then writes
+    /// them back to flash, never through 0x2201/0x8060: a live write there
+    /// would be undone by the next DPI button press or profile switch.
+    pub onboard: Option<OnboardState>,
+}
+
+/// One directory entry as last read or written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredProfile {
+    /// Where it lives, and where a save goes.
+    pub sector: u16,
+    pub enabled: bool,
+    /// What its profile was built from: the sector, or its factory copy if
+    /// the sector wouldn't read, or empty if neither would.
+    pub bytes: Vec<u8>,
+}
+
+/// What onboard memory held at the last read or write, so commit can patch
+/// the bytes the mouse gave rather than build a sector from nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OnboardState {
+    /// The device's index for [`FEATURE_ONBOARD_PROFILES`].
+    pub feature: u8,
+    /// In directory order: `device.profiles[i]` was built from `profiles[i]`.
+    pub profiles: Vec<StoredProfile>,
+    /// From getCurrentProfile. May be a factory sector, in no entry at all.
+    pub running: u16,
+    pub dpi_index: u8,
+}
+
+/// What a commit will do, decided before anything is sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CommitPlan {
+    /// Directory position and the whole sector to write there, CRC
+    /// included, in position order. Only bytes that differ from `bytes`.
+    pub writes: Vec<(usize, Vec<u8>)>,
+    /// The sector to run afterwards.
+    pub select: Option<u16>,
+    /// The DPI slot to move the running profile to afterwards.
+    pub dpi_index: Option<u8>,
+}
+
+impl OnboardState {
+    /// What committing `device` takes. No IO, so every refusal happens here
+    /// and a refused commit sends nothing.
+    ///
+    /// - `writes`: [`patch_profile`] over `bytes` for each profile with
+    ///   changes ([`Profile::has_changes`]), kept only if the result differs.
+    ///   Profiles without changes aren't patched, so one that won't encode
+    ///   can't block saving another.
+    /// - `select`: the active profile's sector if it isn't `running`, or if
+    ///   it's among `writes` (re-selected so the mouse reloads it, as
+    ///   libratbag does; stage 5 says whether that's needed). `None` with no
+    ///   active profile.
+    /// - `dpi_index`: the active profile's active slot, if `select` is set or
+    ///   it differs from `dpi_index`. Selecting a profile puts the mouse on a
+    ///   slot of its choosing, so after a select it's always sent.
+    ///
+    /// Errors: a profile count that doesn't match `profiles`; a profile whose
+    /// `disabled` doesn't match its entry (that's a directory write:
+    /// `Unsupported`); making a disabled profile active; a changed profile
+    /// with no `bytes` to patch; whatever `patch_profile` refuses.
+    pub fn plan(&self, device: &Device) -> Result<CommitPlan> {
+        todo!()
+    }
+
+    /// Carries out `plan`: each write, then the select, then the DPI slot.
+    /// Updates `self` as each step succeeds, so after a failure partway it
+    /// still says what the mouse holds: a write that went through is in
+    /// `bytes`, one that didn't isn't, and nothing after it is sent.
+    pub fn apply(&mut self, mouse: &mut Hidpp20, plan: CommitPlan) -> Result<()> {
+        todo!()
+    }
 }
 
 /// 0x8100's index if the mouse has it and is running from it. In host mode
@@ -2113,14 +2198,23 @@ fn running_onboard(mouse: &mut Hidpp20, features: &Features) -> Result<Option<u8
 }
 
 impl DeviceBackend for Hidpp20Backend {
-    /// Writes DPI and report rate if they differ from `state`, then updates it.
-    /// Onboard profiles with changes are `Unsupported` until saving them is.
+    /// Onboard: plans, then writes the plan. Asked before dirtiness, since
+    /// switching profiles marks nothing dirty. An empty plan sends nothing.
+    /// Host mode: writes DPI and report rate if they differ from `state`,
+    /// then updates it.
     fn commit(&mut self, device: &mut Device, hidraw: &mut HidrawDevice) -> Result<()> {
-        if !device.is_dirty() {
+        if let Some(onboard) = &mut self.onboard {
+            let plan = onboard.plan(device)?;
+            if plan != CommitPlan::default() {
+                let mut mouse = Hidpp20::new(hidraw, self.device_index);
+                mouse.wake()?;
+                onboard.apply(&mut mouse, plan)?;
+            }
+            device.clear_dirty();
             return Ok(());
         }
-        if self.onboard {
-            return Err(Error::Unsupported("saving onboard profiles"));
+        if !device.is_dirty() {
+            return Ok(());
         }
         let staged: Vec<ButtonAction> = device
             .active_profile()
@@ -2167,14 +2261,16 @@ impl DeviceBackend for Hidpp20Backend {
         let mut mouse = Hidpp20::new(hidraw, device_index);
         mouse.wake()?;
         let state = mouse.read_state(&self.features)?;
-        let onboard = running_onboard(&mut mouse, &self.features)?;
-        device.profiles = match onboard {
+        let (profiles, onboard) = match running_onboard(&mut mouse, &self.features)? {
             Some(feature) => {
-                mouse.read_onboard_profiles(feature, &state, self.features.leds.is_some())?
+                let (profiles, onboard) =
+                    mouse.read_onboard(feature, &state, self.features.leds.is_some())?;
+                (profiles, Some(onboard))
             }
-            None => vec![state.to_profile()],
+            None => (vec![state.to_profile()], None),
         };
-        self.onboard = onboard.is_some();
+        device.profiles = profiles;
+        self.onboard = onboard;
         self.state = state;
         Ok(())
     }
