@@ -19,7 +19,7 @@ use libmouser::driver::hidpp20::{
     DEVICE_INDEX_WIRED, DIRECTORY_SECTOR, FEATURE_ADJUSTABLE_DPI, FEATURE_COLOR_LED_EFFECTS,
     FEATURE_DEVICE_FW_VERSION, FEATURE_FEATURE_SET, FEATURE_ONBOARD_PROFILES, FEATURE_REPORT_RATE,
     FEATURE_ROOT, Hidpp20, Hidpp20Driver, Message, OnboardInfo, OnboardMode, ProfileHeader,
-    parse_directory,
+    ProfileLayout, parse_directory, patch_profile, profile_from_sector, verify_sector,
 };
 use libmouser::driver::keychron::{
     BaseInfo, Channel, DPI_MAX, DPI_STEP, Dialect, INFO_DPI_COUNT, Keychron, KeychronDriver,
@@ -3609,4 +3609,242 @@ fn the_g903_probes_as_its_stored_profiles() {
     );
     assert_eq!(active.leds.len(), 2, "0x8071 is there, so LEDs are");
     assert_eq!(active.angle_snapping, 0);
+}
+
+// ====================================================== flash writes ======
+//
+// The G903's sector 5 is the write plan's test ground: disabled, so the mouse
+// never runs it, and with the factory copy at 0x0101 behind it besides.
+
+const G903_SPARE_SECTOR: u16 = 5;
+
+/// Sector 5 as stage 3 read it, CRC valid. The backstop for
+/// `restore_g903_sector_5` if a write dies somewhere a `Drop` can't reach:
+/// the process killed, the cable pulled.
+const G903_SECTOR_5_KNOWN_GOOD: [u8; 255] = [
+    0x01, 0x01, 0x00, 0x90, 0x01, 0x20, 0x03, 0x40, 0x06, 0x80, 0x0c, 0x00, 0x19, 0xff, 0xff, 0xff,
+    0xff, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x3c, 0x00, 0xf0, 0x00,
+    0x80, 0x01, 0x00, 0x01, 0x80, 0x01, 0x00, 0x02, 0x80, 0x01, 0x00, 0x04, 0x80, 0x01, 0x00, 0x08,
+    0x80, 0x01, 0x00, 0x10, 0x80, 0x01, 0x00, 0x08, 0x80, 0x01, 0x00, 0x10, 0x90, 0x04, 0x00, 0x00,
+    0x90, 0x03, 0x00, 0x00, 0x90, 0x01, 0xff, 0xff, 0x90, 0x02, 0xff, 0xff, 0x90, 0x0a, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1f, 0x40, 0x64, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x1f, 0x40, 0x64, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1f, 0x40, 0x32, 0x00,
+    0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1f, 0x40, 0x32, 0x00, 0x00, 0xff, 0x45, 0x69,
+];
+
+#[test]
+fn the_known_good_sector_5_has_a_valid_crc() {
+    // No hardware: a typo in the backstop should fail here, not on restore.
+    assert!(verify_sector(&G903_SECTOR_5_KNOWN_GOOD).is_ok());
+}
+
+/// What a write to sector 5 needs before it happens. Panics, before
+/// anything is written, if the mouse isn't the one planned against, or
+/// sector 5 is enabled or running. Hands back the directory and the running
+/// sector, to check afterwards that neither moved.
+fn assert_sector_5_is_spare(hidpp: &mut Hidpp20<'_>, f: u8) -> (Vec<u8>, u16) {
+    let info = hidpp.onboard_info(f).unwrap();
+    assert_eq!(info, G903_ONBOARD, "the mouse this was planned against");
+    let directory = hidpp
+        .read_sector(f, DIRECTORY_SECTOR, info.sector_size)
+        .unwrap();
+    let entry = parse_directory(&directory)
+        .into_iter()
+        .find(|e| e.sector == G903_SPARE_SECTOR)
+        .expect("sector 5 is in the directory");
+    assert!(!entry.enabled, "sector 5 is enabled; refusing to write");
+    let running = hidpp.current_profile_sector(f).unwrap();
+    assert_ne!(running, G903_SPARE_SECTOR, "sector 5 is running; refusing");
+    (directory, running)
+}
+
+/// The G903's HID++ node, awake, and its 0x8100 index.
+fn open_g903() -> (PathBuf, HidrawDevice, u8) {
+    let path = hidpp_node(G903_WIRED.0, G903_WIRED.1).expect("G903 plugged in by cable?");
+    let mut dev = HidrawDevice::open(&path).unwrap();
+    let f = {
+        let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
+        hidpp.wake().unwrap();
+        hidpp
+            .feature_index(FEATURE_ONBOARD_PROFILES)
+            .unwrap()
+            .expect("0x8100")
+    };
+    (path, dev, f)
+}
+
+/// Writes `bytes` back to `sector` on drop unless `done`, so a panic
+/// between a write and its restore still puts the sector back. Opens its
+/// own handle: the test's may be mid-request when it unwinds.
+struct RestoreSector {
+    path: PathBuf,
+    sector: u16,
+    bytes: Vec<u8>,
+    done: bool,
+}
+
+impl Drop for RestoreSector {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        let result = HidrawDevice::open(&self.path).and_then(|mut dev| {
+            let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
+            hidpp.wake()?;
+            let f = hidpp
+                .feature_index(FEATURE_ONBOARD_PROFILES)?
+                .ok_or(Error::Unsupported("0x8100"))?;
+            hidpp.write_sector(f, self.sector, &self.bytes)
+        });
+        match result {
+            Ok(()) => println!("restored sector {:#06x}", self.sector),
+            // Panicking while already unwinding aborts and hides the first failure.
+            Err(err) => eprintln!(
+                "RESTORE FAILED for sector {:#06x}: {err}; run restore_g903_sector_5",
+                self.sector
+            ),
+        }
+    }
+}
+
+#[test]
+#[ignore = "writes to the G903's flash: rewrites disabled sector 5 with its own bytes"]
+fn the_g903_takes_an_unchanged_rewrite_of_a_disabled_sector() {
+    // Stage 3. The same bytes back, so even a write that misbehaves leaves
+    // nothing different behind.
+    let _guard = hidpp_lock();
+    let (_, mut dev, f) = open_g903();
+    let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
+    let (directory, running) = assert_sector_5_is_spare(&mut hidpp, f);
+    let size = G903_ONBOARD.sector_size;
+    let mode = hidpp.onboard_mode(f).unwrap();
+    let before = hidpp
+        .read_sector(f, G903_SPARE_SECTOR, size)
+        .expect("sector 5 reads with a valid crc; refusing to write a bad one back");
+    println!("{}", literal("G903_SECTOR_5_BEFORE", &before));
+
+    // Start, 16 chunks (the last 15 bytes and a pad), end, read back.
+    hidpp
+        .write_sector(f, G903_SPARE_SECTOR, &before)
+        .expect("write_sector");
+
+    let after = hidpp
+        .read_sector(f, G903_SPARE_SECTOR, size)
+        .expect("sector 5 still reads with a valid crc");
+    assert_eq!(after, before, "byte for byte");
+    assert_eq!(hidpp.current_profile_sector(f).unwrap(), running);
+    assert_eq!(hidpp.onboard_mode(f).unwrap(), mode);
+    assert_eq!(
+        hidpp.read_sector(f, DIRECTORY_SECTOR, size).unwrap(),
+        directory,
+        "the directory didn't move"
+    );
+}
+
+#[test]
+#[ignore = "writes to the G903's flash: changes disabled sector 5's first DPI slot, then puts it back"]
+fn the_g903_stores_a_patched_disabled_sector_and_takes_it_back() {
+    // Stage 4. Stage 3 couldn't tell a stored write from one the mouse
+    // accepted and dropped; changed bytes reading back can.
+    let _guard = hidpp_lock();
+    let (path, mut dev, f) = open_g903();
+    let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
+    let (directory, running) = assert_sector_5_is_spare(&mut hidpp, f);
+    let size = G903_ONBOARD.sector_size;
+    let mode = hidpp.onboard_mode(f).unwrap();
+    let before = hidpp.read_sector(f, G903_SPARE_SECTOR, size).unwrap();
+    assert_eq!(
+        before, G903_SECTOR_5_KNOWN_GOOD,
+        "sector 5 changed since stage 3; update the backstop before writing"
+    );
+
+    let dpi_f = hidpp
+        .feature_index(FEATURE_ADJUSTABLE_DPI)
+        .unwrap()
+        .unwrap();
+    let rate_f = hidpp.feature_index(FEATURE_REPORT_RATE).unwrap().unwrap();
+    let layout = ProfileLayout {
+        button_count: G903_ONBOARD.button_count,
+        dpis: hidpp.sensor_dpi_list(dpi_f, 0).unwrap(),
+        report_rates: hidpp.report_rates(rate_f).unwrap(),
+        has_leds: true,
+    };
+    assert!(
+        layout.dpis.contains(&500),
+        "500 DPI is one the sensor offers"
+    );
+
+    // Through the encoder, so this checks patch_profile against real flash
+    // too, not only the fake mouse.
+    let mut profile = profile_from_sector(4, &before, &layout).unwrap();
+    assert_eq!(profile.resolutions[0].dpi, Dpi::Single(400));
+    profile.resolutions[0].set_dpi(Dpi::Single(500)).unwrap();
+    let changed = patch_profile(&before, &profile).unwrap();
+    let moved: Vec<usize> = (0..changed.len())
+        .filter(|&i| changed[i] != before[i])
+        .collect();
+    assert_eq!(
+        moved,
+        [3, 4, 253, 254],
+        "the slot and the crc, nothing else"
+    );
+    assert_eq!(changed[3..5], [0xf4, 0x01], "500, little-endian");
+
+    // Armed before the write: a panic anywhere from here puts sector 5 back.
+    let mut restore = RestoreSector {
+        path,
+        sector: G903_SPARE_SECTOR,
+        bytes: before.clone(),
+        done: false,
+    };
+    hidpp
+        .write_sector(f, G903_SPARE_SECTOR, &changed)
+        .expect("write the changed sector");
+
+    let stored = hidpp
+        .read_sector(f, G903_SPARE_SECTOR, size)
+        .expect("the changed sector reads with a valid crc");
+    assert_eq!(stored, changed, "the change was stored, not just accepted");
+    assert_eq!(ProfileHeader::parse(&stored).unwrap().dpis[0], 500);
+    assert_eq!(hidpp.current_profile_sector(f).unwrap(), running);
+    assert_eq!(hidpp.onboard_mode(f).unwrap(), mode);
+    assert_eq!(
+        hidpp.read_sector(f, DIRECTORY_SECTOR, size).unwrap(),
+        directory,
+        "the directory didn't move"
+    );
+
+    // The restore on the way out is part of the test, so it's done here,
+    // where a failure fails the test, not left to the guard.
+    hidpp
+        .write_sector(f, G903_SPARE_SECTOR, &before)
+        .expect("put sector 5 back");
+    restore.done = true;
+    assert_eq!(
+        hidpp.read_sector(f, G903_SPARE_SECTOR, size).unwrap(),
+        G903_SECTOR_5_KNOWN_GOOD,
+        "sector 5 is as it was"
+    );
+}
+
+#[test]
+#[ignore = "writes to the G903's flash: puts sector 5 back to the bytes stage 3 read"]
+fn restore_g903_sector_5() {
+    // The backstop. Writes nothing else, and only to a sector still spare.
+    let _guard = hidpp_lock();
+    let (_, mut dev, f) = open_g903();
+    let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
+    assert_sector_5_is_spare(&mut hidpp, f);
+    hidpp
+        .write_sector(f, G903_SPARE_SECTOR, &G903_SECTOR_5_KNOWN_GOOD)
+        .expect("write the known-good bytes");
+    println!("sector 5 restored and read back");
 }
