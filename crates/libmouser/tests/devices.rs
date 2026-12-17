@@ -93,8 +93,9 @@ fn no_two_entries_claim_the_same_hardware() {
 #[test]
 fn every_shipped_device_is_a_mouse_on_a_driver_we_name_somewhere() {
     // Catches a `Driver=` typo at test time, not at plug-in. A name only has to
-    // be decided on. `c18` matches libratbag PR #1877; `keychron` has no upstream.
-    const NAMED_DRIVERS: &[&str] = &["hidpp20", "c18", "keychron"];
+    // be decided on. `c18` matches libratbag PR #1877; `keychron` has no upstream;
+    // `aerox` isn't libratbag's `steelseries`, which is the older protocol.
+    const NAMED_DRIVERS: &[&str] = &["hidpp20", "c18", "keychron", "aerox"];
 
     for entry in shipped_db().entries() {
         assert_eq!(entry.device_type, DeviceType::Mouse, "{}", entry.name);
@@ -130,6 +131,8 @@ fn known_hardware_resolves_to_the_right_entry() {
         (BusType::Usb, 0x3434, 0xd048, "Keychron M5 8K"),
         // Its 2.4G dongle, own entry: it isn't tied to one mouse.
         (BusType::Usb, 0x3434, 0xd028, "Keychron Ultra-Link 8K"),
+        // Wired only; the Aerox 5 Wireless has its own IDs.
+        (BusType::Usb, 0x1038, 0x1850, "SteelSeries Aerox 5"),
     ];
 
     for (bus, vendor, product, want) in cases {
