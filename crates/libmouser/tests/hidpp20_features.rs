@@ -405,6 +405,7 @@ fn g502_state() -> HostState {
         dpis: g502_dpis(),
         report_rate: Some(1000),
         report_rates: vec![125, 250, 500, 1000],
+        buttons: Vec::new(),
     }
 }
 
@@ -416,7 +417,7 @@ fn the_synthetic_profile_is_the_only_and_active_one() {
     assert!(!profile.is_dirty, "freshly read is not a staged change");
     assert!(
         profile.buttons.is_empty() && profile.leds.is_empty(),
-        "not until 0x8100/0x8070"
+        "no 0x1b04 controls in this state, and no LEDs without 0x8100"
     );
 }
 
@@ -464,6 +465,7 @@ fn a_device_without_report_rate_gets_dpi_only() {
         dpis: mx3s_dpis(),
         report_rate: None,
         report_rates: Vec::new(),
+        buttons: Vec::new(),
     };
     let profile = state.to_profile();
     assert_eq!(profile.resolutions.len(), 1);

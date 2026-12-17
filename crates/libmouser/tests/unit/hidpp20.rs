@@ -1786,4 +1786,907 @@ mod onboard {
         assert!(ProfileHeader::parse(&G903_PROFILE_1[..17]).is_err());
         assert!(ProfileHeader::parse(&[]).is_err());
     }
+
+    // --- onboard profiles: bindings, LEDs, assembly ---
+
+    // Keycodes from <linux/input.h>.
+    const KEY_A: u32 = 30;
+    const KEY_C: u32 = 46;
+    const KEY_V: u32 = 47;
+    const KEY_LEFTCTRL: u32 = 29;
+    const KEY_LEFTALT: u32 = 56;
+    const KEY_LEFTMETA: u32 = 125;
+    const KEY_PAGEUP: u32 = 104;
+    const KEY_PAGEDOWN: u32 = 109;
+    const KEY_VOLUMEUP: u32 = 115;
+
+    /// The 4-byte binding in slot `n` of a profile sector.
+    fn binding(sector: &[u8], n: usize) -> [u8; 4] {
+        sector[32 + 4 * n..36 + 4 * n].try_into().unwrap()
+    }
+
+    fn tap_with(modifiers: &[u32], key: u32) -> ButtonAction {
+        let mut events: Vec<_> = modifiers.iter().map(|&k| MacroEvent::press(k)).collect();
+        events.push(MacroEvent::press(key));
+        events.push(MacroEvent::release(key));
+        events.extend(modifiers.iter().rev().map(|&k| MacroEvent::release(k)));
+        ButtonAction::Macro(events)
+    }
+
+    // decode_binding, captured
+
+    #[test]
+    fn the_g502s_eleven_bindings_decode() {
+        let actions: Vec<_> = (0..11)
+            .map(|n| decode_binding(binding(&G502_PROFILE_1, n)))
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                ButtonAction::Button(1),
+                ButtonAction::Button(2),
+                ButtonAction::Button(3),
+                ButtonAction::Button(4),
+                ButtonAction::Button(5),
+                ButtonAction::Special(SpecialAction::ResolutionAlternate), // 90 07
+                tap_with(&[KEY_LEFTMETA], KEY_PAGEDOWN),                   // 80 02 08 4e
+                tap_with(&[KEY_LEFTMETA], KEY_PAGEUP),                     // 80 02 08 4b
+                ButtonAction::Special(SpecialAction::ResolutionDefault),   // 90 06
+                ButtonAction::Special(SpecialAction::WheelRight),          // 90 02
+                ButtonAction::Special(SpecialAction::WheelLeft),           // 90 01
+            ]
+        );
+    }
+
+    #[test]
+    fn the_g903s_twelve_bindings_decode() {
+        let actions: Vec<_> = (0..12)
+            .map(|n| decode_binding(binding(&G903_PROFILE_1, n)))
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                ButtonAction::Button(1),
+                ButtonAction::Button(2),
+                ButtonAction::Button(3),
+                ButtonAction::Button(4),
+                ButtonAction::Button(5),
+                // Back and forward again, for the other side.
+                ButtonAction::Button(4),
+                ButtonAction::Button(5),
+                ButtonAction::Special(SpecialAction::ResolutionDown), // 90 04
+                ButtonAction::Special(SpecialAction::ResolutionUp),   // 90 03
+                ButtonAction::Special(SpecialAction::WheelLeft),
+                ButtonAction::Special(SpecialAction::WheelRight),
+                ButtonAction::Special(SpecialAction::ProfileCycleUp), // 90 0a
+            ]
+        );
+    }
+
+    #[test]
+    fn unused_slots_are_none() {
+        assert_eq!(
+            decode_binding(binding(&G502_PROFILE_1, 11)),
+            ButtonAction::None
+        );
+        assert_eq!(decode_binding([0xff, 0xff, 0xff, 0xff]), ButtonAction::None);
+    }
+
+    // decode_binding, by kind
+
+    #[test]
+    fn a_mouse_mask_is_its_lowest_set_bit_plus_one() {
+        assert_eq!(
+            decode_binding([0x80, 0x01, 0x00, 0x01]),
+            ButtonAction::Button(1)
+        );
+        assert_eq!(
+            decode_binding([0x80, 0x01, 0x00, 0x10]),
+            ButtonAction::Button(5)
+        );
+        assert_eq!(
+            decode_binding([0x80, 0x01, 0x80, 0x00]),
+            ButtonAction::Button(16)
+        );
+    }
+
+    #[test]
+    fn the_mouse_mask_is_big_endian() {
+        // 01 00 is button 9; little-endian would make it button 1.
+        assert_eq!(
+            decode_binding([0x80, 0x01, 0x01, 0x00]),
+            ButtonAction::Button(9)
+        );
+    }
+
+    #[test]
+    fn several_mouse_buttons_at_once_are_unknown() {
+        assert_eq!(
+            decode_binding([0x80, 0x01, 0x00, 0x03]),
+            ButtonAction::Unknown
+        );
+    }
+
+    #[test]
+    fn an_empty_mouse_mask_and_hid_none_are_none() {
+        assert_eq!(decode_binding([0x80, 0x01, 0x00, 0x00]), ButtonAction::None);
+        assert_eq!(decode_binding([0x80, 0x00, 0x00, 0x00]), ButtonAction::None);
+    }
+
+    #[test]
+    fn a_key_with_no_modifier_is_a_key() {
+        assert_eq!(
+            decode_binding([0x80, 0x02, 0x00, 0x04]),
+            ButtonAction::Key(KEY_A)
+        );
+    }
+
+    #[test]
+    fn modifiers_go_down_in_bit_order_and_up_in_reverse() {
+        // 05: bit 0 left Ctrl, bit 2 left Alt.
+        assert_eq!(
+            decode_binding([0x80, 0x02, 0x05, 0x04]),
+            tap_with(&[KEY_LEFTCTRL, KEY_LEFTALT], KEY_A)
+        );
+    }
+
+    #[test]
+    fn copy_and_paste_decode_as_the_g502s_factory_profile_stores_them() {
+        assert_eq!(
+            decode_binding([0x80, 0x02, 0x01, 0x06]),
+            tap_with(&[KEY_LEFTCTRL], KEY_C)
+        );
+        assert_eq!(
+            decode_binding([0x80, 0x02, 0x01, 0x19]),
+            tap_with(&[KEY_LEFTCTRL], KEY_V)
+        );
+    }
+
+    #[test]
+    fn a_keyboard_usage_with_no_keycode_is_unknown() {
+        assert_eq!(
+            decode_binding([0x80, 0x02, 0x00, 0x00]),
+            ButtonAction::Unknown
+        );
+        assert_eq!(
+            decode_binding([0x80, 0x02, 0x08, 0x00]),
+            ButtonAction::Unknown
+        );
+    }
+
+    #[test]
+    fn a_consumer_usage_is_big_endian_and_a_key() {
+        assert_eq!(
+            decode_binding([0x80, 0x03, 0x00, 0xe9]),
+            ButtonAction::Key(KEY_VOLUMEUP)
+        );
+        assert_eq!(
+            decode_binding([0x80, 0x03, 0xe9, 0x00]),
+            ButtonAction::Unknown
+        );
+    }
+
+    #[test]
+    fn macros_and_unknown_kinds_are_unknown() {
+        assert_eq!(
+            decode_binding([0x00, 0x03, 0x00, 0x10]),
+            ButtonAction::Unknown
+        );
+        assert_eq!(
+            decode_binding([0x90, 0x7f, 0xff, 0xff]),
+            ButtonAction::Unknown
+        );
+        assert_eq!(
+            decode_binding([0x42, 0x00, 0x00, 0x00]),
+            ButtonAction::Unknown
+        );
+        assert_eq!(
+            decode_binding([0x80, 0x7f, 0x00, 0x00]),
+            ButtonAction::Unknown
+        );
+    }
+
+    #[test]
+    fn the_special_table() {
+        use SpecialAction::*;
+        let table = [
+            (0x01, WheelLeft),
+            (0x02, WheelRight),
+            (0x03, ResolutionUp),
+            (0x04, ResolutionDown),
+            (0x05, ResolutionCycleUp),
+            (0x06, ResolutionDefault),
+            (0x07, ResolutionAlternate),
+            (0x08, ProfileUp),
+            (0x09, ProfileDown),
+            (0x0a, ProfileCycleUp),
+            (0x0b, SecondMode),
+            (0x0c, BatteryLevel),
+        ];
+        for (code, action) in table {
+            assert_eq!(special_for_code(code), Some(action), "{code:#04x}");
+        }
+        assert_eq!(special_for_code(0x00), None);
+        assert_eq!(special_for_code(0x0d), None);
+    }
+
+    // decode_led
+
+    fn led_at(sector: &[u8], offset: usize) -> [u8; 11] {
+        sector[offset..offset + 11].try_into().unwrap()
+    }
+
+    #[test]
+    fn the_g502s_cycle_effects_decode() {
+        let logo = decode_led(0, &led_at(&G502_PROFILE_1, 208));
+        assert_eq!(logo.mode, LedMode::Cycle);
+        assert_eq!(logo.effect_duration, 4800); // 12 c0
+        assert_eq!(logo.brightness, 255, "intensity 0 reads as full");
+        let dpi = decode_led(1, &led_at(&G502_PROFILE_1, 219));
+        assert_eq!(dpi.effect_duration, 8000); // 1f 40
+        assert_eq!(dpi.index, 1);
+    }
+
+    #[test]
+    fn the_g903s_intensity_is_a_percentage() {
+        let full = decode_led(0, &led_at(&G903_PROFILE_1, 208)); // 0x64 = 100
+        assert_eq!(full.mode, LedMode::Cycle);
+        assert_eq!(full.brightness, 255);
+        let half = decode_led(0, &led_at(&G903_PROFILE_1, 230)); // 0x32 = 50
+        assert_eq!(half.brightness, 127);
+    }
+
+    #[test]
+    fn a_steady_led_takes_its_colour() {
+        let led = decode_led(0, &[0x01, 0xff, 0xdc, 0x00, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(led.mode, LedMode::On);
+        assert_eq!(led.color, Color::new(255, 220, 0));
+        assert_eq!(led.brightness, 255);
+    }
+
+    #[test]
+    fn a_breathing_led_takes_colour_period_and_intensity() {
+        let led = decode_led(
+            0,
+            &[0x0a, 0x00, 0xdc, 0xff, 0x1f, 0x40, 0x00, 0x32, 0, 0, 0],
+        );
+        assert_eq!(led.mode, LedMode::Breathing);
+        assert_eq!(led.color, Color::new(0, 220, 255));
+        assert_eq!(led.effect_duration, 8000);
+        assert_eq!(led.brightness, 127);
+    }
+
+    #[test]
+    fn an_off_led_and_an_undecoded_effect_are_off() {
+        assert_eq!(decode_led(0, &[0x00; 11]).mode, LedMode::Off);
+        // 04 is colour wave: no LedMode for it.
+        assert_eq!(
+            decode_led(0, &[0x04, 0, 0, 0, 0, 0, 0x1f, 0x40, 0x64, 0, 0]).mode,
+            LedMode::Off
+        );
+    }
+
+    #[test]
+    fn a_period_past_ten_seconds_is_clamped() {
+        let led = decode_led(0, &[0x03, 0, 0, 0, 0, 0, 0xff, 0xff, 0x64, 0, 0]);
+        assert_eq!(led.effect_duration, 10_000);
+    }
+
+    #[test]
+    fn every_led_offers_off_on_cycle_and_breathing() {
+        assert_eq!(decode_led(0, &[0x00; 11]).modes, [0, 1, 2, 3]);
+    }
+
+    // profile_from_sector
+
+    fn g502_layout() -> ProfileLayout {
+        ProfileLayout {
+            button_count: 11,
+            dpis: vec![100, 200, 1200, 1600, 2400, 3200, 4000],
+            report_rates: vec![125, 250, 500, 1000],
+            has_leds: true,
+        }
+    }
+
+    #[test]
+    fn the_g502_sector_becomes_a_profile() {
+        let profile = profile_from_sector(0, &G502_PROFILE_1, &g502_layout()).unwrap();
+        assert_eq!(profile.index, 0);
+        assert!(!profile.is_active, "the caller marks what's running");
+        assert_eq!(profile.report_rate, 1000);
+        assert_eq!(profile.report_rates, [125, 250, 500, 1000]);
+        assert_eq!(profile.angle_snapping, -1);
+        let dpis: Vec<_> = profile.resolutions.iter().map(|r| r.dpi).collect();
+        assert_eq!(dpis, [1200, 1600, 2400, 3200, 4000].map(Dpi::Single),);
+        let defaults: Vec<_> = profile.resolutions.iter().map(|r| r.is_default).collect();
+        assert_eq!(defaults, [false, true, false, false, false]);
+        let active: Vec<_> = profile.resolutions.iter().map(|r| r.is_active).collect();
+        assert_eq!(active, defaults, "active on the stored default");
+        assert!(
+            profile
+                .resolutions
+                .iter()
+                .all(|r| r.dpis == g502_layout().dpis)
+        );
+        assert_eq!(profile.buttons.len(), 11);
+        assert_eq!(
+            profile.buttons[5].action,
+            ButtonAction::Special(SpecialAction::ResolutionAlternate)
+        );
+        assert!(
+            profile
+                .buttons
+                .iter()
+                .all(|b| b.action_types == [0, 1, 3, 2, 4])
+        );
+        assert_eq!(profile.leds.len(), 2);
+        assert_eq!(profile.leds[0].mode, LedMode::Cycle);
+    }
+
+    #[test]
+    fn the_g903_sector_becomes_a_profile() {
+        let layout = ProfileLayout {
+            button_count: 12,
+            ..g502_layout()
+        };
+        let profile = profile_from_sector(2, &G903_PROFILE_1, &layout).unwrap();
+        assert_eq!(profile.index, 2);
+        assert_eq!(profile.angle_snapping, 0);
+        assert_eq!(profile.resolutions[4].dpi, Dpi::Single(6400));
+        assert_eq!(profile.buttons.len(), 12);
+        assert_eq!(
+            profile.buttons[11].action,
+            ButtonAction::Special(SpecialAction::ProfileCycleUp)
+        );
+    }
+
+    #[test]
+    fn a_zero_dpi_slot_is_a_disabled_resolution() {
+        let mut sector = G502_PROFILE_1;
+        sector[11..13].copy_from_slice(&[0x00, 0x00]); // slot 4
+        let profile = profile_from_sector(0, &sector, &g502_layout()).unwrap();
+        let disabled: Vec<_> = profile.resolutions.iter().map(|r| r.is_disabled).collect();
+        assert_eq!(disabled, [false, false, false, false, true]);
+        assert!(profile.resolutions.iter().all(|r| r.caps.disable));
+    }
+
+    #[test]
+    fn no_led_feature_means_no_leds() {
+        let layout = ProfileLayout {
+            has_leds: false,
+            ..g502_layout()
+        };
+        assert!(
+            profile_from_sector(0, &G502_PROFILE_1, &layout)
+                .unwrap()
+                .leds
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_button_count_past_sixteen_reads_sixteen() {
+        let layout = ProfileLayout {
+            button_count: 40,
+            ..g502_layout()
+        };
+        assert_eq!(
+            profile_from_sector(0, &G502_PROFILE_1, &layout)
+                .unwrap()
+                .buttons
+                .len(),
+            16
+        );
+    }
+
+    #[test]
+    fn a_sector_too_short_for_its_buttons_is_an_error() {
+        // 40 bytes holds two bindings; the G502 has eleven.
+        assert!(profile_from_sector(0, &G502_PROFILE_1[..40], &g502_layout()).is_err());
+    }
+
+    #[test]
+    fn a_sector_too_short_for_its_leds_is_an_error() {
+        assert!(profile_from_sector(0, &G502_PROFILE_1[..200], &g502_layout()).is_err());
+    }
+
+    // read_onboard_profiles, against a fake G502
+
+    /// What the G502's never-written sectors look like: CRC 0000 that
+    /// doesn't match.
+    const BLANK: [u8; 256] = [0; 256];
+
+    /// A factory copy: profile 1's bytes with `ff ff` where the CRC would be.
+    fn rom_from(sector: &[u8]) -> &'static [u8] {
+        let mut rom = sector.to_vec();
+        let n = rom.len();
+        rom[n - 2..].copy_from_slice(&[0xff, 0xff]);
+        Box::leak(rom.into_boxed_slice())
+    }
+
+    /// Answers 0x8100 like a mouse running `running` on DPI slot `dpi`, with
+    /// `sectors` in flash. Returns each sector number `memoryRead` asked for.
+    fn onboard_responder(
+        mouse: UnixDatagram,
+        description: &'static [u8],
+        running: u16,
+        dpi: u8,
+        sectors: Vec<(u16, &'static [u8])>,
+    ) -> thread::JoinHandle<Vec<u16>> {
+        thread::spawn(move || {
+            mouse.set_read_timeout(Some(SECTOR_QUIET)).unwrap();
+            let mut read = Vec::new();
+            let mut buf = [0u8; 64];
+            while let Ok(n) = mouse.recv(&mut buf) {
+                let req = buf[..n].to_vec();
+                let answer = match req[3] >> 4 {
+                    0x00 => reply(&req, description),
+                    0x04 => reply(&req, &running.to_be_bytes()),
+                    0x0b => reply(&req, &[dpi]),
+                    0x05 => {
+                        let sector = u16::from_be_bytes([req[4], req[5]]);
+                        let offset = usize::from(u16::from_be_bytes([req[6], req[7]]));
+                        if offset == 0 {
+                            read.push(sector);
+                        }
+                        let chunk = sectors
+                            .iter()
+                            .find(|(s, _)| *s == sector)
+                            .and_then(|(_, bytes)| bytes.get(offset..offset + 16));
+                        match chunk {
+                            Some(chunk) => reply(&req, chunk),
+                            None => error_reply(&req, 0x02),
+                        }
+                    }
+                    _ => error_reply(&req, 0x07),
+                };
+                mouse.send(&answer).unwrap();
+            }
+            read
+        })
+    }
+
+    fn g502_state() -> HostState {
+        HostState {
+            dpis: g502_layout().dpis,
+            report_rates: g502_layout().report_rates,
+            ..HostState::default()
+        }
+    }
+
+    /// The G502 as captured: directory, profile 1, sectors 2-5 never written,
+    /// and the five factory copies.
+    fn g502_flash() -> Vec<(u16, &'static [u8])> {
+        let rom = rom_from(&G502_PROFILE_1);
+        let mut flash: Vec<(u16, &'static [u8])> =
+            vec![(0x0000, &G502_DIRECTORY), (0x0001, &G502_PROFILE_1)];
+        flash.extend((2..=5).map(|s| (s, &BLANK[..])));
+        flash.extend((0x0101..=0x0105).map(|s| (s, rom)));
+        flash
+    }
+
+    #[test]
+    fn every_listed_profile_is_read_and_the_running_one_is_active() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let device = onboard_responder(mouse, &G502_DESCRIPTION, 0x0001, 1, g502_flash());
+        let profiles = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED)
+            .read_onboard_profiles(G502_ONBOARD_INDEX, &g502_state(), true)
+            .unwrap();
+        device.join().unwrap();
+
+        assert_eq!(profiles.len(), 5);
+        assert_eq!(
+            profiles.iter().map(|p| p.index).collect::<Vec<_>>(),
+            [0, 1, 2, 3, 4]
+        );
+        assert_eq!(
+            profiles.iter().map(|p| p.is_active).collect::<Vec<_>>(),
+            [true, false, false, false, false]
+        );
+        assert_eq!(
+            profiles.iter().map(|p| p.disabled).collect::<Vec<_>>(),
+            [false, true, true, true, true]
+        );
+        assert_eq!(profiles[0].buttons.len(), 11);
+    }
+
+    #[test]
+    fn a_sector_that_fails_its_crc_falls_back_to_its_own_factory_copy() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let device = onboard_responder(mouse, &G502_DESCRIPTION, 0x0001, 1, g502_flash());
+        let profiles = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED)
+            .read_onboard_profiles(G502_ONBOARD_INDEX, &g502_state(), true)
+            .unwrap();
+        let read = device.join().unwrap();
+
+        // Profile n's copy is 0x0100 + n.
+        for (written, copy) in [(2, 0x0102), (3, 0x0103), (4, 0x0104), (5, 0x0105)] {
+            let at = read
+                .iter()
+                .position(|&s| s == written)
+                .expect("tried the sector");
+            assert_eq!(read[at + 1], copy, "then its copy");
+        }
+        assert!(!read.contains(&0x0101), "profile 1 read fine");
+        assert_eq!(
+            profiles[3].resolutions[1].dpi,
+            Dpi::Single(1600),
+            "from the copy"
+        );
+    }
+
+    #[test]
+    fn with_one_factory_copy_every_fallback_reads_it() {
+        // The G903 has one copy; profiles 2-5 can't each have their own.
+        static BLANK_255: [u8; 255] = [0; 255];
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let mut flash: Vec<(u16, &'static [u8])> =
+            vec![(0x0000, &G903_DIRECTORY), (0x0001, &G903_PROFILE_1)];
+        flash.extend((2..=5).map(|s| (s, &BLANK_255[..])));
+        flash.push((0x0101, rom_from(&G903_PROFILE_1)));
+        let device = onboard_responder(mouse, &G903_DESCRIPTION, 0x0001, 2, flash);
+        let profiles = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED)
+            .read_onboard_profiles(G903_ONBOARD_INDEX, &g502_state(), true)
+            .unwrap();
+        let read = device.join().unwrap();
+
+        assert_eq!(read.iter().filter(|&&s| s == 0x0101).count(), 4);
+        assert!(read.iter().all(|&s| s < 0x0102), "{read:x?}");
+        assert_eq!(profiles.len(), 5);
+        assert!(profiles[1..].iter().all(|p| p.buttons.len() == 12));
+    }
+
+    #[test]
+    fn the_running_profile_is_on_the_current_dpi_slot_not_its_default() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let device = onboard_responder(mouse, &G502_DESCRIPTION, 0x0001, 3, g502_flash());
+        let profiles = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED)
+            .read_onboard_profiles(G502_ONBOARD_INDEX, &g502_state(), true)
+            .unwrap();
+        device.join().unwrap();
+
+        let active: Vec<_> = profiles[0]
+            .resolutions
+            .iter()
+            .map(|r| r.is_active)
+            .collect();
+        assert_eq!(active, [false, false, false, true, false]);
+        assert!(
+            profiles[0].resolutions[1].is_default,
+            "default stays stored"
+        );
+        let other: Vec<_> = profiles[1]
+            .resolutions
+            .iter()
+            .map(|r| r.is_active)
+            .collect();
+        assert_eq!(
+            other,
+            [false, true, false, false, false],
+            "others on their default"
+        );
+    }
+
+    #[test]
+    fn a_running_sector_not_in_the_directory_leaves_none_active() {
+        // A factory profile running: nothing in the directory is.
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let device = onboard_responder(mouse, &G502_DESCRIPTION, 0x0101, 1, g502_flash());
+        let profiles = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED)
+            .read_onboard_profiles(G502_ONBOARD_INDEX, &g502_state(), true)
+            .unwrap();
+        device.join().unwrap();
+        assert!(profiles.iter().all(|p| !p.is_active));
+    }
+
+    #[test]
+    fn a_disabled_profile_with_no_readable_copy_is_empty_not_an_error() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let mut flash = g502_flash();
+        flash.retain(|(s, _)| *s < 0x0100);
+        let device = onboard_responder(mouse, &G502_DESCRIPTION, 0x0001, 1, flash);
+        let profiles = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED)
+            .read_onboard_profiles(G502_ONBOARD_INDEX, &g502_state(), true)
+            .unwrap();
+        device.join().unwrap();
+
+        assert_eq!(profiles.len(), 5);
+        assert!(
+            profiles[1..]
+                .iter()
+                .all(|p| p.disabled && p.resolutions.is_empty())
+        );
+        assert_eq!(profiles[0].resolutions.len(), 5);
+    }
+
+    #[test]
+    fn an_enabled_profile_with_no_readable_copy_is_an_error() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let flash: Vec<(u16, &'static [u8])> =
+            vec![(0x0000, &G502_DIRECTORY), (0x0001, &BLANK[..])];
+        let device = onboard_responder(mouse, &G502_DESCRIPTION, 0x0001, 1, flash);
+        let result = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED).read_onboard_profiles(
+            G502_ONBOARD_INDEX,
+            &g502_state(),
+            true,
+        );
+        device.join().unwrap();
+        assert!(result.is_err(), "{result:?}");
+    }
+
+    #[test]
+    fn current_dpi_index_asks_function_11() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let device = answer_once(mouse, &[0x02]);
+        let index = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED)
+            .current_dpi_index(G903_ONBOARD_INDEX)
+            .unwrap();
+        let seen = device.join().unwrap();
+        // Captured from the G903: 10 ff 08 ba ..., swid aside.
+        assert_eq!(seen[..3], [0x10, 0xff, 0x08]);
+        assert_eq!(seen[3] >> 4, 0x0b);
+        assert_eq!(index, 2);
+    }
+
+    // --- 0x1b04 ReprogControlsV4, from the MX Master 3S on Bolt slot 1 ---
+
+    const MX_REPROG_INDEX: u8 = 0x09;
+
+    /// `getCidInfo` for indexes 0-7, first nine params of each reply.
+    const MX_CID_INFO: [[u8; 9]; 8] = [
+        [0x00, 0x50, 0x00, 0x38, 0x01, 0x00, 0x01, 0x01, 0x04],
+        [0x00, 0x51, 0x00, 0x39, 0x01, 0x00, 0x01, 0x01, 0x04],
+        [0x00, 0x52, 0x00, 0x3a, 0x31, 0x00, 0x02, 0x03, 0x05],
+        [0x00, 0x53, 0x00, 0x3c, 0x31, 0x00, 0x02, 0x03, 0x05],
+        [0x00, 0x56, 0x00, 0x3e, 0x31, 0x00, 0x02, 0x03, 0x05],
+        [0x00, 0xc3, 0x00, 0xa9, 0x31, 0x00, 0x02, 0x03, 0x05],
+        [0x00, 0xc4, 0x00, 0x9d, 0x31, 0x00, 0x02, 0x03, 0x05],
+        // Virtual: flags 0xa0.
+        [0x00, 0xd7, 0x00, 0xb4, 0xa0, 0x00, 0x03, 0x00, 0x03],
+    ];
+
+    /// What the MX's seven physical controls do, unmapped and undiverted.
+    fn mx_actions() -> Vec<ButtonAction> {
+        vec![
+            ButtonAction::Button(1),
+            ButtonAction::Button(2),
+            ButtonAction::Button(3),
+            ButtonAction::Button(4),
+            ButtonAction::Button(5),
+            ButtonAction::Unknown, // the gesture button
+            ButtonAction::Special(SpecialAction::RatchetModeSwitch),
+        ]
+    }
+
+    /// Answers 0x1b04 like the MX, with `reporting` as each control's
+    /// reporting reply after the CID. Returns every request.
+    fn reprog_responder(
+        mouse: UnixDatagram,
+        reporting: fn(u16) -> [u8; 3],
+    ) -> thread::JoinHandle<Vec<Vec<u8>>> {
+        thread::spawn(move || {
+            mouse.set_read_timeout(Some(SECTOR_QUIET)).unwrap();
+            let mut seen = Vec::new();
+            let mut buf = [0u8; 64];
+            while let Ok(n) = mouse.recv(&mut buf) {
+                let req = buf[..n].to_vec();
+                let answer = match req[3] >> 4 {
+                    0x00 => reply(&req, &[0x08]),
+                    0x01 => reply(&req, &MX_CID_INFO[usize::from(req[4])]),
+                    0x02 => {
+                        let cid = u16::from_be_bytes([req[4], req[5]]);
+                        let mut params = vec![req[4], req[5]];
+                        params.extend_from_slice(&reporting(cid));
+                        reply(&req, &params)
+                    }
+                    _ => error_reply(&req, 0x07),
+                };
+                mouse.send(&answer).unwrap();
+                seen.push(req);
+            }
+            seen
+        })
+    }
+
+    #[test]
+    fn cid_info_parses_cid_task_and_flags_big_endian() {
+        assert_eq!(
+            CidInfo::parse(&MX_CID_INFO[6]).unwrap(),
+            CidInfo {
+                cid: 0x00c4,
+                task: 0x009d,
+                flags: 0x31
+            }
+        );
+        assert!(CidInfo::parse(&MX_CID_INFO[7]).unwrap().is_virtual());
+        assert!(!CidInfo::parse(&MX_CID_INFO[0]).unwrap().is_virtual());
+        assert!(CidInfo::parse(&MX_CID_INFO[0][..4]).is_err());
+    }
+
+    #[test]
+    fn cid_reporting_with_remap_zero_is_not_remapped() {
+        // Captured for every MX control: 00 00 00 after the CID.
+        let r = CidReporting::parse(&[0x00, 0x53, 0x00, 0x00, 0x00]).unwrap();
+        assert_eq!(r.cid, 0x0053);
+        assert_eq!(r.remapped_to, None);
+    }
+
+    #[test]
+    fn cid_reporting_remapped_to_itself_is_not_remapped() {
+        let r = CidReporting::parse(&[0x00, 0x53, 0x00, 0x00, 0x53]).unwrap();
+        assert_eq!(r.remapped_to, None);
+    }
+
+    #[test]
+    fn cid_reporting_remap_is_big_endian() {
+        let r = CidReporting::parse(&[0x00, 0x53, 0x00, 0x00, 0x56]).unwrap();
+        assert_eq!(r.remapped_to, Some(0x0056));
+        assert!(CidReporting::parse(&[0x00, 0x53, 0x00]).is_err());
+    }
+
+    #[test]
+    fn a_control_does_what_its_cid_names() {
+        let r = CidReporting::parse(&[0x00, 0x56, 0x00, 0x00, 0x00]).unwrap();
+        assert_eq!(control_action(&r), ButtonAction::Button(5));
+    }
+
+    #[test]
+    fn a_remapped_control_does_what_its_target_does() {
+        // Back remapped to forward.
+        let r = CidReporting::parse(&[0x00, 0x53, 0x00, 0x00, 0x56]).unwrap();
+        assert_eq!(control_action(&r), ButtonAction::Button(5));
+    }
+
+    #[test]
+    fn a_diverted_control_is_unknown() {
+        let r = CidReporting::parse(&[0x00, 0x53, 0x01, 0x00, 0x00]).unwrap();
+        assert_eq!(control_action(&r), ButtonAction::Unknown);
+    }
+
+    #[test]
+    fn read_controls_gives_the_mxs_seven_buttons_and_skips_the_virtual_one() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let device = reprog_responder(mouse, |_| [0x00, 0x00, 0x00]);
+        let actions = Hidpp20::new(&mut node, SLOT)
+            .read_controls(MX_REPROG_INDEX)
+            .unwrap();
+        let seen = device.join().unwrap();
+
+        assert_eq!(actions, mx_actions());
+        let asked: Vec<_> = seen
+            .iter()
+            .filter(|r| r[3] >> 4 == 0x02)
+            .map(|r| u16::from_be_bytes([r[4], r[5]]))
+            .collect();
+        assert_eq!(
+            asked,
+            [0x50, 0x51, 0x52, 0x53, 0x56, 0xc3, 0xc4],
+            "no reporting asked for 0x00d7"
+        );
+        assert!(seen.iter().all(|r| r[1] == SLOT && r[2] == MX_REPROG_INDEX));
+    }
+
+    #[test]
+    fn read_controls_reports_a_remap() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        // Swap back and forward.
+        let device = reprog_responder(mouse, |cid| match cid {
+            0x53 => [0x00, 0x00, 0x56],
+            0x56 => [0x00, 0x00, 0x53],
+            _ => [0x00, 0x00, 0x00],
+        });
+        let actions = Hidpp20::new(&mut node, SLOT)
+            .read_controls(MX_REPROG_INDEX)
+            .unwrap();
+        device.join().unwrap();
+        assert_eq!(actions[3], ButtonAction::Button(5));
+        assert_eq!(actions[4], ButtonAction::Button(4));
+    }
+
+    #[test]
+    fn the_synthetic_profile_has_a_button_per_control() {
+        let state = HostState {
+            buttons: mx_actions(),
+            ..HostState::default()
+        };
+        let profile = state.to_profile();
+        let actions: Vec<_> = profile.buttons.iter().map(|b| b.action.clone()).collect();
+        assert_eq!(actions, mx_actions());
+        assert_eq!(profile.buttons[0].action_types, [1], "Button only");
+        assert_eq!(profile.buttons[6].action_types, [2], "Special only");
+        assert_eq!(profile.buttons[5].action_types, [1000], "Unknown only");
+    }
+
+    // --- commit refuses what it can't write, before writing anything ---
+
+    fn backend(onboard: bool, buttons: Vec<ButtonAction>) -> Hidpp20Backend {
+        Hidpp20Backend {
+            device_index: SLOT,
+            features: Features::default(),
+            state: HostState {
+                buttons,
+                ..HostState::default()
+            },
+            onboard,
+        }
+    }
+
+    fn device_with(profile: Profile) -> Device {
+        let mut device = Device::new(
+            crate::ModelId::new(BusType::Usb, 0x046d, 0xb034),
+            "MX",
+            "hidpp20",
+        );
+        device.profiles.push(profile);
+        device
+    }
+
+    /// Nothing reaches the mouse within `SECTOR_QUIET`.
+    fn silent(mouse: UnixDatagram) -> thread::JoinHandle<bool> {
+        thread::spawn(move || {
+            mouse.set_read_timeout(Some(SECTOR_QUIET)).unwrap();
+            let mut buf = [0u8; 64];
+            mouse.recv(&mut buf).is_err()
+        })
+    }
+
+    #[test]
+    fn a_staged_button_change_is_unsupported_and_sends_nothing() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let quiet = silent(mouse);
+        let state = HostState {
+            buttons: mx_actions(),
+            ..HostState::default()
+        };
+        let mut device = device_with(state.to_profile());
+        device.profiles[0].buttons[3]
+            .set_action(ButtonAction::Button(7))
+            .unwrap();
+        let result = backend(false, mx_actions()).commit(&mut device, &mut node);
+
+        assert!(matches!(result, Err(Error::Unsupported(_))), "{result:?}");
+        assert!(quiet.join().unwrap(), "nothing sent");
+        assert!(device.is_dirty(), "still staged");
+    }
+
+    #[test]
+    fn a_dirty_onboard_device_is_unsupported_and_sends_nothing() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let quiet = silent(mouse);
+        let mut profile = profile_from_sector(0, &G502_PROFILE_1, &g502_layout()).unwrap();
+        profile.is_active = true;
+        let mut device = device_with(profile);
+        device.profiles[0].resolutions[0]
+            .set_dpi(Dpi::Single(200))
+            .unwrap();
+        let result = backend(true, Vec::new()).commit(&mut device, &mut node);
+
+        assert!(matches!(result, Err(Error::Unsupported(_))), "{result:?}");
+        assert!(quiet.join().unwrap(), "nothing sent");
+    }
+
+    #[test]
+    fn a_clean_onboard_device_commits_as_a_no_op() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let quiet = silent(mouse);
+        let profile = profile_from_sector(0, &G502_PROFILE_1, &g502_layout()).unwrap();
+        let mut device = device_with(profile);
+        backend(true, Vec::new())
+            .commit(&mut device, &mut node)
+            .unwrap();
+        assert!(quiet.join().unwrap());
+    }
 }

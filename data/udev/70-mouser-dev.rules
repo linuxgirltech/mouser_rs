@@ -40,11 +40,6 @@ KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3434", ATTRS{idProduct
 # Keychron M6 1K (3434:d03f), Covers all nodes, including a keyboard one.
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3434", ATTRS{idProduct}=="d03f", TAG+="uaccess"
 
-<<<<<<< HEAD
-# SteelSeries Aerox 5 (1038:1850), Coveral all nodes, including the keyboard node(s)
-KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1038", ATTRS{idProduct}=="1850", TAG+="uaccess"
-=======
 # SteelSeries Aerox 5 (1038:1850). Scoped to interface 3, the config one:
 # interface 1 is a keyboard collection.
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", IMPORT{builtin}="usb_id", ENV{ID_USB_VENDOR_ID}=="1038", ENV{ID_USB_MODEL_ID}=="1850", ENV{ID_USB_INTERFACE_NUM}=="03", TAG+="uaccess"
->>>>>>> main

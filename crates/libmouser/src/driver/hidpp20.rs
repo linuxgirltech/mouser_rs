@@ -20,7 +20,10 @@ use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult, Unlisted};
 use crate::error::{Error, Result};
 use crate::hid::HidrawDevice;
 use crate::types::DeviceType;
-use crate::{Dpi, ModelId, Resolution};
+use crate::{
+    ActionType, Button, ButtonAction, Color, ColorDepth, Dpi, Led, LedMode, MacroEvent, ModelId,
+    Resolution, SpecialAction, hid_usage,
+};
 
 pub const REPORT_ID_SHORT: u8 = 0x10;
 pub const REPORT_ID_LONG: u8 = 0x11;
@@ -42,7 +45,13 @@ pub const FEATURE_DEVICE_NAME: u16 = 0x0005;
 pub const FEATURE_ADJUSTABLE_DPI: u16 = 0x2201;
 pub const FEATURE_REPORT_RATE: u16 = 0x8060;
 pub const FEATURE_COLOR_LED_EFFECTS: u16 = 0x8070;
+/// The G903's LED feature, where the G502 has 0x8070. Only its presence is
+/// used: the effects themselves are read from the profile sector.
+pub const FEATURE_RGB_EFFECTS: u16 = 0x8071;
 pub const FEATURE_ONBOARD_PROFILES: u16 = 0x8100;
+/// Buttons on a mouse without onboard memory: what each control is and
+/// whether it's been remapped.
+pub const FEATURE_REPROG_CONTROLS_V4: u16 = 0x1b04;
 
 /// The HID++ collection's usage page. Compare exactly.
 const CONFIG_USAGE_PAGE: u16 = 0xff00;
@@ -310,6 +319,12 @@ pub const ONBOARD_GET_DESCRIPTION: u8 = 0x00;
 pub const ONBOARD_GET_MODE: u8 = 0x02;
 /// `[] -> [sector (BE 2)]`: where the running profile lives, not its number.
 pub const ONBOARD_GET_CURRENT_PROFILE: u8 = 0x04;
+/// `[] -> [index]`: the DPI slot the running profile is on now. Moves with
+/// the DPI buttons; the profile's stored default doesn't.
+pub const ONBOARD_GET_CURRENT_DPI_INDEX: u8 = 0x0b;
+/// Factory copies: profile n's is at `ROM_SECTOR_BASE + n`. Read-only, and
+/// stored without a CRC: `ff ff` sits where one would be.
+pub const ROM_SECTOR_BASE: u16 = 0x0100;
 
 /// Running from flash. Both G mice here start in it.
 pub const ONBOARD_MODE_ONBOARD: u8 = 0x01;
@@ -367,6 +382,89 @@ pub const PROFILE_LEDS: usize = 208;
 pub const PROFILE_SHIFTED_LEDS: usize = 230;
 pub const PROFILE_LED_SLOTS: usize = 2;
 pub const LED_LEN: usize = 11;
+
+// Button bindings: 4 bytes, the first says what kind. From libratbag's
+// hidpp20.c, checked against the G502 and G903 sectors.
+
+/// `[00, page, 00, offset]`: a macro stored elsewhere in flash. Not read yet.
+pub const BINDING_MACRO: u8 = 0x00;
+/// `[80, kind, ..]`: send a HID report, one of the `HID_*` kinds.
+pub const BINDING_HID: u8 = 0x80;
+/// `[90, code, ..]`: a firmware function, see [`special_for_code`].
+pub const BINDING_SPECIAL: u8 = 0x90;
+/// `ff ff ff ff`: does nothing. Unused slots hold the same.
+pub const BINDING_DISABLED: u8 = 0xff;
+/// `[80, 00, ..]`: a HID binding that sends nothing.
+pub const HID_NONE: u8 = 0x00;
+/// `[80, 01, mask (BE 2)]`: bit n is mouse button n + 1.
+pub const HID_MOUSE: u8 = 0x01;
+/// `[80, 02, modifiers, usage]`: a Keyboard-page key. Modifiers are a boot
+/// keyboard's byte: bit n is usage `MODIFIER_USAGE_BASE + n`.
+pub const HID_KEYBOARD: u8 = 0x02;
+/// `[80, 03, usage (BE 2)]`: a Consumer-page key.
+pub const HID_CONSUMER: u8 = 0x03;
+/// Left Ctrl, the modifier in bit 0.
+pub const MODIFIER_USAGE_BASE: u8 = 0xe0;
+
+/// What any bound button can be set to. `Macro` because a key with a
+/// modifier held reads back as one.
+pub const BUTTON_ACTION_TYPES: [ActionType; 5] = [
+    ActionType::None,
+    ActionType::Button,
+    ActionType::Key,
+    ActionType::Special,
+    ActionType::Macro,
+];
+
+// LED records: mode, then 10 bytes laid out by mode. Both mice store cycle.
+
+pub const LED_MODE_OFF: u8 = 0x00;
+/// `[01, r, g, b, ..]`
+pub const LED_MODE_ON: u8 = 0x01;
+/// `[03, 5 unused, period ms (BE 2), intensity %, ..]`
+pub const LED_MODE_CYCLE: u8 = 0x03;
+/// `[0a, r, g, b, period ms (BE 2), waveform, intensity %, ..]`
+pub const LED_MODE_BREATHING: u8 = 0x0a;
+
+/// The modes [`decode_led`] reads.
+pub const LED_MODES: [LedMode; 4] = [
+    LedMode::Off,
+    LedMode::On,
+    LedMode::Cycle,
+    LedMode::Breathing,
+];
+
+// ------------------------------------------- 0x1b04 ReprogControlsV4 ---
+//
+// Each control has a control ID (CID) naming what it physically is. It can
+// be remapped to another control's behaviour, or diverted, so it sends HID++
+// notifications to software instead. Only the reads here.
+
+/// `[] -> [count]`
+pub const REPROG_GET_COUNT: u8 = 0x00;
+/// `[index] -> [cid (BE 2), task (BE 2), flags, position, group, group mask,
+/// more flags]`
+pub const REPROG_GET_CID_INFO: u8 = 0x01;
+/// `[cid (BE 2)] -> [cid (BE 2), flags, remapped to (BE 2), ..]`. A remap of
+/// 0 means not remapped.
+pub const REPROG_GET_CID_REPORTING: u8 = 0x02;
+
+/// Info flag: a software-only control (the MX's 0x00d7, for gestures),
+/// not a button.
+pub const CID_FLAG_VIRTUAL: u8 = 0x80;
+/// Reporting flag: presses go to software as notifications, not to the
+/// host as button events.
+pub const REPORTING_DIVERTED: u8 = 0x01;
+
+pub const CID_LEFT: u16 = 0x0050;
+pub const CID_RIGHT: u16 = 0x0051;
+pub const CID_MIDDLE: u16 = 0x0052;
+pub const CID_BACK: u16 = 0x0053;
+pub const CID_FORWARD: u16 = 0x0056;
+/// The MX's thumb button. Its task is gestures, which need software.
+pub const CID_GESTURE: u16 = 0x00c3;
+/// The button behind the wheel: toggles the ratchet in firmware.
+pub const CID_SMART_SHIFT: u16 = 0x00c4;
 
 // ------------------------------------------------------------ decoding ---
 
@@ -608,8 +706,8 @@ pub struct ProfileHeader {
     /// Indexes into `dpis`.
     pub default_dpi: u8,
     pub switched_dpi: u8,
-    /// As stored. How a mouse marks an unused slot hasn't been seen yet:
-    /// both mice here fill all five.
+    /// As stored. 0 is an unused slot: the G502's factory profiles leave
+    /// four of five at 0.
     pub dpis: [u16; PROFILE_DPI_SLOTS],
     /// `None` when the byte is neither `00` nor `01`.
     pub angle_snapping: Option<bool>,
@@ -619,8 +717,309 @@ impl ProfileHeader {
     /// `sector` is a profile sector as read. Too short to reach
     /// [`PROFILE_ANGLE_SNAPPING`], or a report rate of 0 ms, is an error.
     pub fn parse(sector: &[u8]) -> Result<Self> {
-        todo!()
+        let Some(head) = sector.get(..=PROFILE_ANGLE_SNAPPING) else {
+            return Err(Error::invalid(
+                "profile sector",
+                format!(
+                    "{} bytes, need {}",
+                    sector.len(),
+                    PROFILE_ANGLE_SNAPPING + 1
+                ),
+            ));
+        };
+        let slots = &head[PROFILE_DPI..PROFILE_DPI + 2 * PROFILE_DPI_SLOTS];
+        let mut dpis = [0u16; PROFILE_DPI_SLOTS];
+        for (dpi, bytes) in dpis.iter_mut().zip(slots.as_chunks::<2>().0) {
+            *dpi = u16::from_le_bytes(*bytes);
+        }
+        let angle_snapping = match head[PROFILE_ANGLE_SNAPPING] {
+            0x00 => Some(false),
+            0x01 => Some(true),
+            _ => None,
+        };
+        Ok(Self {
+            report_rate: interval_to_hz(head[PROFILE_REPORT_RATE])?,
+            default_dpi: head[PROFILE_DEFAULT_DPI],
+            switched_dpi: head[PROFILE_SWITCHED_DPI],
+            dpis,
+            angle_snapping,
+        })
     }
+}
+
+/// What a `90 xx` binding does. libratbag's table. The G502 and G903 store
+/// codes that fit their buttons where the shape makes it plain: 01/02 on the
+/// wheel tilt, 03/04 on the G903's DPI pair, 07 on the G502's sniper
+/// button, 0a on the G903's profile button. 05/06/08/09/0b/0c are unseen.
+pub fn special_for_code(code: u8) -> Option<SpecialAction> {
+    use SpecialAction::*;
+    Some(match code {
+        0x01 => WheelLeft,
+        0x02 => WheelRight,
+        0x03 => ResolutionUp,
+        0x04 => ResolutionDown,
+        0x05 => ResolutionCycleUp,
+        0x06 => ResolutionDefault,
+        0x07 => ResolutionAlternate,
+        0x08 => ProfileUp,
+        0x09 => ProfileDown,
+        0x0a => ProfileCycleUp,
+        0x0b => SecondMode,
+        0x0c => BatteryLevel,
+        _ => return None,
+    })
+}
+
+/// One 4-byte binding as an action. Macros live elsewhere in flash and
+/// aren't read yet, so they come back `Unknown`, as does anything else this
+/// doesn't recognise.
+pub fn decode_binding(binding: [u8; BUTTON_BINDING_LEN]) -> ButtonAction {
+    match binding {
+        [BINDING_DISABLED, ..] | [BINDING_HID, HID_NONE, ..] => ButtonAction::None,
+        [BINDING_HID, HID_MOUSE, hi, lo] => {
+            let mask = u16::from_be_bytes([hi, lo]);
+            match mask.count_ones() {
+                0 => ButtonAction::None,
+                1 => ButtonAction::Button(mask.trailing_zeros() + 1),
+                // Several buttons at once has no `ButtonAction`.
+                _ => ButtonAction::Unknown,
+            }
+        }
+        [BINDING_HID, HID_KEYBOARD, modifiers, usage] => keyboard_action(modifiers, usage),
+        [BINDING_HID, HID_CONSUMER, hi, lo] => {
+            hid_usage::keycode_from_consumer(u16::from_be_bytes([hi, lo]))
+                .map_or(ButtonAction::Unknown, ButtonAction::Key)
+        }
+        [BINDING_SPECIAL, code, ..] => {
+            special_for_code(code).map_or(ButtonAction::Unknown, ButtonAction::Special)
+        }
+        _ => ButtonAction::Unknown,
+    }
+}
+
+/// A key alone is `Key`. With modifiers it's what pressing them would send:
+/// modifiers down in bit order, the key down and up, modifiers up in reverse.
+fn keyboard_action(modifiers: u8, usage: u8) -> ButtonAction {
+    let Some(key) = hid_usage::keycode_from_keyboard(usage) else {
+        return ButtonAction::Unknown;
+    };
+    if modifiers == 0 {
+        return ButtonAction::Key(key);
+    }
+    let held: Vec<u32> = (0..8u8)
+        .filter(|bit| modifiers & (1 << bit) != 0)
+        .filter_map(|bit| hid_usage::keycode_from_keyboard(MODIFIER_USAGE_BASE + bit))
+        .collect();
+    let mut events: Vec<MacroEvent> = held.iter().map(|&k| MacroEvent::press(k)).collect();
+    events.push(MacroEvent::press(key));
+    events.push(MacroEvent::release(key));
+    events.extend(held.iter().rev().map(|&k| MacroEvent::release(k)));
+    ButtonAction::Macro(events)
+}
+
+/// An 11-byte LED record as a [`Led`]. A mode not in [`LED_MODES`] (colour
+/// wave, starlight, ripple, custom) is left `Off`: there's no `LedMode`
+/// for it, and a guess would be written back as that guess.
+pub fn decode_led(index: u32, record: &[u8; LED_LEN]) -> Led {
+    let modes = LED_MODES.map(|m| m as u32).to_vec();
+    let mut led = Led::new(index, modes, ColorDepth::Rgb888);
+    match *record {
+        [LED_MODE_OFF, ..] => {}
+        [LED_MODE_ON, r, g, b, ..] => {
+            led.mode = LedMode::On;
+            led.color = Color::new(r.into(), g.into(), b.into());
+            led.brightness = Led::MAX_BRIGHTNESS;
+        }
+        [LED_MODE_CYCLE, _, _, _, _, _, hi, lo, intensity, ..] => {
+            led.mode = LedMode::Cycle;
+            led.effect_duration = period_ms(hi, lo);
+            led.brightness = intensity_to_brightness(intensity);
+        }
+        [
+            LED_MODE_BREATHING,
+            r,
+            g,
+            b,
+            hi,
+            lo,
+            _waveform,
+            intensity,
+            ..,
+        ] => {
+            led.mode = LedMode::Breathing;
+            led.color = Color::new(r.into(), g.into(), b.into());
+            led.effect_duration = period_ms(hi, lo);
+            led.brightness = intensity_to_brightness(intensity);
+        }
+        [mode, ..] => tracing::debug!(mode, index, "LED effect not decoded"),
+    }
+    led
+}
+
+fn period_ms(hi: u8, lo: u8) -> u32 {
+    u32::from(u16::from_be_bytes([hi, lo])).min(Led::MAX_EFFECT_DURATION)
+}
+
+/// Percent to 0..=255. 0 is taken as full: the G502's cycle effect stores 0
+/// and is lit, so it reads as "not set" rather than "dark".
+fn intensity_to_brightness(percent: u8) -> u32 {
+    match percent {
+        0 => Led::MAX_BRIGHTNESS,
+        p => u32::from(p.min(100)) * Led::MAX_BRIGHTNESS / 100,
+    }
+}
+
+/// What turning a profile sector into a [`Profile`] needs that the sector
+/// doesn't hold.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProfileLayout {
+    /// From [`OnboardInfo::button_count`]. Slots past it are ignored.
+    pub button_count: u8,
+    /// Every DPI the sensor offers, from 0x2201.
+    pub dpis: Vec<u32>,
+    /// From 0x8060.
+    pub report_rates: Vec<u32>,
+    /// Whether the mouse has 0x8070 or 0x8071. Without, the LED records are
+    /// whatever the format leaves there, not LEDs.
+    pub has_leds: bool,
+}
+
+/// One profile sector, as stored. Not active, every resolution's `is_active`
+/// on the stored default: the caller marks what's running. A sector too short
+/// for its buttons or LEDs is an error.
+pub fn profile_from_sector(index: u32, sector: &[u8], layout: &ProfileLayout) -> Result<Profile> {
+    let header = ProfileHeader::parse(sector)?;
+    let mut profile = Profile::new(index);
+    profile.report_rate = header.report_rate;
+    profile.report_rates = layout.report_rates.clone();
+    profile.angle_snapping = header.angle_snapping.map_or(-1, i32::from);
+
+    for (i, &dpi) in header.dpis.iter().enumerate() {
+        let mut resolution =
+            Resolution::new(i as u32, Dpi::Single(u32::from(dpi)), layout.dpis.clone());
+        resolution.is_default = i == usize::from(header.default_dpi);
+        resolution.is_active = resolution.is_default;
+        // Factory profiles fill unused slots with 0, so the format has a way
+        // to turn one off.
+        resolution.caps.disable = true;
+        resolution.is_disabled = dpi == 0;
+        profile.resolutions.push(resolution);
+    }
+
+    let count = usize::from(layout.button_count).min(PROFILE_BUTTON_SLOTS);
+    let end = PROFILE_BUTTONS + count * BUTTON_BINDING_LEN;
+    let bindings = sector.get(PROFILE_BUTTONS..end).ok_or_else(|| {
+        Error::invalid(
+            "profile sector",
+            format!("{} bytes, {count} buttons need {end}", sector.len()),
+        )
+    })?;
+    let action_types = BUTTON_ACTION_TYPES.map(|t| t as u32).to_vec();
+    for (i, binding) in bindings
+        .as_chunks::<BUTTON_BINDING_LEN>()
+        .0
+        .iter()
+        .enumerate()
+    {
+        let mut button = Button::new(i as u32, action_types.clone());
+        button.action = decode_binding(*binding);
+        profile.buttons.push(button);
+    }
+
+    if layout.has_leds {
+        let end = PROFILE_LEDS + PROFILE_LED_SLOTS * LED_LEN;
+        let records = sector.get(PROFILE_LEDS..end).ok_or_else(|| {
+            Error::invalid(
+                "profile sector",
+                format!("{} bytes, LEDs need {end}", sector.len()),
+            )
+        })?;
+        for (i, record) in records.as_chunks::<LED_LEN>().0.iter().enumerate() {
+            profile.leds.push(decode_led(i as u32, record));
+        }
+    }
+    Ok(profile)
+}
+
+/// A `getCidInfo` reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CidInfo {
+    pub cid: u16,
+    pub task: u16,
+    pub flags: u8,
+}
+
+impl CidInfo {
+    /// `params` is the whole reply. Fewer than 5 bytes is an error.
+    pub fn parse(params: &[u8]) -> Result<Self> {
+        let &[cid_hi, cid_lo, task_hi, task_lo, flags, ..] = params else {
+            return Err(Error::invalid(
+                "cid info",
+                format!("{} bytes, need 5", params.len()),
+            ));
+        };
+        Ok(Self {
+            cid: u16::from_be_bytes([cid_hi, cid_lo]),
+            task: u16::from_be_bytes([task_hi, task_lo]),
+            flags,
+        })
+    }
+
+    pub fn is_virtual(&self) -> bool {
+        self.flags & CID_FLAG_VIRTUAL != 0
+    }
+}
+
+/// A `getCidReporting` reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CidReporting {
+    pub cid: u16,
+    pub flags: u8,
+    /// `None` when the control does its own thing.
+    pub remapped_to: Option<u16>,
+}
+
+impl CidReporting {
+    /// `params` is the whole reply. Fewer than 5 bytes is an error.
+    pub fn parse(params: &[u8]) -> Result<Self> {
+        let &[cid_hi, cid_lo, flags, remap_hi, remap_lo, ..] = params else {
+            return Err(Error::invalid(
+                "cid reporting",
+                format!("{} bytes, need 5", params.len()),
+            ));
+        };
+        let cid = u16::from_be_bytes([cid_hi, cid_lo]);
+        let remap = u16::from_be_bytes([remap_hi, remap_lo]);
+        Ok(Self {
+            cid,
+            flags,
+            remapped_to: (remap != 0 && remap != cid).then_some(remap),
+        })
+    }
+}
+
+/// What a control does when nothing has remapped or diverted it. A CID not
+/// listed, the gesture button included, is `Unknown`: what it does depends
+/// on software this isn't.
+pub fn action_for_cid(cid: u16) -> ButtonAction {
+    match cid {
+        CID_LEFT => ButtonAction::Button(1),
+        CID_RIGHT => ButtonAction::Button(2),
+        CID_MIDDLE => ButtonAction::Button(3),
+        CID_BACK => ButtonAction::Button(4),
+        CID_FORWARD => ButtonAction::Button(5),
+        CID_SMART_SHIFT => ButtonAction::Special(SpecialAction::RatchetModeSwitch),
+        _ => ButtonAction::Unknown,
+    }
+}
+
+/// What a control does now: its own action, the action of the control it's
+/// remapped to, or `Unknown` if diverted to software.
+pub fn control_action(reporting: &CidReporting) -> ButtonAction {
+    if reporting.flags & REPORTING_DIVERTED != 0 {
+        return ButtonAction::Unknown;
+    }
+    action_for_cid(reporting.remapped_to.unwrap_or(reporting.cid))
 }
 
 /// Supported rates in Hz, ascending, from a `getReportRateList` flags byte.
@@ -665,6 +1064,10 @@ pub fn hz_to_interval(hz: u32) -> Result<u8> {
 pub struct Features {
     pub adjustable_dpi: Option<u8>,
     pub report_rate: Option<u8>,
+    pub onboard_profiles: Option<u8>,
+    /// 0x8070 or 0x8071, whichever the mouse has.
+    pub leds: Option<u8>,
+    pub reprog_controls: Option<u8>,
 }
 
 /// What a device without onboard profiles holds right now. Fields stay
@@ -676,12 +1079,16 @@ pub struct HostState {
     /// Hz.
     pub report_rate: Option<u32>,
     pub report_rates: Vec<u32>,
+    /// From 0x1b04, one per physical control, in the mouse's order.
+    pub buttons: Vec<ButtonAction>,
 }
 
 impl HostState {
     /// The one synthetic profile: index 0, active, one active and default
-    /// resolution at the current DPI, and the current report rate. No buttons
-    /// or LEDs until `0x8100`/`0x8070`.
+    /// resolution at the current DPI, the current report rate, and a button
+    /// per 0x1b04 control. Remapping isn't written yet, so each button
+    /// accepts only the type of action it has. No LEDs: no mouse here
+    /// without 0x8100 has any.
     pub fn to_profile(&self) -> Profile {
         let mut profile = Profile::new(0);
         profile.is_active = true;
@@ -693,6 +1100,11 @@ impl HostState {
             res.is_active = true;
             res.is_default = true;
             profile.resolutions.push(res);
+        }
+        for (i, action) in self.buttons.iter().enumerate() {
+            let mut button = Button::new(i as u32, vec![action.action_type() as u32]);
+            button.action = action.clone();
+            profile.buttons.push(button);
         }
         profile
     }
@@ -815,9 +1227,18 @@ impl<'a> Hidpp20<'a> {
     pub fn features(&mut self) -> Result<Features> {
         let adjustable_dpi = self.feature_index(FEATURE_ADJUSTABLE_DPI)?;
         let report_rate = self.feature_index(FEATURE_REPORT_RATE)?;
+        let onboard_profiles = self.feature_index(FEATURE_ONBOARD_PROFILES)?;
+        let leds = match self.feature_index(FEATURE_COLOR_LED_EFFECTS)? {
+            Some(index) => Some(index),
+            None => self.feature_index(FEATURE_RGB_EFFECTS)?,
+        };
+        let reprog_controls = self.feature_index(FEATURE_REPROG_CONTROLS_V4)?;
         Ok(Features {
             adjustable_dpi,
             report_rate,
+            onboard_profiles,
+            leds,
+            reprog_controls,
         })
     }
 
@@ -935,6 +1356,19 @@ impl<'a> Hidpp20<'a> {
         Ok(u16::from_be_bytes([reply.params[0], reply.params[1]]))
     }
 
+    /// The DPI slot the running profile is on. `feature` is the device's
+    /// index for [`FEATURE_ONBOARD_PROFILES`].
+    pub fn current_dpi_index(&mut self, feature: u8) -> Result<u8> {
+        let msg = Message::short(
+            self.device_index,
+            feature,
+            ONBOARD_GET_CURRENT_DPI_INDEX,
+            &[],
+        )?;
+        let reply = self.request(&msg)?;
+        Ok(reply.params[0])
+    }
+
     /// One `memoryRead`: the 16 bytes at `offset` in `sector`. `feature` is
     /// the device's index for [`FEATURE_ONBOARD_PROFILES`].
     pub fn read_memory(
@@ -966,6 +1400,19 @@ impl<'a> Hidpp20<'a> {
     /// at `size - 16` and keeps only the bytes not yet read. A `size` under
     /// 16 is an error, before anything is sent.
     pub fn read_sector(&mut self, feature: u8, sector: u16, size: u16) -> Result<Vec<u8>> {
+        let bytes = self.read_sector_unchecked(feature, sector, size)?;
+        verify_sector(&bytes)?;
+        Ok(bytes)
+    }
+
+    /// [`Hidpp20::read_sector`] without the CRC check, for the factory copies,
+    /// which don't store one.
+    pub fn read_sector_unchecked(
+        &mut self,
+        feature: u8,
+        sector: u16,
+        size: u16,
+    ) -> Result<Vec<u8>> {
         if size < 16 {
             return Err(Error::invalid(
                 "sector size",
@@ -980,8 +1427,77 @@ impl<'a> Hidpp20<'a> {
             bytes.extend_from_slice(&chunk[usize::from(offset - at)..]);
             offset += 16;
         }
-        verify_sector(&bytes)?;
         Ok(bytes)
+    }
+
+    /// Every profile the directory lists, in order. The running one is
+    /// active, on the DPI slot it's on now. A sector that won't read (never
+    /// written: the G502 stores `0000` for its CRC) is replaced by its factory
+    /// copy, as libratbag does. A disabled profile that still won't parse
+    /// comes back empty rather than failing the rest.
+    pub fn read_onboard_profiles(
+        &mut self,
+        feature: u8,
+        state: &HostState,
+        has_leds: bool,
+    ) -> Result<Vec<Profile>> {
+        let info = self.onboard_info(feature)?;
+        let size = info.sector_size;
+        let layout = ProfileLayout {
+            button_count: info.button_count,
+            dpis: state.dpis.clone(),
+            report_rates: state.report_rates.clone(),
+            has_leds,
+        };
+        let directory = self.read_sector(feature, DIRECTORY_SECTOR, size)?;
+        let running = self.current_profile_sector(feature)?;
+        let current_dpi = self.current_dpi_index(feature)?;
+
+        let mut profiles = Vec::new();
+        for (i, entry) in parse_directory(&directory).iter().enumerate() {
+            let index = i as u32;
+            let parsed = self
+                .read_profile_sector(feature, entry.sector, i, &info)
+                .and_then(|sector| profile_from_sector(index, &sector, &layout));
+            let mut profile = match parsed {
+                Ok(profile) => profile,
+                Err(err) if !entry.enabled => {
+                    tracing::debug!(%err, sector = entry.sector, "disabled profile unreadable");
+                    Profile::new(index)
+                }
+                Err(err) => return Err(err),
+            };
+            profile.disabled = !entry.enabled;
+            if entry.sector == running {
+                profile.is_active = true;
+                for resolution in &mut profile.resolutions {
+                    resolution.is_active = resolution.index == u32::from(current_dpi);
+                }
+            }
+            profiles.push(profile);
+        }
+        Ok(profiles)
+    }
+
+    /// `sector`, or the factory copy for directory position `position` if it
+    /// won't read.
+    fn read_profile_sector(
+        &mut self,
+        feature: u8,
+        sector: u16,
+        position: usize,
+        info: &OnboardInfo,
+    ) -> Result<Vec<u8>> {
+        match self.read_sector(feature, sector, info.sector_size) {
+            Ok(bytes) => Ok(bytes),
+            Err(err) => {
+                let copies = u16::from(info.factory_profile_count.max(1));
+                let nth = u16::try_from(position + 1).unwrap_or(u16::MAX).min(copies);
+                let rom = ROM_SECTOR_BASE + nth;
+                tracing::debug!(%err, sector, rom, "using the factory copy");
+                self.read_sector_unchecked(feature, rom, info.sector_size)
+            }
+        }
     }
 
     /// Hz.
@@ -1011,7 +1527,46 @@ impl<'a> Hidpp20<'a> {
             state.report_rate = Some(self.report_rate(feature)?);
             state.report_rates = self.report_rates(feature)?;
         }
+        if let Some(feature) = features.reprog_controls {
+            state.buttons = self.read_controls(feature)?;
+        }
         Ok(state)
+    }
+
+    /// `feature` is the device's index for [`FEATURE_REPROG_CONTROLS_V4`].
+    pub fn control_count(&mut self, feature: u8) -> Result<u8> {
+        let msg = Message::short(self.device_index, feature, REPROG_GET_COUNT, &[])?;
+        Ok(self.request(&msg)?.params[0])
+    }
+
+    pub fn cid_info(&mut self, feature: u8, index: u8) -> Result<CidInfo> {
+        let msg = Message::short(self.device_index, feature, REPROG_GET_CID_INFO, &[index])?;
+        CidInfo::parse(&self.request(&msg)?.params)
+    }
+
+    pub fn cid_reporting(&mut self, feature: u8, cid: u16) -> Result<CidReporting> {
+        let msg = Message::short(
+            self.device_index,
+            feature,
+            REPROG_GET_CID_REPORTING,
+            &cid.to_be_bytes(),
+        )?;
+        CidReporting::parse(&self.request(&msg)?.params)
+    }
+
+    /// What each physical control does now, in the mouse's order. Virtual
+    /// controls aren't buttons and are skipped without asking their reporting.
+    pub fn read_controls(&mut self, feature: u8) -> Result<Vec<ButtonAction>> {
+        let mut actions = Vec::new();
+        for index in 0..self.control_count(feature)? {
+            let info = self.cid_info(feature, index)?;
+            if info.is_virtual() {
+                continue;
+            }
+            let reporting = self.cid_reporting(feature, info.cid)?;
+            actions.push(control_action(&reporting));
+        }
+        Ok(actions)
     }
 
     fn is_reply_to(reply: &Message, request: &Message) -> bool {
@@ -1062,8 +1617,8 @@ impl Driver for Hidpp20Driver {
     }
 
     /// Discover features, then build profiles, resolutions, buttons and LEDs.
-    /// `FEATURE_ONBOARD_PROFILES` decides real profiles or one synthetic one.
-    /// For now always the synthetic one, from [`HostState::to_profile`].
+    /// A mouse running from onboard memory gets its stored profiles; anything
+    /// else gets the one synthetic profile from [`HostState::to_profile`].
     fn probe(&self, ctx: ProbeContext<'_>) -> Result<ProbeResult> {
         if !Hidpp20::speaks_hidpp(ctx.hidraw)? {
             return Err(Error::ProbeFailed {
@@ -1076,6 +1631,13 @@ impl Driver for Hidpp20Driver {
         mouse.wake()?;
         let features = mouse.features()?;
         let state = mouse.read_state(&features)?;
+        let onboard = running_onboard(&mut mouse, &features)?;
+        let profiles = match onboard {
+            Some(feature) => {
+                mouse.read_onboard_profiles(feature, &state, features.leds.is_some())?
+            }
+            None => vec![state.to_profile()],
+        };
         let info = ctx.hidraw.info();
         let mut device = Device::new(
             ModelId::new(info.bus, info.vendor, info.product),
@@ -1084,11 +1646,12 @@ impl Driver for Hidpp20Driver {
         );
         device.device_type = ctx.entry.device_type;
         device.devnode = Some(ctx.hidraw.path().to_path_buf());
-        device.profiles = vec![state.to_profile()];
+        device.profiles = profiles;
         let backend = Hidpp20Backend {
             device_index,
             features,
             state,
+            onboard: onboard.is_some(),
         };
         Ok(ProbeResult {
             device,
@@ -1103,13 +1666,38 @@ pub struct Hidpp20Backend {
     pub device_index: u8,
     pub features: Features,
     pub state: HostState,
+    /// Profiles came from onboard memory. Saving them back isn't written
+    /// yet, and a live 0x2201/0x8060 write would be undone by the next DPI
+    /// button press or profile switch, so commit refuses rather than pretend.
+    pub onboard: bool,
+}
+
+/// 0x8100's index if the mouse has it and is running from it. In host mode
+/// the stored profiles aren't what's in effect, so they're not shown.
+fn running_onboard(mouse: &mut Hidpp20, features: &Features) -> Result<Option<u8>> {
+    let Some(feature) = features.onboard_profiles else {
+        return Ok(None);
+    };
+    Ok((mouse.onboard_mode(feature)? == OnboardMode::Onboard).then_some(feature))
 }
 
 impl DeviceBackend for Hidpp20Backend {
     /// Writes DPI and report rate if they differ from `state`, then updates it.
+    /// Onboard profiles with changes are `Unsupported` until saving them is.
     fn commit(&mut self, device: &mut Device, hidraw: &mut HidrawDevice) -> Result<()> {
         if !device.is_dirty() {
             return Ok(());
+        }
+        if self.onboard {
+            return Err(Error::Unsupported("saving onboard profiles"));
+        }
+        let staged: Vec<ButtonAction> = device
+            .active_profile()
+            .map(|p| p.buttons.iter().map(|b| b.action.clone()).collect())
+            .unwrap_or_default();
+        if staged != self.state.buttons {
+            // Before any write, so a refused commit changes nothing.
+            return Err(Error::Unsupported("remapping buttons"));
         }
         let mut mouse = Hidpp20::new(hidraw, self.device_index);
         mouse.wake()?;
@@ -1142,14 +1730,20 @@ impl DeviceBackend for Hidpp20Backend {
         Ok(())
     }
 
-    /// Re-reads the state and rebuilds the profile. Drops staged changes.
+    /// Re-reads the state and rebuilds the profiles. Drops staged changes.
     fn reload(&mut self, device: &mut Device, hidraw: &mut HidrawDevice) -> Result<()> {
         let device_index = self.device_index;
         let mut mouse = Hidpp20::new(hidraw, device_index);
         mouse.wake()?;
         let state = mouse.read_state(&self.features)?;
-        let profiles = vec![state.to_profile()];
-        device.profiles = profiles;
+        let onboard = running_onboard(&mut mouse, &self.features)?;
+        device.profiles = match onboard {
+            Some(feature) => {
+                mouse.read_onboard_profiles(feature, &state, self.features.leds.is_some())?
+            }
+            None => vec![state.to_profile()],
+        };
+        self.onboard = onboard.is_some();
         self.state = state;
         Ok(())
     }
