@@ -39,3 +39,6 @@ KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3434", ATTRS{idProduct
 
 # Keychron M6 1K (3434:d03f), Covers all nodes, including a keyboard one.
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3434", ATTRS{idProduct}=="d03f", TAG+="uaccess"
+
+# SteelSeries Aerox 5 (1038:1850), Coveral all nodes, including the keyboard node(s)
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1038", ATTRS{idProduct}=="1850", TAG+="uaccess"

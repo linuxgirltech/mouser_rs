@@ -586,7 +586,18 @@ pub struct DirectoryEntry {
 /// [`DIRECTORY_END`]. `sector` is the whole sector as read; its CRC is not an
 /// entry. Any nonzero enabled byte counts as enabled.
 pub fn parse_directory(sector: &[u8]) -> Vec<DirectoryEntry> {
-    todo!()
+    let Some((data, _)) = sector.split_last_chunk::<2>() else {
+        return Vec::new();
+    };
+    let (entries, _) = data.as_chunks::<DIRECTORY_ENTRY_LEN>();
+    entries
+        .iter()
+        .map(|&[hi, lo, enabled, _]| DirectoryEntry {
+            sector: u16::from_be_bytes([hi, lo]),
+            enabled: enabled != 0,
+        })
+        .take_while(|entry| entry.sector != DIRECTORY_END)
+        .collect()
 }
 
 /// What a profile sector holds besides buttons, LEDs and its name.
