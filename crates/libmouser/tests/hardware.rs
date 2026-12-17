@@ -13,6 +13,7 @@ use std::time::Duration;
 use libmouser::descriptor::ReportDescriptor;
 use libmouser::driver::ProbeContext;
 use libmouser::driver::Unlisted;
+use libmouser::driver::aerox::{self, Aerox, AeroxDriver};
 use libmouser::driver::c18::{C18, Command, NUM_RESOLUTIONS, OP_SET_DPI_STAGE};
 use libmouser::driver::hidpp20::{
     DEVICE_INDEX_WIRED, DIRECTORY_SECTOR, FEATURE_ADJUSTABLE_DPI, FEATURE_COLOR_LED_EFFECTS,
@@ -3023,6 +3024,7 @@ fn an_unlisted_mouse_behind_the_bolt_is_probed_under_its_own_name() {
     );
 }
 
+<<<<<<< HEAD
 #[test]
 #[ignore = "requires a G903 LIGHTSPEED on its cable"]
 fn the_hidpp20_claim_takes_the_g903_by_what_it_says() {
@@ -3383,3 +3385,108 @@ fn the_g903_running_profile_holds_settings_the_mouse_supports() {
     let _guard = hidpp_lock();
     check_stored_profile(G903_WIRED.1);
 }
+=======
+// ================================================== SteelSeries Aerox 5 ======
+
+const AEROX5: (u16, u16) = (0x1038, 0x1850);
+
+/// Every Aerox 5 node with its report descriptor, found without opening a node.
+fn aerox_descriptors() -> Vec<(PathBuf, Vec<u8>)> {
+    enumerate()
+        .expect("enumerate should work on a live system")
+        .into_iter()
+        .filter(|node| usb_ids(&node.syspath) == Some(AEROX5))
+        .filter_map(|node| report_descriptor(&node.syspath).map(|d| (node.devnode, d)))
+        .collect()
+}
+
+fn aerox_config_node() -> PathBuf {
+    aerox_descriptors()
+        .into_iter()
+        .find(|(_, d)| Aerox::is_config_node(&ReportDescriptor::parse(d).unwrap()))
+        .map(|(devnode, _)| devnode)
+        .expect("no Aerox 5 config node; is it plugged in?")
+}
+
+#[test]
+#[ignore = "requires the Aerox 5"]
+fn the_aerox_presents_four_nodes() {
+    let nodes = aerox_descriptors();
+    for (devnode, _) in &nodes {
+        println!("{}", devnode.display());
+    }
+    assert_eq!(nodes.len(), 4, "boot mouse, keyboard, 0xff00, config");
+}
+
+#[test]
+#[ignore = "requires the Aerox 5"]
+fn exactly_one_aerox_node_is_the_config_interface() {
+    let config: Vec<PathBuf> = aerox_descriptors()
+        .into_iter()
+        .filter(|(_, d)| Aerox::is_config_node(&ReportDescriptor::parse(d).unwrap()))
+        .map(|(devnode, _)| devnode)
+        .collect();
+    assert_eq!(config.len(), 1, "found {config:?}");
+    println!("config interface: {}", config[0].display());
+}
+
+#[test]
+#[ignore = "requires the Aerox 5 and the udev rule"]
+fn aerox_probe_claims_the_config_node_without_writing() {
+    let db = DeviceDb::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
+        .expect("device database");
+    let entry = db
+        .find(BusType::Usb, AEROX5.0, AEROX5.1)
+        .expect("a .device entry for the Aerox 5");
+
+    let path = aerox_config_node();
+    let mut dev = HidrawDevice::open(&path).unwrap_or_else(|err| {
+        panic!(
+            "cannot open {}: {err}; is the rule installed?",
+            path.display()
+        )
+    });
+    let result = AeroxDriver
+        .probe(ProbeContext {
+            entry,
+            hidraw: &mut dev,
+            slot: None,
+        })
+        .expect("probe the config node");
+
+    let d = result.device;
+    assert_eq!(d.name, "SteelSeries Aerox 5");
+    assert_eq!(d.driver, "aerox");
+    assert_eq!(d.devnode.as_deref(), Some(path.as_path()));
+    assert_eq!(d.profiles.len(), 1);
+    assert_eq!(d.profiles[0].leds.len(), aerox::NUM_LEDS);
+}
+
+#[test]
+#[ignore = "writes to the Aerox 5: watch the LEDs dim for 3s, then come back"]
+fn an_aerox_brightness_commit_reaches_the_mouse() {
+    let db = DeviceDb::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
+        .expect("device database");
+    let entry = db.find(BusType::Usb, AEROX5.0, AEROX5.1).expect("entry");
+    let mut dev = HidrawDevice::open(aerox_config_node()).expect("open; is the rule installed?");
+    let mut probed = AeroxDriver
+        .probe(ProbeContext {
+            entry,
+            hidraw: &mut dev,
+            slot: None,
+        })
+        .expect("probe");
+
+    for brightness in [77, 255] {
+        for led in &mut probed.device.profiles[0].leds {
+            led.set_brightness(brightness).unwrap();
+        }
+        probed
+            .backend
+            .commit(&mut probed.device, &mut dev)
+            .expect("commit");
+        assert!(!probed.device.is_dirty());
+        std::thread::sleep(Duration::from_secs(3));
+    }
+}
+>>>>>>> main

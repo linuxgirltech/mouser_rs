@@ -1,0 +1,53 @@
+# SteelSeries Aerox 5, wired only. Reports itself as "SteelSeries Aerox 5",
+# bcdDevice 1.00.
+#
+# The Aerox 5 Wireless is a different mouse with its own IDs (1854, 185e,
+# 1862 wired; 1852 on 2.4G) and its own rivalcfg profiles. Don't add them
+# here until one has been plugged in and checked.
+#
+# Prior art:
+#   rivalcfg  rivalcfg/devices/aerox5.py, WTFPL. Port from this.
+#             3c6d0de (2024-02-26) fixed the DPI encoding; no test file for
+#             this model upstream, so check DPI on hardware.
+#   libratbag has a `steelseries` driver, but for the older Rival/Sensei
+#             protocol (DeviceVersion 1-3). Not this one, hence `aerox`.
+#
+# Four interfaces, same bus/vid/pid:
+#   iface 0  boot mouse, no report IDs; also has a 5-byte 0xFFC1 field
+#   iface 1  keyboard (0x01), consumer (0x02)
+#   iface 2  page 0xFF00, 64-byte In/Out. Unused, leave alone
+#   iface 3  config: page 0xFFC0 then 0xFFC1, no report IDs,
+#            64-byte In/Out, 514-byte Feature
+# Config node: first usage page is 0xFFC0. Compare exactly: 0xFFC1 also
+# matches iface 0, and 0xFF00 is iface 2 (and what c18 keys on).
+#
+# Every command is one Output report, opcode in byte 0, no checksum, no
+# begin/commit. Sent as 65 bytes with a dummy 0x00 (no report IDs).
+# rivalcfg follows every change with 11 00 (save). Whether unsaved changes
+# survive a replug hasn't been checked.
+#
+#   op    meaning
+#   0x2D  DPI presets, up to 5, 100..18000 step 100, one byte each,
+#         ~x1.2 (0x00..0xD6). Count/selected layout: multidpi_range.py
+#   0x2B  polling: 125 04, 250 03, 500 02, 1000 01 (reversed)
+#   0x21  zone colour: 21 <mask> .. RGB; top 01, middle 02, bottom 04
+#   0x22  rainbow: 22 <zone mask>
+#   0x23  LED brightness, 0..100
+#   0x26  reactive colour (on click)
+#   0x27  startup lighting: <rainbow> <reactive>, each 00/01
+#   0x2A  buttons: 11 slots x 5 bytes. Physical 1-6 (6 = DPI), 7-9 unused,
+#         then scroll up/down. Kinds: disabled 00, DPI 30, keyboard 51,
+#         media 61
+#   0x11  save to flash: 11 00
+#
+# No readback: rivalcfg has no firmware or battery query for this model.
+# Verified 2026-12-17: 0x23 brightness 30 dims the LEDs, via rivalcfg on
+# hidraw26 (iface 3). rivalcfg needs hidapi's `hidraw` module swapped in for
+# `hid`; the default one is libusb and wants /dev/bus/usb. Rest unverified.
+# Access needs data/udev/70-mouser-dev.rules.
+
+[Device]
+Name=SteelSeries Aerox 5
+DeviceMatch=usb:1038:1850
+DeviceType=mouse
+Driver=aerox
