@@ -1872,42 +1872,7 @@ impl<'a> Hidpp20<'a> {
         state: &HostState,
         has_leds: bool,
     ) -> Result<Vec<Profile>> {
-        let info = self.onboard_info(feature)?;
-        let size = info.sector_size;
-        let layout = ProfileLayout {
-            button_count: info.button_count,
-            dpis: state.dpis.clone(),
-            report_rates: state.report_rates.clone(),
-            has_leds,
-        };
-        let directory = self.read_sector(feature, DIRECTORY_SECTOR, size)?;
-        let running = self.current_profile_sector(feature)?;
-        let current_dpi = self.current_dpi_index(feature)?;
-
-        let mut profiles = Vec::new();
-        for (i, entry) in parse_directory(&directory).iter().enumerate() {
-            let index = i as u32;
-            let parsed = self
-                .read_profile_sector(feature, entry.sector, i, &info)
-                .and_then(|sector| profile_from_sector(index, &sector, &layout));
-            let mut profile = match parsed {
-                Ok(profile) => profile,
-                Err(err) if !entry.enabled => {
-                    tracing::debug!(%err, sector = entry.sector, "disabled profile unreadable");
-                    Profile::new(index)
-                }
-                Err(err) => return Err(err),
-            };
-            profile.disabled = !entry.enabled;
-            if entry.sector == running {
-                profile.is_active = true;
-                for resolution in &mut profile.resolutions {
-                    resolution.is_active = resolution.index == u32::from(current_dpi);
-                }
-            }
-            profiles.push(profile);
-        }
-        Ok(profiles)
+        Ok(self.read_onboard(feature, state, has_leds)?.0)
     }
 
     /// [`Hidpp20::read_onboard_profiles`], plus what commit needs to write
@@ -1922,7 +1887,57 @@ impl<'a> Hidpp20<'a> {
         state: &HostState,
         has_leds: bool,
     ) -> Result<(Vec<Profile>, OnboardState)> {
-        todo!()
+        let info = self.onboard_info(feature)?;
+        let size = info.sector_size;
+        let layout = ProfileLayout {
+            button_count: info.button_count,
+            dpis: state.dpis.clone(),
+            report_rates: state.report_rates.clone(),
+            has_leds,
+        };
+        let directory = self.read_sector(feature, DIRECTORY_SECTOR, size)?;
+        let running = self.current_profile_sector(feature)?;
+        let current_dpi = self.current_dpi_index(feature)?;
+
+        let mut profiles = Vec::new();
+        let mut stored = Vec::new();
+        for (i, entry) in parse_directory(&directory).iter().enumerate() {
+            let index = i as u32;
+            // Keep the bytes as well as the profile built from them.
+            let read = self
+                .read_profile_sector(feature, entry.sector, i, &info)
+                .and_then(|bytes| {
+                    profile_from_sector(index, &bytes, &layout).map(|profile| (profile, bytes))
+                });
+            let (mut profile, bytes) = match read {
+                Ok(pair) => pair,
+                Err(err) if !entry.enabled => {
+                    tracing::debug!(%err, sector = entry.sector, "disabled profile unreadable");
+                    (Profile::new(index), Vec::new())
+                }
+                Err(err) => return Err(err),
+            };
+            profile.disabled = !entry.enabled;
+            if entry.sector == running {
+                profile.is_active = true;
+                for resolution in &mut profile.resolutions {
+                    resolution.is_active = resolution.index == u32::from(current_dpi);
+                }
+            }
+            profiles.push(profile);
+            stored.push(StoredProfile {
+                sector: entry.sector,
+                enabled: entry.enabled,
+                bytes,
+            });
+        }
+        let onboard = OnboardState {
+            feature,
+            profiles: stored,
+            running,
+            dpi_index: current_dpi,
+        };
+        Ok((profiles, onboard))
     }
 
     /// `sector`, or the factory copy for directory position `position` if it
