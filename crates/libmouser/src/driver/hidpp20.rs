@@ -322,6 +322,24 @@ pub const ONBOARD_GET_CURRENT_PROFILE: u8 = 0x04;
 /// `[] -> [index]`: the DPI slot the running profile is on now. Moves with
 /// the DPI buttons; the profile's stored default doesn't.
 pub const ONBOARD_GET_CURRENT_DPI_INDEX: u8 = 0x0b;
+
+// Writes. From libratbag's hidpp20.c; none captured yet, since a capture
+// would mean writing. The fake-mouse tests pin what we send; stage 3 (an
+// unchanged rewrite of a disabled G903 profile) checks the mouse agrees.
+
+/// `[sector (BE 2)] -> []`: run that profile now. RAM only, like the
+/// profile button.
+pub const ONBOARD_SET_CURRENT_PROFILE: u8 = 0x03;
+/// `[sector (BE 2), offset (BE 2), length (BE 2)] -> []`: start a write.
+/// Six params, so a long request.
+pub const ONBOARD_MEMORY_ADDR_WRITE: u8 = 0x06;
+/// `[16 bytes] -> []`: the next chunk of the write started above.
+pub const ONBOARD_MEMORY_WRITE: u8 = 0x07;
+/// `[] -> []`: end the write; the mouse commits it to flash.
+pub const ONBOARD_MEMORY_WRITE_END: u8 = 0x08;
+/// `[index] -> []`: move the running profile to that DPI slot. RAM only,
+/// like the DPI buttons.
+pub const ONBOARD_SET_CURRENT_DPI_INDEX: u8 = 0x0c;
 /// Factory copies: profile n's is at `ROM_SECTOR_BASE + n`. Read-only, and
 /// stored without a CRC: `ff ff` sits where one would be.
 pub const ROM_SECTOR_BASE: u16 = 0x0100;
@@ -867,6 +885,312 @@ fn intensity_to_brightness(percent: u8) -> u32 {
         0 => Led::MAX_BRIGHTNESS,
         p => u32::from(p.min(100)) * Led::MAX_BRIGHTNESS / 100,
     }
+}
+
+// --------------------------------------------------------------- encoding ---
+//
+// The inverse of the decoders above, for writing a profile back. Each takes
+// what the sector held (`stored`) as well as what it should hold now: when
+// `stored` already decodes to the new value it comes back untouched, so a
+// profile nobody changed re-encodes to the exact bytes the mouse wrote,
+// unknown bytes and all.
+
+/// The last two bytes of `sector` become the CRC (BE) of the rest, as
+/// [`verify_sector`] checks it. Fewer than 2 bytes is an error.
+pub fn write_crc(sector: &mut [u8]) -> Result<()> {
+    let Some((data, slot)) = sector.split_last_chunk_mut::<2>() else {
+        return Err(Error::invalid(
+            "sector",
+            format!("{} bytes, need at least 2 for the crc", sector.len()),
+        ));
+    };
+    let crc = crc_ccitt(data);
+    *slot = crc.to_be_bytes();
+    Ok(())
+}
+
+/// The code a `90 xx` binding stores for `action`: [`special_for_code`]
+/// backwards. `None` for an action the format has no code for.
+pub fn special_code(action: SpecialAction) -> Option<u8> {
+    use SpecialAction::*;
+    Some(match action {
+        WheelLeft => 0x01,
+        WheelRight => 0x02,
+        ResolutionUp => 0x03,
+        ResolutionDown => 0x04,
+        ResolutionCycleUp => 0x05,
+        ResolutionDefault => 0x06,
+        ResolutionAlternate => 0x07,
+        ProfileUp => 0x08,
+        ProfileDown => 0x09,
+        ProfileCycleUp => 0x0a,
+        SecondMode => 0x0b,
+        BatteryLevel => 0x0c,
+        DoubleClick | WheelUp | WheelDown | RatchetModeSwitch | ResolutionCycleDown
+        | ProfileCycleDown | Unknown => return None,
+    })
+}
+
+/// `action` as a 4-byte binding. Unchanged `stored` if it already decodes to
+/// `action`. Otherwise:
+///
+/// - `None`: `ff ff ff ff`.
+/// - `Button(n)`: `80 01` and a mask with bit n - 1 set; n past 16 is an error.
+/// - `Key`: `80 02 00 usage` if the keycode is on the Keyboard page,
+///   else `80 03 usage (BE 2)` if it's on the Consumer page, else an error.
+///   Some keys are on both (volume up: Keyboard 0x80, Consumer 0xe9); the
+///   Keyboard page wins, so the order of the two lookups matters.
+/// - `Macro`: only the shape [`decode_binding`] makes from a key with
+///   modifiers (modifiers down in bit order, key down, key up, modifiers up
+///   in reverse) becomes `80 02 mods usage`. Any other macro is
+///   `Unsupported`: real macros live in sectors of their own.
+/// - `Special`: `90 code`, keeping `stored`'s last two bytes if it was a
+///   special binding too, else `ff ff`, the commonest filler captured.
+/// - `Unknown`: an error.
+pub fn encode_binding(
+    action: &ButtonAction,
+    stored: [u8; BUTTON_BINDING_LEN],
+) -> Result<[u8; BUTTON_BINDING_LEN]> {
+    if decode_binding(stored) == *action {
+        return Ok(stored);
+    }
+    Ok(match action {
+        ButtonAction::None => [BINDING_DISABLED; BUTTON_BINDING_LEN],
+        ButtonAction::Button(n @ 1..=16) => {
+            let [hi, lo] = (1u16 << (n - 1)).to_be_bytes();
+            [BINDING_HID, HID_MOUSE, hi, lo]
+        }
+        ButtonAction::Button(n) => {
+            return Err(Error::invalid("button", format!("{n}, need 1 to 16")));
+        }
+        ButtonAction::Key(code) => {
+            if let Some(usage) = hid_usage::keyboard_from_keycode(*code) {
+                [BINDING_HID, HID_KEYBOARD, 0, usage]
+            } else if let Some(usage) = hid_usage::consumer_from_keycode(*code) {
+                let [hi, lo] = usage.to_be_bytes();
+                [BINDING_HID, HID_CONSUMER, hi, lo]
+            } else {
+                return Err(Error::invalid(
+                    "key code",
+                    format!("{code:#06x} is on neither the keyboard nor the consumer page"),
+                ));
+            }
+        }
+        ButtonAction::Macro(events) => encode_modified_key(events, action)?,
+        ButtonAction::Special(special) => {
+            let Some(code) = special_code(*special) else {
+                return Err(Error::invalid(
+                    "special action",
+                    format!("{special:?} has no code"),
+                ));
+            };
+            let [filler_hi, filler_lo] = match stored {
+                [BINDING_SPECIAL, _, hi, lo] => [hi, lo],
+                _ => [0xff, 0xff],
+            };
+            [BINDING_SPECIAL, code, filler_hi, filler_lo]
+        }
+        ButtonAction::Unknown => {
+            return Err(Error::invalid(
+                "button action",
+                "unknown, nothing to write".to_owned(),
+            ));
+        }
+    })
+}
+
+const MACRO_SHAPE: &str = "macros other than a key with modifiers";
+
+/// The one macro shape a binding holds: modifiers pressed, then a key. Build
+/// the binding from that and let the decoder judge the rest; if it doesn't
+/// give back `action` exactly, the macro was some other shape.
+fn encode_modified_key(
+    events: &[MacroEvent],
+    action: &ButtonAction,
+) -> Result<[u8; BUTTON_BINDING_LEN]> {
+    let mut modifiers = 0u8;
+    let mut key = None;
+    for event in events.iter().take_while(|event| event.pressed) {
+        let Some(usage) = hid_usage::keyboard_from_keycode(event.keycode) else {
+            return Err(Error::Unsupported(MACRO_SHAPE));
+        };
+        match usage.checked_sub(MODIFIER_USAGE_BASE) {
+            Some(bit @ 0..8) => modifiers |= 1 << bit,
+            _ => {
+                key = Some(usage);
+                break;
+            }
+        }
+    }
+    let Some(usage) = key else {
+        return Err(Error::Unsupported(MACRO_SHAPE));
+    };
+    let binding = [BINDING_HID, HID_KEYBOARD, modifiers, usage];
+    if decode_binding(binding) == *action {
+        Ok(binding)
+    } else {
+        Err(Error::Unsupported(MACRO_SHAPE))
+    }
+}
+
+/// `led` as an 11-byte record. Unchanged `stored` if [`decode_led`] already
+/// reads it as `led`'s mode, colour, duration and brightness. Otherwise the
+/// mode's layout, unused bytes 0:
+///
+/// - `Off`: all zero.
+/// - `On`: `01 r g b`.
+/// - `Cycle`: `03`, 5 zero bytes, period (BE 2), intensity.
+/// - `Breathing`: `0a r g b`, period (BE 2), waveform, intensity. The
+///   waveform is `stored`'s if that was breathing too, else 0.
+///
+/// Intensity is brightness as a percentage, rounded to nearest. 0 is never
+/// written: the mouse's 0 means "unset" and reads back as full, so a
+/// brightness that rounds to 0 is written as 1.
+pub fn encode_led(led: &Led, stored: &[u8; LED_LEN]) -> Result<[u8; LED_LEN]> {
+    let was = decode_led(led.index, stored);
+    // Not `was == *led`: that would compare is_dirty and the modes list too.
+    if was.mode == led.mode
+        && was.color == led.color
+        && was.effect_duration == led.effect_duration
+        && was.brightness == led.brightness
+    {
+        return Ok(*stored);
+    }
+
+    let channel = |value: u32| {
+        u8::try_from(value).map_err(|_| Error::invalid("led colour", format!("{value}, past 255")))
+    };
+    let [r, g, b] = [
+        channel(led.color.red)?,
+        channel(led.color.green)?,
+        channel(led.color.blue)?,
+    ];
+    let period = led.effect_duration.min(Led::MAX_EFFECT_DURATION) as u16;
+    let [period_hi, period_lo] = period.to_be_bytes();
+    let intensity = brightness_to_intensity(led.brightness);
+
+    let mut record = [0u8; LED_LEN];
+    match led.mode {
+        LedMode::Off => {}
+        LedMode::On => record[..4].copy_from_slice(&[LED_MODE_ON, r, g, b]),
+        LedMode::Cycle => {
+            record[0] = LED_MODE_CYCLE;
+            record[6..9].copy_from_slice(&[period_hi, period_lo, intensity]);
+        }
+        LedMode::Breathing => {
+            let waveform = match stored {
+                [LED_MODE_BREATHING, _, _, _, _, _, waveform, ..] => *waveform,
+                _ => 0,
+            };
+            record[..8].copy_from_slice(&[
+                LED_MODE_BREATHING,
+                r,
+                g,
+                b,
+                period_hi,
+                period_lo,
+                waveform,
+                intensity,
+            ]);
+        }
+    }
+    Ok(record)
+}
+
+/// 0..=255 to the nearest percent, never 0: the mouse reads 0 as "unset",
+/// which lights it fully, the opposite of what a dim LED asked for.
+fn brightness_to_intensity(brightness: u32) -> u8 {
+    let max = Led::MAX_BRIGHTNESS;
+    let percent = (brightness.min(max) * 100 + max / 2) / max;
+    percent.max(1) as u8
+}
+
+/// `stored` with `profile`'s settings written over it, CRC recomputed.
+/// Only what the API can change is touched: report rate, the DPI slots (a
+/// disabled one as 0), which slot is the default, angle snapping (left alone
+/// at -1), the first `profile.buttons.len()` bindings and the first
+/// `profile.leds.len()` LED records. Everything else, the name, power
+/// settings, G-shift bindings and LEDs included, stays as stored. So an
+/// unchanged profile gives back exactly `stored`. Which slot is active isn't
+/// stored at all: that's [`Hidpp20::set_current_dpi_index`]'s. With no
+/// resolution marked default, the stored default stays.
+///
+/// Errors if `stored` is too short for what's written, or a value doesn't
+/// encode: a rate [`hz_to_interval`] refuses, a DPI past `u16`, a
+/// `Dpi::Separate` (the format keeps one value per slot), a button or LED
+/// its encoder refuses.
+pub fn patch_profile(stored: &[u8], profile: &Profile) -> Result<Vec<u8>> {
+    let resolutions = profile.resolutions.len();
+    let buttons = profile.buttons.len();
+    let leds = profile.leds.len();
+    // More than the format has slots for would spill into the next field.
+    if resolutions > PROFILE_DPI_SLOTS || buttons > PROFILE_BUTTON_SLOTS || leds > PROFILE_LED_SLOTS
+    {
+        return Err(Error::invalid(
+            "profile",
+            format!(
+                "{resolutions} resolutions, {buttons} buttons, {leds} leds; \
+                 the sector holds {PROFILE_DPI_SLOTS}, {PROFILE_BUTTON_SLOTS}, {PROFILE_LED_SLOTS}"
+            ),
+        ));
+    }
+    let buttons_end = PROFILE_BUTTONS + BUTTON_BINDING_LEN * buttons;
+    let leds_end = PROFILE_LEDS + LED_LEN * leds;
+    let mut data_end = PROFILE_ANGLE_SNAPPING + 1;
+    if buttons > 0 {
+        data_end = data_end.max(buttons_end);
+    }
+    if leds > 0 {
+        data_end = data_end.max(leds_end);
+    }
+    if stored.len() < data_end + 2 {
+        return Err(Error::invalid(
+            "profile sector",
+            format!("{} bytes, need {}", stored.len(), data_end + 2),
+        ));
+    }
+
+    let mut sector = stored.to_vec();
+    sector[PROFILE_REPORT_RATE] = hz_to_interval(profile.report_rate)?;
+
+    for (slot, resolution) in profile.resolutions.iter().enumerate() {
+        let dpi = match resolution.dpi {
+            _ if resolution.is_disabled => 0,
+            Dpi::Single(dpi) => u16::try_from(dpi)
+                .map_err(|_| Error::invalid("dpi", format!("{dpi}, past {}", u16::MAX)))?,
+            Dpi::Separate { .. } => {
+                return Err(Error::invalid(
+                    "dpi",
+                    "separate x and y; the sector holds one value per slot".to_owned(),
+                ));
+            }
+        };
+        let at = PROFILE_DPI + 2 * slot;
+        sector[at..at + 2].copy_from_slice(&dpi.to_le_bytes());
+    }
+    // The active slot is RAM, set_current_dpi_index's; only the default is stored.
+    if let Some(slot) = profile.resolutions.iter().position(|r| r.is_default) {
+        sector[PROFILE_DEFAULT_DPI] = slot as u8;
+    }
+    if let snapping @ (0 | 1) = profile.angle_snapping {
+        sector[PROFILE_ANGLE_SNAPPING] = snapping as u8;
+    }
+
+    if buttons > 0 {
+        let (bindings, _) = sector[PROFILE_BUTTONS..buttons_end].as_chunks_mut();
+        for (button, binding) in profile.buttons.iter().zip(bindings) {
+            *binding = encode_binding(&button.action, *binding)?;
+        }
+    }
+    if leds > 0 {
+        let (records, _) = sector[PROFILE_LEDS..leds_end].as_chunks_mut();
+        for (led, record) in profile.leds.iter().zip(records) {
+            *record = encode_led(led, record)?;
+        }
+    }
+
+    write_crc(&mut sector)?;
+    Ok(sector)
 }
 
 /// What turning a profile sector into a [`Profile`] needs that the sector
@@ -1428,6 +1752,113 @@ impl<'a> Hidpp20<'a> {
             offset += 16;
         }
         Ok(bytes)
+    }
+
+    /// Run the profile at `sector` now. RAM only. `feature` is the device's
+    /// index for [`FEATURE_ONBOARD_PROFILES`].
+    pub fn set_current_profile(&mut self, feature: u8, sector: u16) -> Result<()> {
+        let [hi, lo] = sector.to_be_bytes();
+        let msg = Message::short(
+            self.device_index,
+            feature,
+            ONBOARD_SET_CURRENT_PROFILE,
+            &[hi, lo],
+        )?;
+        self.request(&msg)?;
+        Ok(())
+    }
+
+    /// Move the running profile to DPI slot `index`. RAM only.
+    pub fn set_current_dpi_index(&mut self, feature: u8, index: u8) -> Result<()> {
+        let msg = Message::short(
+            self.device_index,
+            feature,
+            ONBOARD_SET_CURRENT_DPI_INDEX,
+            &[index],
+        )?;
+        self.request(&msg)?;
+        Ok(())
+    }
+
+    /// Start writing `length` bytes at `offset` in `sector`.
+    pub fn memory_write_start(
+        &mut self,
+        feature: u8,
+        sector: u16,
+        offset: u16,
+        length: u16,
+    ) -> Result<()> {
+        let [sector_hi, sector_lo] = sector.to_be_bytes();
+        let [offset_hi, offset_lo] = offset.to_be_bytes();
+        let [length_hi, length_lo] = length.to_be_bytes();
+        // Six params: one more than a short report's three can carry.
+        let msg = Message::long(
+            self.device_index,
+            feature,
+            ONBOARD_MEMORY_ADDR_WRITE,
+            &[
+                sector_hi, sector_lo, offset_hi, offset_lo, length_hi, length_lo,
+            ],
+        )?;
+        self.request(&msg)?;
+        Ok(())
+    }
+
+    /// The next 16 bytes of the write.
+    pub fn memory_write(&mut self, feature: u8, chunk: &[u8; MEMORY_CHUNK_LEN]) -> Result<()> {
+        let msg = Message::long(self.device_index, feature, ONBOARD_MEMORY_WRITE, chunk)?;
+        self.request(&msg)?;
+        Ok(())
+    }
+
+    /// End the write; the mouse commits it to flash.
+    pub fn memory_write_end(&mut self, feature: u8) -> Result<()> {
+        let msg = Message::short(self.device_index, feature, ONBOARD_MEMORY_WRITE_END, &[])?;
+        self.request(&msg)?;
+        Ok(())
+    }
+
+    /// Write all of `bytes` to `sector` from offset 0, then read it back:
+    /// a mismatch is an error. `bytes` is the whole sector, CRC included;
+    /// its length is the length sent. Written in 16-byte chunks, the last
+    /// padded with zeros, as libratbag does (unverified until stage 3).
+    /// Fewer than 16 bytes is an error before anything is sent. A refused
+    /// chunk stops the write without sending the end. Whether the mouse then
+    /// drops what it had is a stage 3 question; either way the read-back of
+    /// a later write, or a reload, says what's really there.
+    pub fn write_sector(&mut self, feature: u8, sector: u16, bytes: &[u8]) -> Result<()> {
+        let length = match u16::try_from(bytes.len()) {
+            Ok(length) if usize::from(length) >= MEMORY_CHUNK_LEN => length,
+            _ => {
+                return Err(Error::invalid(
+                    "sector write",
+                    format!("{} bytes, need 16 to {}", bytes.len(), u16::MAX),
+                ));
+            }
+        };
+        self.memory_write_start(feature, sector, 0, length)?;
+        for piece in bytes.chunks(MEMORY_CHUNK_LEN) {
+            let mut chunk = [0u8; MEMORY_CHUNK_LEN];
+            chunk[..piece.len()].copy_from_slice(piece);
+            // A refusal returns here, before the end: nothing tells the
+            // mouse to commit a half-sent sector.
+            self.memory_write(feature, &chunk)?;
+        }
+        self.memory_write_end(feature)?;
+
+        // Accepted isn't the same as stored. Unchecked: every byte is
+        // compared, so the CRC check would add nothing.
+        let back = self.read_sector_unchecked(feature, sector, length)?;
+        match back.iter().zip(bytes).position(|(got, sent)| got != sent) {
+            None => Ok(()),
+            Some(at) => Err(Error::invalid(
+                "sector write",
+                format!(
+                    "sector {sector:#06x} reads back {:#04x} at byte {at}, wrote {:#04x}",
+                    back[at], bytes[at]
+                ),
+            )),
+        }
     }
 
     /// Every profile the directory lists, in order. The running one is

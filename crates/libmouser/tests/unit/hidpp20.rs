@@ -1799,6 +1799,7 @@ mod onboard {
     const KEY_PAGEUP: u32 = 104;
     const KEY_PAGEDOWN: u32 = 109;
     const KEY_VOLUMEUP: u32 = 115;
+    const KEY_PLAYPAUSE: u32 = 164;
 
     /// The 4-byte binding in slot `n` of a profile sector.
     fn binding(sector: &[u8], n: usize) -> [u8; 4] {
@@ -2688,5 +2689,782 @@ mod onboard {
             .commit(&mut device, &mut node)
             .unwrap();
         assert!(quiet.join().unwrap());
+    }
+
+    // ======================================================== writing ====
+
+    /// Byte positions where `a` and `b` differ.
+    fn changed(a: &[u8], b: &[u8]) -> Vec<usize> {
+        assert_eq!(a.len(), b.len());
+        (0..a.len()).filter(|&i| a[i] != b[i]).collect()
+    }
+
+    /// Every captured profile and directory sector, named.
+    fn captured_sectors() -> [(&'static str, &'static [u8]); 4] {
+        [
+            ("G502 directory", &G502_DIRECTORY),
+            ("G502 profile 1", &G502_PROFILE_1),
+            ("G903 directory", &G903_DIRECTORY),
+            ("G903 profile 1", &G903_PROFILE_1),
+        ]
+    }
+
+    fn g903_layout() -> ProfileLayout {
+        ProfileLayout {
+            button_count: 12,
+            ..g502_layout()
+        }
+    }
+
+    fn led(mode: LedMode, color: Color, duration: u32, brightness: u32) -> Led {
+        let mut led = Led::new(0, LED_MODES.map(|m| m as u32).to_vec(), ColorDepth::Rgb888);
+        led.mode = mode;
+        led.color = color;
+        led.effect_duration = duration;
+        led.brightness = brightness;
+        led
+    }
+
+    // write_crc
+
+    #[test]
+    fn write_crc_puts_back_every_captured_crc() {
+        for (name, sector) in captured_sectors() {
+            let mut bytes = sector.to_vec();
+            let n = bytes.len();
+            bytes[n - 2..].copy_from_slice(&[0x00, 0x00]);
+            write_crc(&mut bytes).unwrap();
+            assert_eq!(bytes, sector, "{name}");
+        }
+    }
+
+    #[test]
+    fn write_crc_over_nothing_is_ffff() {
+        let mut bytes = [0x00, 0x00];
+        write_crc(&mut bytes).unwrap();
+        assert_eq!(bytes, [0xff, 0xff]);
+    }
+
+    #[test]
+    fn write_crc_needs_two_bytes() {
+        assert!(write_crc(&mut [0x00]).is_err());
+        assert!(write_crc(&mut []).is_err());
+    }
+
+    // special_code
+
+    #[test]
+    fn special_code_matches_the_wire_table() {
+        use SpecialAction::*;
+        // libratbag hidpp20_profiles_specials[], plus 0x0c which it lacks
+        for (action, code) in [
+            (WheelLeft, 0x01),
+            (WheelRight, 0x02),
+            (ResolutionUp, 0x03),
+            (ResolutionDown, 0x04),
+            (ResolutionCycleUp, 0x05),
+            (ResolutionDefault, 0x06),
+            (ResolutionAlternate, 0x07),
+            (ProfileUp, 0x08),
+            (ProfileDown, 0x09),
+            (ProfileCycleUp, 0x0a),
+            (SecondMode, 0x0b),
+            (BatteryLevel, 0x0c),
+        ] {
+            assert_eq!(special_code(action), Some(code), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn an_action_with_no_code_has_none() {
+        use SpecialAction::*;
+        for action in [
+            Unknown,
+            DoubleClick,
+            WheelUp,
+            WheelDown,
+            RatchetModeSwitch,
+            ResolutionCycleDown,
+            ProfileCycleDown,
+        ] {
+            assert_eq!(special_code(action), None, "{action:?}");
+        }
+    }
+
+    // encode_binding
+
+    #[test]
+    fn every_captured_binding_reencodes_to_itself() {
+        for (name, sector) in [("G502", &G502_PROFILE_1[..]), ("G903", &G903_PROFILE_1[..])] {
+            for n in 0..16 {
+                let stored = binding(sector, n);
+                let action = decode_binding(stored);
+                assert_eq!(
+                    encode_binding(&action, stored).unwrap(),
+                    stored,
+                    "{name} slot {n}: {action:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_stored_macro_survives_as_unknown() {
+        // Not decoded, so Unknown; writing Unknown back must not touch it.
+        let stored = [0x00, 0x03, 0x00, 0x10];
+        assert_eq!(
+            encode_binding(&ButtonAction::Unknown, stored).unwrap(),
+            stored
+        );
+    }
+
+    #[test]
+    fn unknown_onto_anything_else_is_an_error() {
+        assert!(encode_binding(&ButtonAction::Unknown, [0xff; 4]).is_err());
+    }
+
+    #[test]
+    fn none_is_four_ffs() {
+        assert_eq!(
+            encode_binding(&ButtonAction::None, [0x80, 0x01, 0x00, 0x01]).unwrap(),
+            [0xff; 4]
+        );
+    }
+
+    #[test]
+    fn a_button_is_its_mask_big_endian() {
+        let enc = |n| encode_binding(&ButtonAction::Button(n), [0xff; 4]);
+        assert_eq!(enc(1).unwrap(), [0x80, 0x01, 0x00, 0x01]);
+        assert_eq!(enc(5).unwrap(), [0x80, 0x01, 0x00, 0x10]);
+        assert_eq!(enc(9).unwrap(), [0x80, 0x01, 0x01, 0x00]);
+        assert_eq!(enc(16).unwrap(), [0x80, 0x01, 0x80, 0x00]);
+        assert!(enc(17).is_err(), "16 bits");
+        assert!(enc(0).is_err(), "buttons count from 1");
+    }
+
+    #[test]
+    fn a_keyboard_key_is_page_7() {
+        assert_eq!(
+            encode_binding(&ButtonAction::Key(KEY_A), [0xff; 4]).unwrap(),
+            [0x80, 0x02, 0x00, 0x04]
+        );
+    }
+
+    #[test]
+    fn a_key_only_the_consumer_page_has_is_page_c_big_endian() {
+        assert_eq!(
+            encode_binding(&ButtonAction::Key(KEY_PLAYPAUSE), [0xff; 4]).unwrap(),
+            [0x80, 0x03, 0x00, 0xcd]
+        );
+    }
+
+    #[test]
+    fn a_key_on_both_pages_takes_the_keyboard_page() {
+        // Volume up is usage 0x80 on the Keyboard page and 0xe9 on Consumer.
+        assert_eq!(
+            encode_binding(&ButtonAction::Key(KEY_VOLUMEUP), [0xff; 4]).unwrap(),
+            [0x80, 0x02, 0x00, 0x80]
+        );
+    }
+
+    #[test]
+    fn a_key_on_neither_page_is_an_error() {
+        assert!(encode_binding(&ButtonAction::Key(0xffff), [0xff; 4]).is_err());
+    }
+
+    #[test]
+    fn a_key_with_modifiers_encodes_back_to_one_binding() {
+        let enc = |a: ButtonAction| encode_binding(&a, [0xff; 4]).unwrap();
+        // As the G502 stores it: 80 02 08 4e.
+        assert_eq!(
+            enc(tap_with(&[KEY_LEFTMETA], KEY_PAGEDOWN)),
+            [0x80, 0x02, 0x08, 0x4e]
+        );
+        assert_eq!(
+            enc(tap_with(&[KEY_LEFTCTRL], KEY_C)),
+            [0x80, 0x02, 0x01, 0x06]
+        );
+        assert_eq!(
+            enc(tap_with(&[KEY_LEFTCTRL, KEY_LEFTALT], KEY_A)),
+            [0x80, 0x02, 0x05, 0x04]
+        );
+    }
+
+    #[test]
+    fn any_other_macro_is_unsupported() {
+        use MacroEvent as E;
+        let macros = [
+            // Two taps.
+            vec![
+                E::press(KEY_A),
+                E::release(KEY_A),
+                E::press(KEY_C),
+                E::release(KEY_C),
+            ],
+            // Modifiers released in the order pressed.
+            vec![
+                E::press(KEY_LEFTCTRL),
+                E::press(KEY_LEFTALT),
+                E::press(KEY_A),
+                E::release(KEY_A),
+                E::release(KEY_LEFTCTRL),
+                E::release(KEY_LEFTALT),
+            ],
+            // Modifiers pressed out of bit order.
+            vec![
+                E::press(KEY_LEFTALT),
+                E::press(KEY_LEFTCTRL),
+                E::press(KEY_A),
+                E::release(KEY_A),
+                E::release(KEY_LEFTCTRL),
+                E::release(KEY_LEFTALT),
+            ],
+            // A held key that isn't a modifier.
+            vec![
+                E::press(KEY_A),
+                E::press(KEY_C),
+                E::release(KEY_C),
+                E::release(KEY_A),
+            ],
+            // Nothing.
+            vec![],
+        ];
+        for events in macros {
+            let result = encode_binding(&ButtonAction::Macro(events.clone()), [0xff; 4]);
+            assert!(
+                matches!(result, Err(Error::Unsupported(_))),
+                "{events:?}: {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_special_keeps_the_stored_specials_last_two_bytes() {
+        let up = ButtonAction::Special(SpecialAction::ResolutionUp);
+        assert_eq!(
+            encode_binding(&up, [0x90, 0x07, 0xff, 0x00]).unwrap(),
+            [0x90, 0x03, 0xff, 0x00]
+        );
+        assert_eq!(
+            encode_binding(&up, [0x90, 0x04, 0x00, 0x00]).unwrap(),
+            [0x90, 0x03, 0x00, 0x00]
+        );
+    }
+
+    #[test]
+    fn a_special_over_another_kind_gets_ff_ff() {
+        let up = ButtonAction::Special(SpecialAction::ResolutionUp);
+        assert_eq!(
+            encode_binding(&up, [0x80, 0x01, 0x00, 0x01]).unwrap(),
+            [0x90, 0x03, 0xff, 0xff]
+        );
+    }
+
+    #[test]
+    fn a_special_with_no_code_is_an_error() {
+        let action = ButtonAction::Special(SpecialAction::RatchetModeSwitch);
+        assert!(encode_binding(&action, [0xff; 4]).is_err());
+    }
+
+    // encode_led
+
+    #[test]
+    fn every_captured_led_reencodes_to_itself() {
+        for (name, sector) in [("G502", &G502_PROFILE_1[..]), ("G903", &G903_PROFILE_1[..])] {
+            for offset in [208, 219, 230, 241] {
+                let stored = led_at(sector, offset);
+                let decoded = decode_led(0, &stored);
+                assert_eq!(
+                    encode_led(&decoded, &stored).unwrap(),
+                    stored,
+                    "{name} @{offset}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn off_is_all_zero() {
+        let off = led(LedMode::Off, Color::default(), 0, 0);
+        assert_eq!(
+            encode_led(&off, &led_at(&G502_PROFILE_1, 208)).unwrap(),
+            [0x00; 11]
+        );
+    }
+
+    #[test]
+    fn on_is_its_colour() {
+        let on = led(LedMode::On, Color::new(255, 0, 0), 0, 255);
+        assert_eq!(
+            encode_led(&on, &[0x00; 11]).unwrap(),
+            [0x01, 0xff, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0]
+        );
+    }
+
+    #[test]
+    fn cycle_is_period_big_endian_then_intensity() {
+        let cycle = led(LedMode::Cycle, Color::default(), 5000, 255);
+        assert_eq!(
+            encode_led(&cycle, &[0x00; 11]).unwrap(),
+            [0x03, 0, 0, 0, 0, 0, 0x13, 0x88, 0x64, 0, 0]
+        );
+    }
+
+    #[test]
+    fn breathing_is_colour_period_waveform_intensity() {
+        let breathing = led(LedMode::Breathing, Color::new(0, 220, 255), 8000, 127);
+        assert_eq!(
+            encode_led(&breathing, &[0x00; 11]).unwrap(),
+            [0x0a, 0x00, 0xdc, 0xff, 0x1f, 0x40, 0x00, 0x32, 0, 0, 0]
+        );
+    }
+
+    #[test]
+    fn breathing_keeps_a_stored_breathing_waveform() {
+        let stored = [0x0a, 0x00, 0x00, 0x00, 0x0f, 0xa0, 0x02, 0x64, 0, 0, 0];
+        let breathing = led(LedMode::Breathing, Color::new(9, 9, 9), 4000, 255);
+        assert_eq!(encode_led(&breathing, &stored).unwrap()[6], 0x02);
+    }
+
+    #[test]
+    fn brightness_is_rounded_to_the_nearest_percent() {
+        let pct =
+            |b| encode_led(&led(LedMode::Cycle, Color::default(), 1000, b), &[0; 11]).unwrap()[8];
+        assert_eq!(pct(255), 100);
+        assert_eq!(pct(128), 50); // 50.2
+        assert_eq!(pct(127), 50); // 49.8
+        assert_eq!(pct(64), 25); // 25.1
+        assert_eq!(pct(3), 1); // 1.2
+    }
+
+    #[test]
+    fn a_brightness_that_rounds_to_zero_is_written_as_one() {
+        // 0 reads back as full; 1 is the dimmest the format can say.
+        let pct =
+            |b| encode_led(&led(LedMode::Cycle, Color::default(), 1000, b), &[0; 11]).unwrap()[8];
+        assert_eq!(pct(1), 1);
+        assert_eq!(pct(0), 1);
+    }
+
+    // patch_profile
+
+    fn g502_profile() -> Profile {
+        profile_from_sector(0, &G502_PROFILE_1, &g502_layout()).unwrap()
+    }
+
+    fn g903_profile() -> Profile {
+        profile_from_sector(0, &G903_PROFILE_1, &g903_layout()).unwrap()
+    }
+
+    #[test]
+    fn an_unchanged_profile_patches_to_exactly_the_stored_bytes() {
+        // The test the rest rests on: no change means no new bytes, so
+        // nothing gets written and nothing unknown gets disturbed.
+        assert_eq!(
+            patch_profile(&G502_PROFILE_1, &g502_profile()).unwrap(),
+            G502_PROFILE_1
+        );
+        assert_eq!(
+            patch_profile(&G903_PROFILE_1, &g903_profile()).unwrap(),
+            G903_PROFILE_1
+        );
+    }
+
+    #[test]
+    fn the_active_slot_is_not_stored() {
+        let mut profile = g502_profile();
+        profile.set_active_resolution(4).unwrap();
+        assert_eq!(
+            patch_profile(&G502_PROFILE_1, &profile).unwrap(),
+            G502_PROFILE_1
+        );
+    }
+
+    #[test]
+    fn a_dpi_change_touches_its_slot_and_the_crc_only() {
+        let mut profile = g502_profile();
+        profile.resolutions[0].set_dpi(Dpi::Single(200)).unwrap();
+        let patched = patch_profile(&G502_PROFILE_1, &profile).unwrap();
+        assert_eq!(changed(&G502_PROFILE_1, &patched), [3, 4, 254, 255]);
+        assert_eq!(patched[3..5], [0xc8, 0x00], "200, little-endian");
+        assert!(verify_sector(&patched).is_ok());
+    }
+
+    #[test]
+    fn a_default_change_touches_byte_1() {
+        let mut profile = g502_profile();
+        profile.set_default_resolution(3).unwrap();
+        let patched = patch_profile(&G502_PROFILE_1, &profile).unwrap();
+        assert_eq!(patched[1], 3);
+        assert!(
+            changed(&G502_PROFILE_1, &patched)
+                .iter()
+                .all(|&i| i == 1 || i >= 254)
+        );
+    }
+
+    #[test]
+    fn a_report_rate_change_stores_the_interval() {
+        let mut profile = g502_profile();
+        profile.set_report_rate(500).unwrap();
+        let patched = patch_profile(&G502_PROFILE_1, &profile).unwrap();
+        assert_eq!(patched[0], 0x02, "500 Hz is 2 ms");
+        assert!(
+            changed(&G502_PROFILE_1, &patched)
+                .iter()
+                .all(|&i| i == 0 || i >= 254)
+        );
+    }
+
+    #[test]
+    fn angle_snapping_is_written_when_set_and_left_alone_at_minus_one() {
+        let mut profile = g903_profile();
+        profile.angle_snapping = 1;
+        let patched = patch_profile(&G903_PROFILE_1, &profile).unwrap();
+        assert_eq!(patched[17], 0x01);
+        assert_eq!(changed(&G903_PROFILE_1, &patched)[0], 17);
+        // The G502's ff stays ff: -1 means "no such setting", not "off".
+        assert_eq!(
+            patch_profile(&G502_PROFILE_1, &g502_profile()).unwrap()[17],
+            0xff
+        );
+    }
+
+    #[test]
+    fn a_disabled_slot_is_written_as_zero() {
+        let mut profile = g502_profile();
+        profile.resolutions[2].is_disabled = true;
+        let patched = patch_profile(&G502_PROFILE_1, &profile).unwrap();
+        assert_eq!(patched[7..9], [0x00, 0x00]);
+    }
+
+    #[test]
+    fn a_button_change_touches_only_its_binding() {
+        let mut profile = g502_profile();
+        profile.buttons[6]
+            .set_action(ButtonAction::Key(KEY_A))
+            .unwrap();
+        let patched = patch_profile(&G502_PROFILE_1, &profile).unwrap();
+        assert_eq!(patched[56..60], [0x80, 0x02, 0x00, 0x04]);
+        assert!(
+            changed(&G502_PROFILE_1, &patched)
+                .iter()
+                .all(|&i| (56..60).contains(&i) || i >= 254)
+        );
+    }
+
+    #[test]
+    fn an_led_change_touches_only_its_record() {
+        let mut profile = g502_profile();
+        profile.leds[1].set_mode(LedMode::On).unwrap();
+        profile.leds[1].set_color(Color::new(255, 0, 0)).unwrap();
+        let patched = patch_profile(&G502_PROFILE_1, &profile).unwrap();
+        assert_eq!(
+            patched[219..230],
+            [0x01, 0xff, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0]
+        );
+        assert!(
+            changed(&G502_PROFILE_1, &patched)
+                .iter()
+                .all(|&i| (219..230).contains(&i) || i >= 254)
+        );
+    }
+
+    #[test]
+    fn the_g903s_crc_goes_at_253() {
+        let mut profile = g903_profile();
+        profile.resolutions[0].set_dpi(Dpi::Single(200)).unwrap();
+        let patched = patch_profile(&G903_PROFILE_1, &profile).unwrap();
+        assert_eq!(patched.len(), 255);
+        assert!(verify_sector(&patched).is_ok());
+        assert_eq!(changed(&G903_PROFILE_1, &patched), [3, 4, 253, 254]);
+    }
+
+    #[test]
+    fn what_doesnt_encode_is_an_error() {
+        let mut rate = g502_profile();
+        rate.report_rate = 300;
+        assert!(
+            patch_profile(&G502_PROFILE_1, &rate).is_err(),
+            "no 300 Hz interval"
+        );
+
+        let mut big = g502_profile();
+        big.resolutions[0].dpi = Dpi::Single(70_000);
+        assert!(patch_profile(&G502_PROFILE_1, &big).is_err(), "past u16");
+
+        let mut xy = g502_profile();
+        xy.resolutions[0].dpi = Dpi::Separate { x: 800, y: 1600 };
+        assert!(
+            patch_profile(&G502_PROFILE_1, &xy).is_err(),
+            "one value per slot"
+        );
+
+        let mut button = g502_profile();
+        button.buttons[0].action = ButtonAction::Unknown;
+        assert!(
+            patch_profile(&G502_PROFILE_1, &button).is_err(),
+            "Unknown over a button"
+        );
+    }
+
+    #[test]
+    fn a_stored_sector_too_short_is_an_error_not_a_panic() {
+        assert!(patch_profile(&G502_PROFILE_1[..100], &g502_profile()).is_err());
+        assert!(patch_profile(&[], &g502_profile()).is_err());
+    }
+
+    // --- the write protocol, against a fake mouse with writable flash ---
+
+    /// What a [`flash_responder`] saw and ended up holding.
+    struct FlashLog {
+        requests: Vec<Vec<u8>>,
+        flash: Vec<(u16, Vec<u8>)>,
+    }
+
+    /// A mouse whose flash takes writes: start, chunks and end land in
+    /// `flash`; `memoryRead` serves it. `corrupt` flips a byte as the end
+    /// commits it, like a write that didn't take. `refuse` is the index of a
+    /// `memoryWrite` to answer with error 2.
+    fn flash_responder(
+        mouse: UnixDatagram,
+        mut flash: Vec<(u16, Vec<u8>)>,
+        corrupt: bool,
+        refuse: Option<usize>,
+    ) -> thread::JoinHandle<FlashLog> {
+        thread::spawn(move || {
+            mouse.set_read_timeout(Some(SECTOR_QUIET)).unwrap();
+            let mut requests = Vec::new();
+            let mut pending: Option<(u16, usize, usize, Vec<u8>)> = None;
+            let mut chunks = 0;
+            let mut buf = [0u8; 64];
+            while let Ok(n) = mouse.recv(&mut buf) {
+                let req = buf[..n].to_vec();
+                let answer = match req[3] >> 4 {
+                    0x06 => {
+                        let sector = u16::from_be_bytes([req[4], req[5]]);
+                        let offset = usize::from(u16::from_be_bytes([req[6], req[7]]));
+                        let length = usize::from(u16::from_be_bytes([req[8], req[9]]));
+                        pending = Some((sector, offset, length, Vec::new()));
+                        reply(&req, &[])
+                    }
+                    0x07 if refuse == Some(chunks) => {
+                        chunks += 1;
+                        error_reply(&req, 0x02)
+                    }
+                    0x07 => {
+                        chunks += 1;
+                        pending.as_mut().unwrap().3.extend_from_slice(&req[4..20]);
+                        reply(&req, &[])
+                    }
+                    0x08 => {
+                        let (sector, offset, length, mut data) = pending.take().unwrap();
+                        data.truncate(length);
+                        if corrupt {
+                            data[0] ^= 0xff;
+                        }
+                        let slot = match flash.iter_mut().find(|(s, _)| *s == sector) {
+                            Some((_, bytes)) => bytes,
+                            None => {
+                                flash.push((sector, vec![0; offset + length]));
+                                &mut flash.last_mut().unwrap().1
+                            }
+                        };
+                        slot[offset..offset + length].copy_from_slice(&data);
+                        reply(&req, &[])
+                    }
+                    0x05 => {
+                        let sector = u16::from_be_bytes([req[4], req[5]]);
+                        let offset = usize::from(u16::from_be_bytes([req[6], req[7]]));
+                        let chunk = flash
+                            .iter()
+                            .find(|(s, _)| *s == sector)
+                            .and_then(|(_, bytes)| bytes.get(offset..offset + 16));
+                        match chunk {
+                            Some(chunk) => reply(&req, chunk),
+                            None => error_reply(&req, 0x02),
+                        }
+                    }
+                    _ => error_reply(&req, 0x07),
+                };
+                mouse.send(&answer).unwrap();
+                requests.push(req);
+            }
+            FlashLog { requests, flash }
+        })
+    }
+
+    fn function(req: &[u8]) -> u8 {
+        req[3] >> 4
+    }
+
+    #[test]
+    fn set_current_profile_is_function_3_with_the_sector_big_endian() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let device = answer_once(mouse, &[]);
+        Hidpp20::new(&mut node, DEVICE_INDEX_WIRED)
+            .set_current_profile(G502_ONBOARD_INDEX, 0x0002)
+            .unwrap();
+        let seen = device.join().unwrap();
+        assert_eq!(seen[..3], [0x10, 0xff, 0x0c]);
+        assert_eq!(function(&seen), 0x03);
+        assert_eq!(seen[4..6], [0x00, 0x02]);
+    }
+
+    #[test]
+    fn set_current_dpi_index_is_function_12() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let device = answer_once(mouse, &[]);
+        Hidpp20::new(&mut node, DEVICE_INDEX_WIRED)
+            .set_current_dpi_index(G903_ONBOARD_INDEX, 3)
+            .unwrap();
+        let seen = device.join().unwrap();
+        assert_eq!(seen[..3], [0x10, 0xff, 0x08]);
+        assert_eq!(function(&seen), 0x0c);
+        assert_eq!(seen[4], 3);
+    }
+
+    #[test]
+    fn memory_write_start_is_long_with_sector_offset_and_length_big_endian() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let device = answer_once(mouse, &[]);
+        Hidpp20::new(&mut node, DEVICE_INDEX_WIRED)
+            .memory_write_start(G903_ONBOARD_INDEX, 0x0005, 0x0000, 255)
+            .unwrap();
+        let seen = device.join().unwrap();
+        assert_eq!(seen.len(), 20, "long report");
+        assert_eq!(seen[..3], [0x11, 0xff, 0x08]);
+        assert_eq!(function(&seen), 0x06);
+        assert_eq!(seen[4..10], [0x00, 0x05, 0x00, 0x00, 0x00, 0xff]);
+    }
+
+    #[test]
+    fn memory_write_sends_its_16_bytes_long() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let device = answer_once(mouse, &[]);
+        let chunk: [u8; 16] = G502_PROFILE_1[..16].try_into().unwrap();
+        Hidpp20::new(&mut node, DEVICE_INDEX_WIRED)
+            .memory_write(G502_ONBOARD_INDEX, &chunk)
+            .unwrap();
+        let seen = device.join().unwrap();
+        assert_eq!(seen[0], 0x11);
+        assert_eq!(function(&seen), 0x07);
+        assert_eq!(seen[4..20], chunk);
+    }
+
+    #[test]
+    fn memory_write_end_is_short_with_no_params() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let device = answer_once(mouse, &[]);
+        Hidpp20::new(&mut node, DEVICE_INDEX_WIRED)
+            .memory_write_end(G502_ONBOARD_INDEX)
+            .unwrap();
+        let seen = device.join().unwrap();
+        assert_eq!(seen[..3], [0x10, 0xff, 0x0c]);
+        assert_eq!(function(&seen), 0x08);
+        assert_eq!(seen[4..7], [0x00, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn a_256_byte_sector_is_start_sixteen_chunks_end_then_read_back() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let device = flash_responder(mouse, vec![(0x0001, vec![0; 256])], false, None);
+        Hidpp20::new(&mut node, DEVICE_INDEX_WIRED)
+            .write_sector(G502_ONBOARD_INDEX, 0x0001, &G502_PROFILE_1)
+            .unwrap();
+        let log = device.join().unwrap();
+
+        let functions: Vec<u8> = log.requests.iter().map(|r| function(r)).collect();
+        let mut expected = vec![0x06];
+        expected.extend([0x07; 16]);
+        expected.push(0x08);
+        expected.extend([0x05; 16]);
+        assert_eq!(functions, expected, "start, 16 chunks, end, 16 reads");
+        assert_eq!(log.requests[0][4..10], [0x00, 0x01, 0x00, 0x00, 0x01, 0x00]);
+        let sent: Vec<u8> = log.requests[1..17]
+            .iter()
+            .flat_map(|r| r[4..20].to_vec())
+            .collect();
+        assert_eq!(sent, G502_PROFILE_1);
+        assert_eq!(log.flash[0].1, G502_PROFILE_1);
+    }
+
+    #[test]
+    fn a_255_byte_sector_pads_its_last_chunk_with_one_zero() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let device = flash_responder(mouse, vec![(0x0005, vec![0; 255])], false, None);
+        Hidpp20::new(&mut node, DEVICE_INDEX_WIRED)
+            .write_sector(G903_ONBOARD_INDEX, 0x0005, &G903_PROFILE_1)
+            .unwrap();
+        let log = device.join().unwrap();
+
+        assert_eq!(log.requests[0][8..10], [0x00, 0xff], "length 255");
+        let chunks: Vec<_> = log
+            .requests
+            .iter()
+            .filter(|r| function(r) == 0x07)
+            .collect();
+        assert_eq!(chunks.len(), 16);
+        assert_eq!(chunks[15][4..19], G903_PROFILE_1[240..255]);
+        assert_eq!(chunks[15][19], 0x00, "the padding");
+        assert_eq!(log.flash[0].1, G903_PROFILE_1);
+    }
+
+    #[test]
+    fn a_write_that_reads_back_wrong_is_an_error() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let device = flash_responder(mouse, vec![(0x0001, vec![0; 256])], true, None);
+        let result = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED).write_sector(
+            G502_ONBOARD_INDEX,
+            0x0001,
+            &G502_PROFILE_1,
+        );
+        device.join().unwrap();
+        assert!(result.is_err(), "{result:?}");
+    }
+
+    #[test]
+    fn a_refused_chunk_stops_the_write_without_ending_it() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let device = flash_responder(mouse, vec![(0x0001, vec![0; 256])], false, Some(3));
+        let result = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED).write_sector(
+            G502_ONBOARD_INDEX,
+            0x0001,
+            &G502_PROFILE_1,
+        );
+        let log = device.join().unwrap();
+
+        assert!(result.is_err(), "{result:?}");
+        let functions: Vec<u8> = log.requests.iter().map(|r| function(r)).collect();
+        assert_eq!(
+            functions,
+            [0x06, 0x07, 0x07, 0x07, 0x07],
+            "nothing after the refusal"
+        );
+        assert_eq!(log.flash[0].1, vec![0; 256], "never committed");
+    }
+
+    #[test]
+    fn fewer_than_16_bytes_is_an_error_before_anything_is_sent() {
+        let _serial = serial();
+        let (mut node, mouse) = fake_node();
+        let device = flash_responder(mouse, Vec::new(), false, None);
+        let result = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED).write_sector(
+            G502_ONBOARD_INDEX,
+            0x0001,
+            &[0; 15],
+        );
+        let log = device.join().unwrap();
+        assert!(result.is_err());
+        assert!(log.requests.is_empty(), "{:?}", log.requests);
     }
 }
