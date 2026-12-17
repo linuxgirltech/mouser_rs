@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::db::DeviceEntry;
 use crate::device::Device;
+use crate::driver::aerox::AeroxDriver;
 use crate::driver::c18::C18Driver;
 use crate::driver::hidpp20::Hidpp20Driver;
 use crate::driver::keychron::KeychronDriver;
@@ -14,6 +15,7 @@ use crate::error::{Error, Result};
 use crate::hid::HidrawDevice;
 use crate::types::DeviceType;
 
+pub mod aerox;
 pub mod c18;
 pub mod hidpp20;
 pub mod keychron;
@@ -102,6 +104,7 @@ impl DriverRegistry {
     /// Implemented drivers. A device naming any other driver gets `Error::UnknownDriver`.
     pub fn with_builtin() -> Self {
         let mut registry = Self::new();
+        registry.register(Arc::new(AeroxDriver));
         registry.register(Arc::new(C18Driver));
         registry.register(Arc::new(KeychronDriver));
         registry.register(Arc::new(Hidpp20Driver));
