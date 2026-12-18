@@ -1,12 +1,14 @@
 # Capture tools
 
-All three log bytes only, never a configurator's code.
+None of them keep a configurator's code, only bytes.
 
 | file | where it runs | sees |
 |---|---|---|
 | `webhid_hook.js` | DevTools console on the configurator page | everything the page sends and gets: output, input and feature reports |
 | `hidraw_tap.py` | a terminal | input reports on the config node, from any sender; nothing else |
 | `razer_probe.py` | a terminal | a Razer mouse's answers to read-only feature-report queries; serial masked |
+| `razer_tid_write_test.py` | a terminal | **writes** live DPI (RAM) under several transaction ids, then restores it |
+| `razer_stage_write_test.py` | a terminal | **writes** the DPI stage table, to RAM and once to flash, then restores both |
 
 They overlap on input reports on purpose: if the tap sees a report the page
 didn't, something other than the page is talking to the mouse. Feature reports

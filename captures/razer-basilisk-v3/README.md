@@ -8,9 +8,10 @@ interface 3. Reads only. Same transport as the DeathAdder Essential; see
 |---|---|
 | `2026-12-18-probe.txt` | two passes: each row's own transaction id, then `--tid 1f`. Serial masked. |
 | `2026-12-18-tid-write.txt` | `../tools/razer_tid_write_test.py`: live DPI written under five transaction ids, then restored. |
+| `2026-12-18-stage-write.txt` | `../tools/razer_stage_write_test.py`: stage table written to RAM four ways and to flash once, then restored. |
 
-Not covered yet: writes other than live DPI, tilt settings, the matrix's
-per-LED layout.
+Not covered yet: LED, report-rate and wheel writes, tilt settings, the
+matrix's per-LED layout.
 
 ## Interfaces
 
@@ -39,7 +40,8 @@ which openrazer won't send. One command only; others could still differ.
 openrazer uses `1f` for this mouse, `ff` for DPI stages.
 
 The live DPI is separate from the stage table: at 1000 live, `04/86` still
-said stage 5, 6400. A driver that sets DPI should write the stage, or both.
+said stage 5, 6400. Writing the stage table does move the live DPI, so
+that's the one to write; see below.
 
 ## What answered
 
@@ -81,5 +83,19 @@ Storage, active stage, count, then 7 bytes a stage: id, X BE, Y BE, two zero
 bytes. 400, 800, 1600, 3200, 6400; stage 5 active, matching the live DPI.
 The DeathAdder's `01 01 01 01 06a4 06a4 0000` is the same layout with one
 stage, so this decodes both.
+
+## Stage table writes (`04/06`)
+
+Same layout as the read, storage byte first. All five writes answered ok.
+
+- RAM and flash are separate copies. A `NOSTORE` write changed `04/86 00`
+  and left `04/86 01` alone; a `VARSTORE` write changed both.
+- A stage write sets the live DPI to the active stage's. Active 5 to 4 took
+  the sensor from 6400 to 3200; the next write, active 5 again, put it back.
+  The other way round doesn't hold (see the transaction-id write above), so
+  writing the table is enough and `04/05` isn't needed after it.
+- Stage ids are ignored: written 0-4 as openrazer does, read back 1-5.
+  Write 1-5 so a read-back compares equal.
+- Changing an inactive stage left the live DPI alone.
 
 Access needs data/udev/70-mouser-dev.rules (interface 3 only).
