@@ -1,0 +1,1093 @@
+//! Unit tests for `driver::razer`, compiled into it via `#[path]`.
+//!
+//! Expected bytes come from the captures: requests both mice answered to,
+//! and what they answered (captures/razer-deathadder-essential,
+//! captures/razer-basilisk-v3). Descriptors were read through sysfs.
+//!
+//! Written against the skeleton, so most of these panic on `todo!()` until
+//! the bodies are filled in.
+
+use std::fs;
+use std::path::PathBuf;
+
+use super::*;
+use crate::db::DeviceDb;
+use crate::error::Error;
+use crate::types::{BusType, DeviceType, Dpi};
+
+// ---------------------------------------------------------------- helpers ---
+
+/// A full report from its leading bytes and CRC, zeros between.
+fn wire(head: &[u8], crc: u8) -> [u8; REPORT_LEN] {
+    let mut bytes = [0u8; REPORT_LEN];
+    bytes[..head.len()].copy_from_slice(head);
+    bytes[88] = crc;
+    bytes
+}
+
+fn padded(args: &[u8], len: usize) -> Vec<u8> {
+    let mut v = args.to_vec();
+    v.resize(len, 0);
+    v
+}
+
+/// A request built by hand, not through `Report::request`, so a test of a
+/// builder doesn't lean on another.
+fn req(command: Command, size: usize, args: &[u8]) -> Report {
+    Report {
+        status: Status::New,
+        class: command.0,
+        command: command.1,
+        args: padded(args, size),
+    }
+}
+
+fn answer(request: &Report, status: Status, args: &[u8]) -> Report {
+    Report {
+        status,
+        class: request.class,
+        command: request.command,
+        args: args.to_vec(),
+    }
+}
+
+fn info(product: u16, name: &str) -> HidInfo {
+    HidInfo {
+        bus: BusType::Usb,
+        vendor: VENDOR_RAZER,
+        product,
+        name: name.to_string(),
+        phys: "test".to_string(),
+    }
+}
+
+fn shipped(product: u16) -> DeviceEntry {
+    let db = DeviceDb::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
+        .expect("the shipped database");
+    db.find(BusType::Usb, VENDOR_RAZER, product)
+        .expect("a .device file for it")
+        .clone()
+}
+
+/// A fresh directory under the system temp dir, named by pid and test.
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("mouser-razer-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("scratch dir");
+    dir
+}
+
+/// A node that fails any ioctl: proves a code path never asked it anything.
+fn dev_null(vendor: u16) -> HidrawDevice {
+    let file = fs::File::open("/dev/null").expect("open /dev/null");
+    HidrawDevice::from_parts(
+        file,
+        "/dev/null",
+        HidInfo {
+            bus: BusType::Usb,
+            vendor,
+            product: 0x0099,
+            name: "not a real mouse".to_string(),
+            phys: "test".to_string(),
+        },
+    )
+}
+
+// ------------------------------------------------------------------- fake ---
+
+enum Reply {
+    Args(Vec<u8>),
+    NotSupported,
+    Failure,
+}
+
+/// Answers by exact request. Anything else panics, which is how a test
+/// shows a request wasn't sent.
+struct Fake {
+    table: Vec<(Report, Reply)>,
+    sent: Vec<Report>,
+}
+
+impl Fake {
+    fn new() -> Self {
+        Self {
+            table: Vec::new(),
+            sent: Vec::new(),
+        }
+    }
+
+    fn on(mut self, request: Report, reply: Reply) -> Self {
+        self.table.push((request, reply));
+        self
+    }
+}
+
+impl Exchange for Fake {
+    fn exchange(&mut self, request: &Report) -> Result<Report> {
+        self.sent.push(request.clone());
+        let (_, reply) = self
+            .table
+            .iter()
+            .find(|(known, _)| known == request)
+            .unwrap_or_else(|| panic!("unexpected request {request:02x?}"));
+        match reply {
+            Reply::Args(args) => Ok(answer(request, Status::Ok, args)),
+            Reply::NotSupported => Err(Error::Unsupported("not supported")),
+            Reply::Failure => Err(Error::Commit("failure".to_string())),
+        }
+    }
+}
+
+// ------------------------------------------------------- captured answers ---
+
+const DEATHADDER_FIRMWARE: [u8; 2] = [0x01, 0x00];
+const BASILISK_FIRMWARE: [u8; 2] = [0x01, 0x02];
+const POLL_1000: [u8; 1] = [0x01];
+
+/// Stored, active 1, one stage: 1700.
+const DEATHADDER_STAGES: [u8; 10] = [0x01, 0x01, 0x01, 0x01, 0x06, 0xa4, 0x06, 0xa4, 0x00, 0x00];
+
+/// Stored, active 5, five stages: 400 800 1600 3200 6400.
+const BASILISK_STAGES: [u8; 38] = [
+    0x01, 0x05, 0x05, 0x01, 0x01, 0x90, 0x01, 0x90, 0x00, 0x00, 0x02, 0x03, 0x20, 0x03, 0x20, 0x00,
+    0x00, 0x03, 0x06, 0x40, 0x06, 0x40, 0x00, 0x00, 0x04, 0x0c, 0x80, 0x0c, 0x80, 0x00, 0x00, 0x05,
+    0x19, 0x00, 0x19, 0x00, 0x00, 0x00,
+];
+
+const DEATHADDER_LOGO_BRIGHTNESS: [u8; 3] = [0x01, 0x04, 0xff];
+const BASILISK_LOGO_BRIGHTNESS: [u8; 3] = [0x01, 0x04, 0xb2];
+const BASILISK_WHEEL_BRIGHTNESS: [u8; 3] = [0x01, 0x01, 0xb2];
+
+/// Static, green. `00 28` at 3..5 is undecoded.
+const DEATHADDER_LOGO_EFFECT: [u8; 12] = [
+    0x00, 0x04, 0x01, 0x00, 0x28, 0x01, 0x00, 0xff, 0x00, 0x00, 0x00, 0x00,
+];
+const BASILISK_LOGO_EFFECT: [u8; 12] = [
+    0x00, 0x04, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+const BASILISK_WHEEL_EFFECT: [u8; 12] = [
+    0x00, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
+fn basilisk_stages() -> Stages {
+    Stages {
+        active: 5,
+        dpis: vec![
+            (400, 400),
+            (800, 800),
+            (1600, 1600),
+            (3200, 3200),
+            (6400, 6400),
+        ],
+    }
+}
+
+// ------------------------------------------------------------ descriptors ---
+
+/// Boot mouse, then the config Feature. The config node.
+const DEATHADDER_IFACE0: [u8; 94] = [
+    0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x05,
+    0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x05, 0x81, 0x02, 0x75, 0x01, 0x95, 0x03, 0x81, 0x03,
+    0x06, 0x00, 0xff, 0x09, 0x40, 0x75, 0x08, 0x95, 0x02, 0x15, 0x81, 0x25, 0x7f, 0x81, 0x02, 0x05,
+    0x01, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0x09, 0x30, 0x09,
+    0x31, 0x16, 0x00, 0x80, 0x26, 0xff, 0x7f, 0x75, 0x10, 0x95, 0x02, 0x81, 0x06, 0xc0, 0x06, 0x00,
+    0xff, 0x09, 0x02, 0x15, 0x00, 0x25, 0x00, 0x75, 0x08, 0x95, 0x5a, 0xb1, 0x01, 0xc0,
+];
+
+/// Keyboard, consumer, system, vendor: report IDs 1-5.
+const DEATHADDER_IFACE1: [u8; 159] = [
+    0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0x00,
+    0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x19, 0x00, 0x2a, 0xff, 0x00, 0x15, 0x00, 0x26,
+    0xff, 0x00, 0x75, 0x08, 0x95, 0x0e, 0x81, 0x00, 0xc0, 0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x85,
+    0x02, 0x19, 0x00, 0x2a, 0x3c, 0x02, 0x15, 0x00, 0x26, 0x3c, 0x02, 0x95, 0x01, 0x75, 0x10, 0x81,
+    0x00, 0x75, 0x08, 0x95, 0x0d, 0x81, 0x01, 0xc0, 0x05, 0x01, 0x09, 0x80, 0xa1, 0x01, 0x85, 0x03,
+    0x19, 0x81, 0x29, 0x83, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x03, 0x81, 0x02, 0x95, 0x05,
+    0x81, 0x01, 0x75, 0x08, 0x95, 0x0e, 0x81, 0x01, 0xc0, 0x05, 0x01, 0x09, 0x00, 0xa1, 0x01, 0x85,
+    0x04, 0x09, 0x03, 0x15, 0x00, 0x26, 0xff, 0x00, 0x35, 0x00, 0x46, 0xff, 0x00, 0x75, 0x08, 0x95,
+    0x0f, 0x81, 0x00, 0xc0, 0x05, 0x01, 0x09, 0x00, 0xa1, 0x01, 0x85, 0x05, 0x09, 0x03, 0x15, 0x00,
+    0x26, 0xff, 0x00, 0x35, 0x00, 0x46, 0xff, 0x00, 0x75, 0x08, 0x95, 0x0f, 0x81, 0x00, 0xc0,
+];
+
+/// Boot mouse only: no vendor page.
+const BASILISK_IFACE0: [u8; 79] = [
+    0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x05,
+    0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x05, 0x81, 0x02, 0x75, 0x01, 0x95, 0x0b, 0x81, 0x03,
+    0x05, 0x0c, 0x0a, 0x38, 0x02, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0x05,
+    0x01, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0x09, 0x30, 0x09,
+    0x31, 0x16, 0x00, 0x80, 0x26, 0xff, 0x7f, 0x75, 0x10, 0x95, 0x02, 0x81, 0x06, 0xc0, 0xc0,
+];
+
+/// Consumer page wrapping the config Feature. The config node.
+const BASILISK_IFACE3: [u8; 22] = [
+    0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x06, 0x00, 0xff, 0x09, 0x02, 0x15, 0x00, 0x25, 0x01, 0x75,
+    0x08, 0x95, 0x5a, 0xb1, 0x01, 0xc0,
+];
+
+/// The C-18's config node: 0xFF00, unnumbered, but an 8-byte Feature.
+const C18_IFACE2: [u8; 32] = [
+    0x06, 0x00, 0xff, 0x0a, 0x00, 0xff, 0xa1, 0x01, 0x15, 0x00, 0x26, 0xff, 0x00, 0x09, 0x20, 0x75,
+    0x08, 0x95, 0x40, 0x81, 0x02, 0x09, 0x21, 0x91, 0x02, 0x09, 0x22, 0x95, 0x08, 0xb1, 0x02, 0xc0,
+];
+
+fn config_node(descriptor: &[u8]) -> bool {
+    Razer::is_config_node(&ReportDescriptor::parse(descriptor).expect("parses"))
+}
+
+// ----------------------------------------------------------------- status ---
+
+#[test]
+fn status_bytes_round_trip() {
+    let known = [
+        (0x00, Status::New),
+        (0x01, Status::Busy),
+        (0x02, Status::Ok),
+        (0x03, Status::Failure),
+        (0x04, Status::Timeout),
+        (0x05, Status::NotSupported),
+        (0x42, Status::Other(0x42)),
+    ];
+    for (byte, status) in known {
+        assert_eq!(Status::from_byte(byte), status, "{byte:#04x}");
+        assert_eq!(status.to_byte(), byte, "{status:?}");
+    }
+}
+
+// ----------------------------------------------------------------- report ---
+
+#[test]
+fn a_request_pads_its_args_to_the_declared_size() {
+    let request = Report::request(GET_STAGES, 0x26, &[VARSTORE]).unwrap();
+    assert_eq!(request, req(GET_STAGES, 0x26, &[VARSTORE]));
+    assert_eq!(request.args.len(), 0x26);
+}
+
+#[test]
+fn a_request_with_more_args_than_its_size_is_an_error() {
+    assert!(Report::request(GET_STAGES, 1, &[0x01, 0x02]).is_err());
+}
+
+#[test]
+fn a_request_over_eighty_args_is_an_error() {
+    assert!(Report::request(SET_STAGES, (ARGS_LEN + 1) as u8, &[]).is_err());
+}
+
+#[test]
+fn requests_encode_as_the_mice_accepted_them() {
+    let cases: [(&str, Report, [u8; REPORT_LEN]); 6] = [
+        (
+            "firmware",
+            get_firmware(),
+            wire(&[0x00, 0xff, 0x00, 0x00, 0x00, 0x02, 0x00, 0x81], 0x83),
+        ),
+        (
+            "poll rate",
+            get_poll_rate(),
+            wire(&[0x00, 0xff, 0x00, 0x00, 0x00, 0x01, 0x00, 0x85], 0x84),
+        ),
+        (
+            "stages",
+            get_stages(VARSTORE),
+            wire(
+                &[0x00, 0xff, 0x00, 0x00, 0x00, 0x26, 0x04, 0x86, 0x01],
+                0xa5,
+            ),
+        ),
+        (
+            "logo brightness",
+            get_brightness(0x04),
+            wire(
+                &[0x00, 0xff, 0x00, 0x00, 0x00, 0x03, 0x0f, 0x84, 0x01, 0x04],
+                0x8d,
+            ),
+        ),
+        (
+            "logo effect",
+            get_effect(0x04),
+            wire(
+                &[0x00, 0xff, 0x00, 0x00, 0x00, 0x0c, 0x0f, 0x82, 0x01, 0x04],
+                0x84,
+            ),
+        ),
+        (
+            "set 1000 Hz",
+            set_poll_rate(1000).unwrap(),
+            wire(
+                &[0x00, 0xff, 0x00, 0x00, 0x00, 0x01, 0x00, 0x05, 0x01],
+                0x05,
+            ),
+        ),
+    ];
+    for (name, request, expected) in cases {
+        assert_eq!(request.to_bytes(), expected, "{name}");
+    }
+}
+
+#[test]
+fn the_stage_write_the_basilisk_took_encodes_byte_for_byte() {
+    // Sent by razer_stage_write_test.py's restore, and stored.
+    let mut head = vec![0x00, 0xff, 0x00, 0x00, 0x00, 0x26, 0x04, 0x06];
+    head.extend_from_slice(&BASILISK_STAGES);
+    let request = set_stages(VARSTORE, &basilisk_stages()).unwrap();
+    assert_eq!(request.to_bytes(), wire(&head, 0x24));
+}
+
+#[test]
+fn crc_is_the_xor_of_bytes_2_to_87() {
+    let stages = wire(
+        &[0x00, 0xff, 0x00, 0x00, 0x00, 0x26, 0x04, 0x86, 0x01],
+        0x00,
+    );
+    assert_eq!(crc(&stages), 0xa5);
+
+    // Status, transaction id and the CRC byte itself are outside it.
+    let mut other = stages;
+    other[0] = 0x02;
+    other[1] = 0x1f;
+    other[88] = 0x77;
+    assert_eq!(crc(&other), 0xa5);
+}
+
+/// The Basilisk's firmware answer: ok, 1.2.
+fn firmware_answer() -> [u8; REPORT_LEN] {
+    wire(
+        &[0x02, 0xff, 0x00, 0x00, 0x00, 0x02, 0x00, 0x81, 0x01, 0x02],
+        0x80,
+    )
+}
+
+#[test]
+fn parse_reads_an_answer() {
+    let report = Report::parse(&firmware_answer()).unwrap();
+    assert_eq!(
+        report,
+        Report {
+            status: Status::Ok,
+            class: 0x00,
+            command: 0x81,
+            args: vec![0x01, 0x02],
+        }
+    );
+}
+
+#[test]
+fn parse_rejects_a_bad_crc() {
+    let mut bytes = firmware_answer();
+    bytes[88] ^= 0x01;
+    assert!(Report::parse(&bytes).is_err());
+}
+
+#[test]
+fn parse_rejects_a_short_report() {
+    assert!(Report::parse(&firmware_answer()[..REPORT_LEN - 1]).is_err());
+}
+
+#[test]
+fn parse_rejects_a_data_size_over_eighty() {
+    let mut bytes = firmware_answer();
+    bytes[5] = (ARGS_LEN + 1) as u8;
+    bytes[88] = crc(&bytes);
+    assert!(Report::parse(&bytes).is_err());
+}
+
+// ---------------------------------------------------------- check_answer ---
+
+#[test]
+fn an_ok_answer_that_echoes_the_request_passes() {
+    let request = req(GET_FIRMWARE, 0x02, &[]);
+    let reply = answer(&request, Status::Ok, &BASILISK_FIRMWARE);
+    assert_eq!(check_answer(&request, reply.clone()).unwrap(), reply);
+}
+
+#[test]
+fn not_supported_is_unsupported() {
+    let request = req(GET_BRIGHTNESS, 0x03, &[VARSTORE, 0x04]);
+    let reply = answer(&request, Status::NotSupported, &[]);
+    assert!(matches!(
+        check_answer(&request, reply),
+        Err(Error::Unsupported(_))
+    ));
+}
+
+#[test]
+fn failure_and_timeout_are_commit_errors() {
+    let request = req(GET_BRIGHTNESS, 0x03, &[VARSTORE, 0x00]);
+    for status in [Status::Failure, Status::Timeout] {
+        let reply = answer(&request, status, &[]);
+        assert!(
+            matches!(check_answer(&request, reply), Err(Error::Commit(_))),
+            "{status:?}"
+        );
+    }
+}
+
+#[test]
+fn an_answer_for_another_command_is_an_error() {
+    let request = req(GET_FIRMWARE, 0x02, &[]);
+    let mut reply = answer(&request, Status::Ok, &BASILISK_FIRMWARE);
+    reply.command = 0x85;
+    assert!(check_answer(&request, reply).is_err());
+}
+
+// ---------------------------------------------------------- poll rate ---
+
+#[test]
+fn poll_bytes_are_openrazers() {
+    for (hz, byte) in [(1000, 0x01), (500, 0x02), (125, 0x08)] {
+        assert_eq!(poll_byte(hz).unwrap(), byte, "{hz} Hz");
+        assert_eq!(poll_hz(byte), Some(hz), "{byte:#04x}");
+    }
+}
+
+#[test]
+fn two_fifty_hz_is_refused_until_its_byte_is_checked() {
+    assert!(poll_byte(250).is_err());
+}
+
+#[test]
+fn an_unknown_poll_byte_is_none() {
+    assert_eq!(poll_hz(0x42), None);
+}
+
+// ------------------------------------------------------------- stages ---
+
+#[test]
+fn the_deathadders_one_stage_decodes() {
+    let stages = decode_stages(&padded(&DEATHADDER_STAGES, 0x26)).unwrap();
+    assert_eq!(
+        stages,
+        Stages {
+            active: 1,
+            dpis: vec![(1700, 1700)],
+        }
+    );
+}
+
+#[test]
+fn the_basilisks_five_stages_decode_with_the_fifth_active() {
+    assert_eq!(decode_stages(&BASILISK_STAGES).unwrap(), basilisk_stages());
+}
+
+#[test]
+fn stages_round_trip_through_the_write() {
+    let stages = Stages {
+        active: 2,
+        dpis: vec![(400, 400), (1200, 800)],
+    };
+    let request = set_stages(VARSTORE, &stages).unwrap();
+    assert_eq!(decode_stages(&request.args).unwrap(), stages);
+}
+
+#[test]
+fn stage_ids_are_written_one_based() {
+    let request = set_stages(VARSTORE, &basilisk_stages()).unwrap();
+    let ids: Vec<u8> = (0..5).map(|i| request.args[3 + i * STAGE_LEN]).collect();
+    assert_eq!(ids, [1, 2, 3, 4, 5]);
+}
+
+#[test]
+fn a_stage_table_claiming_more_stages_than_it_holds_is_an_error() {
+    let mut args = BASILISK_STAGES;
+    args[2] = 12;
+    assert!(decode_stages(&args).is_err());
+}
+
+#[test]
+fn a_table_too_short_for_its_header_is_an_error() {
+    assert!(decode_stages(&[0x01, 0x01]).is_err());
+}
+
+#[test]
+fn writing_no_stages_or_an_active_one_outside_them_is_an_error() {
+    let none = Stages {
+        active: 1,
+        dpis: vec![],
+    };
+    let zero = Stages {
+        active: 0,
+        dpis: vec![(800, 800)],
+    };
+    let past = Stages {
+        active: 3,
+        dpis: vec![(800, 800), (1600, 1600)],
+    };
+    for stages in [none, zero, past] {
+        assert!(set_stages(VARSTORE, &stages).is_err(), "{stages:?}");
+    }
+}
+
+// ------------------------------------------------------------- effects ---
+
+#[test]
+fn the_deathadders_static_green_decodes_as_on() {
+    assert_eq!(
+        decode_effect(&DEATHADDER_LOGO_EFFECT).unwrap(),
+        (LedMode::On, Color::new(0x00, 0xff, 0x00))
+    );
+}
+
+#[test]
+fn the_basilisks_spectrum_decodes_as_cycle() {
+    for effect in [BASILISK_LOGO_EFFECT, BASILISK_WHEEL_EFFECT] {
+        assert_eq!(decode_effect(&effect).unwrap().0, LedMode::Cycle);
+    }
+}
+
+#[test]
+fn effect_none_decodes_as_off() {
+    let none = padded(&[0x00, 0x04, EFFECT_NONE], 0x0c);
+    assert_eq!(decode_effect(&none).unwrap().0, LedMode::Off);
+}
+
+#[test]
+fn each_mode_writes_openrazers_effect() {
+    let red = Color::new(0xff, 0x00, 0x00);
+    let cases = [
+        (
+            LedMode::Off,
+            req(SET_EFFECT, 0x06, &[VARSTORE, 0x04, EFFECT_NONE]),
+        ),
+        (
+            LedMode::On,
+            req(
+                SET_EFFECT,
+                0x09,
+                &[
+                    VARSTORE,
+                    0x04,
+                    EFFECT_STATIC,
+                    0x00,
+                    0x00,
+                    0x01,
+                    0xff,
+                    0x00,
+                    0x00,
+                ],
+            ),
+        ),
+        (
+            LedMode::Breathing,
+            req(
+                SET_EFFECT,
+                0x09,
+                &[
+                    VARSTORE,
+                    0x04,
+                    EFFECT_BREATHING,
+                    0x01,
+                    0x00,
+                    0x01,
+                    0xff,
+                    0x00,
+                    0x00,
+                ],
+            ),
+        ),
+        (
+            LedMode::Cycle,
+            req(SET_EFFECT, 0x06, &[VARSTORE, 0x04, EFFECT_SPECTRUM]),
+        ),
+    ];
+    for (mode, expected) in cases {
+        assert_eq!(set_effect(0x04, mode, red).unwrap(), expected, "{mode:?}");
+    }
+}
+
+#[test]
+fn brightness_writes_store_and_led() {
+    assert_eq!(
+        set_brightness(0x01, 0xb2),
+        req(SET_BRIGHTNESS, 0x03, &[VARSTORE, 0x01, 0xb2])
+    );
+}
+
+// --------------------------------------------------------------- model ---
+
+#[test]
+fn the_shipped_deathadder_file_describes_one_rgb_logo() {
+    let model = Model::from_entry(&shipped(0x0098)).unwrap();
+    assert_eq!(
+        model,
+        Model {
+            leds: vec![LedSpec {
+                id: 0x04,
+                name: "logo".to_string(),
+            }],
+            color_depth: ColorDepth::Rgb888,
+            dpi_max: 6400,
+            stages: 5,
+            writable: true,
+        }
+    );
+}
+
+#[test]
+fn the_shipped_basilisk_file_describes_logo_then_wheel() {
+    let model = Model::from_entry(&shipped(0x0099)).unwrap();
+    let leds: Vec<(u8, &str)> = model.leds.iter().map(|l| (l.id, l.name.as_str())).collect();
+    assert_eq!(leds, [(0x04, "logo"), (0x01, "wheel")]);
+    assert_eq!(model.dpi_max, 26000);
+    assert!(model.writable);
+}
+
+#[test]
+fn an_entry_with_no_driver_section_is_the_unlisted_model() {
+    let entry = DeviceEntry::unlisted(
+        BusType::Usb,
+        VENDOR_RAZER,
+        0x00ff,
+        Unlisted {
+            name: "Razer Something".to_string(),
+            device_type: DeviceType::Mouse,
+        },
+        "razer",
+    );
+    let model = Model::from_entry(&entry).unwrap();
+    assert_eq!(model, Model::unlisted());
+    assert!(!model.writable);
+    assert!(model.leds.is_empty());
+}
+
+fn entry_from(name: &str, section: &str) -> Result<Model> {
+    let dir = scratch(name);
+    let path = dir.join("test.device");
+    fs::write(
+        &path,
+        format!(
+            "[Device]\nName=Test\nDeviceMatch=usb:1532:00ff\nDeviceType=mouse\nDriver=razer\n\n\
+             [Driver/razer]\n{section}"
+        ),
+    )
+    .unwrap();
+    let entry = DeviceDb::parse_file(&path).expect("parses as a .device file");
+    let _ = fs::remove_dir_all(&dir);
+    Model::from_entry(&entry)
+}
+
+#[test]
+fn a_missing_key_is_a_probe_failure_that_names_it() {
+    let result = entry_from("missing-key", "Leds=04:logo\nColorDepth=rgb\nStages=5\n");
+    match result {
+        Err(Error::ProbeFailed { message, .. }) => assert!(message.contains("DpiMax"), "{message}"),
+        other => panic!("expected ProbeFailed naming DpiMax, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_led_without_an_id_is_a_probe_failure() {
+    let result = entry_from(
+        "bad-leds",
+        "Leds=logo\nColorDepth=rgb\nDpiMax=6400\nStages=5\n",
+    );
+    assert!(
+        matches!(result, Err(Error::ProbeFailed { .. })),
+        "{result:?}"
+    );
+}
+
+// --------------------------------------------------------- read_device ---
+
+fn deathadder() -> Fake {
+    Fake::new()
+        .on(
+            req(GET_FIRMWARE, 0x02, &[]),
+            Reply::Args(DEATHADDER_FIRMWARE.to_vec()),
+        )
+        .on(
+            req(GET_POLL_RATE, 0x01, &[]),
+            Reply::Args(POLL_1000.to_vec()),
+        )
+        .on(
+            req(GET_STAGES, 0x26, &[VARSTORE]),
+            Reply::Args(padded(&DEATHADDER_STAGES, 0x26)),
+        )
+        .on(
+            req(GET_BRIGHTNESS, 0x03, &[VARSTORE, 0x04]),
+            Reply::Args(DEATHADDER_LOGO_BRIGHTNESS.to_vec()),
+        )
+        .on(
+            req(GET_EFFECT, 0x0c, &[VARSTORE, 0x04]),
+            Reply::Args(DEATHADDER_LOGO_EFFECT.to_vec()),
+        )
+}
+
+/// No LED answers unless asked for: an unlisted read must not send them.
+fn basilisk(with_leds: bool) -> Fake {
+    let fake = Fake::new()
+        .on(
+            req(GET_FIRMWARE, 0x02, &[]),
+            Reply::Args(BASILISK_FIRMWARE.to_vec()),
+        )
+        .on(
+            req(GET_POLL_RATE, 0x01, &[]),
+            Reply::Args(POLL_1000.to_vec()),
+        )
+        .on(
+            req(GET_STAGES, 0x26, &[VARSTORE]),
+            Reply::Args(BASILISK_STAGES.to_vec()),
+        );
+    if !with_leds {
+        return fake;
+    }
+    fake.on(
+        req(GET_BRIGHTNESS, 0x03, &[VARSTORE, 0x04]),
+        Reply::Args(BASILISK_LOGO_BRIGHTNESS.to_vec()),
+    )
+    .on(
+        req(GET_EFFECT, 0x0c, &[VARSTORE, 0x04]),
+        Reply::Args(BASILISK_LOGO_EFFECT.to_vec()),
+    )
+    .on(
+        req(GET_BRIGHTNESS, 0x03, &[VARSTORE, 0x01]),
+        Reply::Args(BASILISK_WHEEL_BRIGHTNESS.to_vec()),
+    )
+    .on(
+        req(GET_EFFECT, 0x0c, &[VARSTORE, 0x01]),
+        Reply::Args(BASILISK_WHEEL_EFFECT.to_vec()),
+    )
+}
+
+fn read_deathadder() -> Device {
+    let model = Model::from_entry(&shipped(0x0098)).unwrap();
+    read_device(
+        &mut deathadder(),
+        &model,
+        "Razer DeathAdder Essential",
+        &info(0x0098, "Razer Razer DeathAdder Essential"),
+        PathBuf::from("/dev/hidraw-razer-fake"),
+    )
+    .unwrap()
+}
+
+fn read_basilisk(model: &Model) -> Device {
+    read_device(
+        &mut basilisk(!model.leds.is_empty()),
+        model,
+        "Razer Basilisk V3",
+        &info(0x0099, "Razer Razer Basilisk V3"),
+        PathBuf::from("/dev/hidraw-razer-fake"),
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_deathadder_reads_as_one_profile_named_and_driven_by_razer() {
+    let device = read_deathadder();
+    assert_eq!(device.name, "Razer DeathAdder Essential");
+    assert_eq!(device.driver, "razer");
+    assert_eq!(
+        device.devnode.as_deref(),
+        Some(std::path::Path::new("/dev/hidraw-razer-fake"))
+    );
+    assert_eq!(device.profiles.len(), 1);
+    assert!(device.profiles[0].is_active);
+}
+
+#[test]
+fn the_deathadders_one_stage_is_padded_to_five_with_the_rest_disabled() {
+    let profile = &read_deathadder().profiles[0];
+    assert_eq!(profile.resolutions.len(), 5);
+
+    let first = &profile.resolutions[0];
+    assert_eq!(first.dpi, Dpi::Single(1700));
+    assert!(first.is_active && first.is_default && !first.is_disabled);
+    assert!(first.caps.disable);
+    assert_eq!(
+        first.dpis,
+        (DPI_MIN..=6400)
+            .step_by(DPI_STEP as usize)
+            .collect::<Vec<_>>()
+    );
+
+    for res in &profile.resolutions[1..] {
+        assert!(
+            res.is_disabled && !res.is_active,
+            "resolution {}",
+            res.index
+        );
+    }
+}
+
+#[test]
+fn the_deathadders_rate_and_logo_come_back_as_read() {
+    let profile = &read_deathadder().profiles[0];
+    assert_eq!(profile.report_rate, 1000);
+    assert_eq!(profile.report_rates, REPORT_RATES);
+    assert!(profile.buttons.is_empty(), "no remap command known");
+
+    assert_eq!(profile.leds.len(), 1);
+    let logo = &profile.leds[0];
+    assert_eq!(logo.mode, LedMode::On);
+    assert_eq!(logo.color, Color::new(0x00, 0xff, 0x00));
+    assert_eq!(logo.brightness, 255);
+    assert_eq!(logo.color_depth, ColorDepth::Rgb888);
+    for mode in [
+        LedMode::Off,
+        LedMode::On,
+        LedMode::Cycle,
+        LedMode::Breathing,
+    ] {
+        assert!(logo.modes.contains(&(mode as u32)), "{mode:?}");
+    }
+}
+
+#[test]
+fn the_basilisk_reads_five_stages_with_the_fifth_active() {
+    let model = Model::from_entry(&shipped(0x0099)).unwrap();
+    let profile = &read_basilisk(&model).profiles[0];
+    let dpis: Vec<Dpi> = profile.resolutions.iter().map(|r| r.dpi).collect();
+    assert_eq!(dpis, [400, 800, 1600, 3200, 6400].map(Dpi::Single).to_vec());
+    let active: Vec<u32> = profile
+        .resolutions
+        .iter()
+        .filter(|r| r.is_active)
+        .map(|r| r.index)
+        .collect();
+    assert_eq!(active, [4]);
+    assert!(profile.resolutions.iter().all(|r| !r.is_disabled));
+}
+
+#[test]
+fn the_basilisks_leds_come_back_in_the_files_order() {
+    let model = Model::from_entry(&shipped(0x0099)).unwrap();
+    let leds = &read_basilisk(&model).profiles[0].leds;
+    assert_eq!(leds.len(), 2);
+    for led in leds {
+        assert_eq!(led.mode, LedMode::Cycle, "led {}", led.index);
+        assert_eq!(led.brightness, 0xb2, "led {}", led.index);
+    }
+    assert_eq!(
+        leds.iter().map(|l| l.index).collect::<Vec<_>>(),
+        [0, 1],
+        "logo, then wheel"
+    );
+}
+
+#[test]
+fn an_unlisted_basilisk_has_no_leds_and_only_its_own_dpis() {
+    // basilisk(false) has no LED answers, so asking for one panics.
+    let profile = &read_basilisk(&Model::unlisted()).profiles[0];
+    assert!(profile.leds.is_empty());
+    assert_eq!(profile.resolutions.len(), 5, "as many as it reports");
+    for res in &profile.resolutions {
+        let Dpi::Single(dpi) = res.dpi else {
+            panic!("separate x/y on resolution {}", res.index)
+        };
+        assert_eq!(res.dpis, [dpi], "resolution {}", res.index);
+    }
+    assert_eq!(profile.report_rates, [1000], "only the current rate");
+}
+
+// ----------------------------------------------------- commit_requests ---
+
+fn deathadder_model() -> Model {
+    Model::from_entry(&shipped(0x0098)).unwrap()
+}
+
+#[test]
+fn nothing_dirty_commits_nothing() {
+    let device = read_deathadder();
+    assert!(
+        commit_requests(&device.profiles[0], &deathadder_model())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_report_rate_change_is_one_poll_write() {
+    let mut device = read_deathadder();
+    device.profiles[0].set_report_rate(500).unwrap();
+    assert_eq!(
+        commit_requests(&device.profiles[0], &deathadder_model()).unwrap(),
+        [req(SET_POLL_RATE, 0x01, &[0x02])]
+    );
+}
+
+#[test]
+fn a_dpi_change_is_one_stage_write_of_the_enabled_stages() {
+    let mut device = read_deathadder();
+    device.profiles[0].resolutions[0]
+        .set_dpi(Dpi::Single(800))
+        .unwrap();
+    let expected = set_stages(
+        VARSTORE,
+        &Stages {
+            active: 1,
+            dpis: vec![(800, 800)],
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        commit_requests(&device.profiles[0], &deathadder_model()).unwrap(),
+        [expected]
+    );
+}
+
+#[test]
+fn enabling_a_stage_writes_it_too() {
+    let mut device = read_deathadder();
+    let second = &mut device.profiles[0].resolutions[1];
+    second.is_disabled = false;
+    second.set_dpi(Dpi::Single(3200)).unwrap();
+    let expected = set_stages(
+        VARSTORE,
+        &Stages {
+            active: 1,
+            dpis: vec![(1700, 1700), (3200, 3200)],
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        commit_requests(&device.profiles[0], &deathadder_model()).unwrap(),
+        [expected]
+    );
+}
+
+#[test]
+fn moving_the_active_stage_writes_the_table() {
+    let model = Model::from_entry(&shipped(0x0099)).unwrap();
+    let mut device = read_basilisk(&model);
+    device.profiles[0].set_active_resolution(3).unwrap();
+    let mut stages = basilisk_stages();
+    stages.active = 4;
+    assert_eq!(
+        commit_requests(&device.profiles[0], &model).unwrap(),
+        [set_stages(VARSTORE, &stages).unwrap()]
+    );
+}
+
+#[test]
+fn an_led_change_writes_effect_then_brightness() {
+    let mut device = read_deathadder();
+    let logo = &mut device.profiles[0].leds[0];
+    logo.set_mode(LedMode::Cycle).unwrap();
+    logo.set_brightness(128).unwrap();
+    assert_eq!(
+        commit_requests(&device.profiles[0], &deathadder_model()).unwrap(),
+        [
+            req(SET_EFFECT, 0x06, &[VARSTORE, 0x04, EFFECT_SPECTRUM]),
+            req(SET_BRIGHTNESS, 0x03, &[VARSTORE, 0x04, 128]),
+        ]
+    );
+}
+
+#[test]
+fn an_unlisted_mouse_refuses_to_commit_before_touching_the_node() {
+    let mut device = read_basilisk(&Model::unlisted());
+    // Its dpis and rates hold only what's set, so mark it dirty by hand.
+    device.profiles[0].is_dirty = true;
+    let mut backend = RazerBackend {
+        model: Model::unlisted(),
+    };
+    // /dev/null fails any ioctl, so a send would be some other error.
+    let result = backend.commit(&mut device, &mut dev_null(VENDOR_RAZER));
+    assert!(matches!(result, Err(Error::Unsupported(_))), "{result:?}");
+}
+
+// --------------------------------------------------------- config node ---
+
+#[test]
+fn both_config_nodes_are_config_nodes() {
+    assert!(config_node(&DEATHADDER_IFACE0), "DeathAdder iface 0");
+    assert!(config_node(&BASILISK_IFACE3), "Basilisk iface 3");
+}
+
+#[test]
+fn the_other_interfaces_are_not() {
+    assert!(!config_node(&DEATHADDER_IFACE1), "numbered");
+    assert!(!config_node(&BASILISK_IFACE0), "no vendor page");
+}
+
+#[test]
+fn the_c18s_config_node_is_not_a_razer_one() {
+    // Page 0xFF00 and unnumbered like ours; only the 8-byte Feature tells it
+    // apart. Fails until is_config_node checks for 90 (the TODO there).
+    assert!(!config_node(&C18_IFACE2));
+}
+
+// ---------------------------------------------------------- unlisted claim ---
+
+#[test]
+fn claim_refuses_another_vendors_node_without_asking_it() {
+    // /dev/null can't answer a descriptor ioctl, so any ask is an error.
+    assert_eq!(claim(&mut dev_null(0x046d)).unwrap(), None);
+}
+
+#[test]
+fn claims_unlisted_passes_on_a_receiver_slot() {
+    let found = RazerDriver
+        .claims_unlisted(&mut dev_null(VENDOR_RAZER), Some(1))
+        .unwrap();
+    assert_eq!(found, None);
+}
+
+#[test]
+fn a_mouse_answers_the_stage_read() {
+    let mut fake = Fake::new().on(
+        req(GET_STAGES, 0x26, &[VARSTORE]),
+        Reply::Args(BASILISK_STAGES.to_vec()),
+    );
+    assert!(answers_like_a_mouse(&mut fake).unwrap());
+}
+
+#[test]
+fn a_not_supported_stage_read_is_not_a_mouse() {
+    let mut fake = Fake::new().on(req(GET_STAGES, 0x26, &[VARSTORE]), Reply::NotSupported);
+    assert!(!answers_like_a_mouse(&mut fake).unwrap());
+}
+
+#[test]
+fn a_failed_stage_read_is_an_error_not_a_no() {
+    let mut fake = Fake::new().on(req(GET_STAGES, 0x26, &[VARSTORE]), Reply::Failure);
+    assert!(answers_like_a_mouse(&mut fake).is_err());
+}
+
+/// A USB device directory with one interface per protocol, as sysfs names
+/// them (`1-10:1.0`, ...).
+fn usb_device(name: &str, protocols: &[&str]) -> PathBuf {
+    let dir = scratch(name);
+    for (i, protocol) in protocols.iter().enumerate() {
+        let iface = dir.join(format!("1-10:1.{i}"));
+        fs::create_dir_all(&iface).unwrap();
+        fs::write(iface.join("bInterfaceProtocol"), format!("{protocol}\n")).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn a_boot_mouse_interface_is_found() {
+    let dir = usb_device("boot-mouse", &["02", "01", "01"]);
+    assert!(has_boot_mouse_interface(&dir));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn keyboards_alone_are_not_a_mouse() {
+    let dir = usb_device("keyboards", &["01", "01"]);
+    assert!(!has_boot_mouse_interface(&dir));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_missing_directory_is_not_a_mouse() {
+    assert!(!has_boot_mouse_interface(
+        &std::env::temp_dir().join("mouser-razer-does-not-exist")
+    ));
+}
+
+#[test]
+fn the_doubled_vendor_is_dropped_from_the_name() {
+    assert_eq!(
+        unlisted_name("Razer Razer DeathAdder Essential"),
+        "Razer DeathAdder Essential"
+    );
+    assert_eq!(unlisted_name("Razer Basilisk V3"), "Razer Basilisk V3");
+    assert_eq!(unlisted_name("Logitech G502"), "Logitech G502");
+}
+
+// --------------------------------------------------------------- driver ---
+
+#[test]
+fn the_driver_is_called_razer() {
+    assert_eq!(RazerDriver.id(), "razer");
+}

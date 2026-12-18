@@ -88,8 +88,10 @@ Stages=5
 # devices/razer-deathadder-essential.device
 [Driver/razer]
 Leds=04:logo
-# The logo is a green LED. rgb until a colour write shows otherwise.
-ColorDepth=monochrome
+# The logo is a green LED, but Monochrome's only valid colour is black
+# (max_channel 0), which would write it off. rgb until a colour write
+# shows what it does.
+ColorDepth=rgb
 DpiMax=6400
 Stages=5
 ```
@@ -124,6 +126,12 @@ then. Not before.
 0 and don't advertise it.
 
 ## Skeleton
+
+The real one is `crates/libmouser/src/driver/razer.rs`, with tests in
+`tests/unit/razer.rs`; where this sketch and the file disagree, the file
+wins. Two changes on the way: `Report::request` takes the declared size
+(reads declare more than they send), and `check_answer` holds the status
+mapping apart from the ioctls so it can be tested.
 
 Signatures only, in the order they'd be written. Pure functions first: they
 carry the protocol, and they're what the unit tests hit hardest.

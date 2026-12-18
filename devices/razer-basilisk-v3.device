@@ -1,0 +1,31 @@
+# Razer Basilisk V3, wired.
+#
+# Prior art: openrazer (GPL-2.0), BASILISK_V3. Reference only. The 35K
+# (1532:00cb) is a different mouse; don't add it until one is checked.
+#
+# Four interfaces, same bus/vid/pid:
+#   iface 0  boot mouse, no config report
+#   iface 1  keyboard, consumer, system, vendor (reports 1-5)
+#   iface 2  keyboard
+#   iface 3  config: page 0x0C wrapping 0xFF00, the 90-byte Feature
+#
+# Read on hardware 2026-12-18 (captures/razer-basilisk-v3): fw 1.2, 1000 Hz,
+# five stages 400-6400 with the fifth active, logo and wheel on spectrum at
+# 178. Written: live DPI under five transaction ids (all applied) and the
+# stage table to RAM and flash (taken, and it moves the live DPI); both
+# restored. LED and report-rate writes untested.
+# Wheel modes, Smart Reel, tilt and the per-LED matrix (LED 00) aren't
+# exposed: no D-Bus surface. LED 00 can't be read anyway.
+# Access needs data/udev/70-mouser-dev.rules (interface 3).
+
+[Device]
+Name=Razer Basilisk V3
+DeviceMatch=usb:1532:0099
+DeviceType=mouse
+Driver=razer
+
+[Driver/razer]
+Leds=04:logo;01:wheel
+ColorDepth=rgb
+DpiMax=26000
+Stages=5

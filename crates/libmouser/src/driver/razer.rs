@@ -1,0 +1,404 @@
+//! Razer mice. One protocol across the line; what differs between models is
+//! what they have, and that comes from `[Driver/razer]` in the `.device` file.
+//!
+//! Written from captures/razer-deathadder-essential and
+//! captures/razer-basilisk-v3. openrazer (GPL-2.0) is reference only: facts,
+//! not code.
+//!
+//! ## Wire format
+//!
+//! One 90-byte Feature report each way, no report ID, so hidraw sees 91 with
+//! a leading 0x00. SET_FEATURE the request, then GET_FEATURE the answer on
+//! the same node.
+//!
+//! ```text
+//! 0      status          00 in a request
+//! 1      transaction id  ignored by both mice we have; send TRANSACTION_ID
+//! 2..3   remaining packets, BE, 0
+//! 4      protocol type, 0
+//! 5      data size       args used
+//! 6      command class
+//! 7      command id      bit 7 set = read
+//! 8..87  args
+//! 88     crc             XOR of 2..87
+//! 89     reserved
+//! ```
+//!
+//! ## Config node
+//!
+//! Page 0xFF00, no report IDs, the 90-byte Feature. Interface 0 on the
+//! DeathAdder, 3 on the Basilisk, where the first page is 0x0C: don't test
+//! the first page. openrazer's "report index" is that interface number, so
+//! it's no setting here.
+//!
+//! ## Found on hardware
+//!
+//! - A stage write (04/06) moves the live DPI to the active stage's. A live
+//!   write (04/05) leaves the table alone, so write stages only.
+//! - Stage ids on the wire are ignored and read back 1-based. Write 1-based.
+//! - RAM (NOSTORE) and flash (VARSTORE) are separate copies.
+//! - LED 0x00, the whole matrix, can't be read. Read LEDs one by one.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::db::DeviceEntry;
+use crate::descriptor::ReportDescriptor;
+use crate::device::{Device, Profile};
+use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult, Unlisted};
+// TODO: add `Error` back here with the first body that returns one.
+use crate::error::Result;
+use crate::hid::{HidInfo, HidrawDevice};
+use crate::types::{Color, ColorDepth, LedMode};
+
+// -------------------------------------------------------------------- wire ---
+
+pub const VENDOR_RAZER: u16 = 0x1532;
+
+pub const REPORT_LEN: usize = 90;
+pub const ARGS_LEN: usize = 80;
+
+/// Both mice ignore it, on reads and writes. openrazer's fallback.
+pub const TRANSACTION_ID: u8 = 0xff;
+
+pub const NOSTORE: u8 = 0x00;
+pub const VARSTORE: u8 = 0x01;
+
+/// Never seen busy; bounded anyway.
+pub const BUSY_RETRIES: usize = 10;
+pub const BUSY_DELAY: Duration = Duration::from_millis(1);
+
+const CONFIG_USAGE_PAGE: u16 = 0xff00;
+
+// ---------------------------------------------------------------- commands ---
+
+/// `(class, command)`. Reads have bit 7 set.
+pub type Command = (u8, u8);
+
+pub const GET_FIRMWARE: Command = (0x00, 0x81);
+pub const GET_POLL_RATE: Command = (0x00, 0x85);
+pub const SET_POLL_RATE: Command = (0x00, 0x05);
+pub const GET_STAGES: Command = (0x04, 0x86);
+pub const SET_STAGES: Command = (0x04, 0x06);
+pub const GET_BRIGHTNESS: Command = (0x0f, 0x84);
+pub const SET_BRIGHTNESS: Command = (0x0f, 0x04);
+pub const GET_EFFECT: Command = (0x0f, 0x82);
+pub const SET_EFFECT: Command = (0x0f, 0x02);
+
+/// `storage, active, count`, then this many bytes a stage.
+pub const STAGE_LEN: usize = 7;
+
+pub const EFFECT_NONE: u8 = 0x00;
+pub const EFFECT_STATIC: u8 = 0x01;
+pub const EFFECT_BREATHING: u8 = 0x02;
+pub const EFFECT_SPECTRUM: u8 = 0x03;
+
+// ------------------------------------------------------------ capabilities ---
+
+/// openrazer maps these three; 250 untested.
+pub const REPORT_RATES: [u32; 3] = [125, 500, 1000];
+
+pub const DPI_MIN: u32 = 100;
+/// Synapse steps by 50 on some mice. 100 until one is checked.
+pub const DPI_STEP: u32 = 100;
+
+// ------------------------------------------------------------------ report ---
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    New,
+    Busy,
+    Ok,
+    Failure,
+    Timeout,
+    NotSupported,
+    Other(u8),
+}
+
+impl Status {
+    pub fn from_byte(byte: u8) -> Self {
+        todo!("00 new, 01 busy, 02 ok, 03 failure, 04 timeout, 05 not supported")
+    }
+
+    pub fn to_byte(self) -> u8 {
+        todo!()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    pub status: Status,
+    pub class: u8,
+    pub command: u8,
+    /// `data_size` on the wire is `args.len()`.
+    pub args: Vec<u8>,
+}
+
+impl Report {
+    /// A request: status new, `args` zero-padded to `size`. A read declares
+    /// more than it sends (`04/86` is size 0x26 with one arg), and the mice
+    /// have only ever seen openrazer's sizes, so they're given, not counted.
+    /// `args` longer than `size`, or `size` over `ARGS_LEN`, is an error.
+    pub fn request(command: Command, size: u8, args: &[u8]) -> Result<Self> {
+        todo!()
+    }
+
+    /// The 90 bytes, CRC filled in. No report ID: the transport adds it.
+    pub fn to_bytes(&self) -> [u8; REPORT_LEN] {
+        todo!()
+    }
+
+    /// Checks the length, the CRC, and that `data_size` fits.
+    pub fn parse(bytes: &[u8]) -> Result<Self> {
+        todo!()
+    }
+}
+
+/// XOR of bytes 2..88.
+pub fn crc(report: &[u8; REPORT_LEN]) -> u8 {
+    todo!()
+}
+
+// ---------------------------------------------------------------- requests ---
+//
+// Sizes are openrazer's, the ones both mice answered to.
+
+/// Size 0x02.
+pub fn get_firmware() -> Report {
+    todo!()
+}
+
+/// Size 0x01.
+pub fn get_poll_rate() -> Report {
+    todo!()
+}
+
+/// Size 0x01, one byte, no storage byte. Whether it persists is untested.
+pub fn set_poll_rate(hz: u32) -> Result<Report> {
+    todo!()
+}
+
+/// Size 0x26, args `storage`.
+pub fn get_stages(storage: u8) -> Report {
+    todo!()
+}
+
+/// Size 0x26. Ids written 1-based, as they read back. Moves the live DPI too.
+pub fn set_stages(storage: u8, stages: &Stages) -> Result<Report> {
+    todo!()
+}
+
+/// Size 0x03, args `VARSTORE led`.
+pub fn get_brightness(led: u8) -> Report {
+    todo!()
+}
+
+/// Size 0x03.
+pub fn set_brightness(led: u8, value: u8) -> Report {
+    todo!()
+}
+
+/// Size 0x0c, args `VARSTORE led`.
+pub fn get_effect(led: u8) -> Report {
+    todo!()
+}
+
+/// Off none, On static, Breathing breathing (one colour), Cycle spectrum.
+/// Untested on hardware: only reads have been.
+pub fn set_effect(led: u8, mode: LedMode, color: Color) -> Result<Report> {
+    todo!(
+        "none, spectrum: size 06, VARSTORE led effect; \
+         static: size 09, VARSTORE led 01 00 00 01 r g b; \
+         breathing: size 09, VARSTORE led 02 01 00 01 r g b"
+    )
+}
+
+// ---------------------------------------------------------------- decoding ---
+
+pub fn poll_byte(hz: u32) -> Result<u8> {
+    todo!("1000 01, 500 02, 125 08")
+}
+
+pub fn poll_hz(byte: u8) -> Option<u32> {
+    todo!()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stages {
+    /// 1-based, as on the wire.
+    pub active: u8,
+    pub dpis: Vec<(u16, u16)>,
+}
+
+/// From a `GET_STAGES` answer's args, storage byte included.
+pub fn decode_stages(args: &[u8]) -> Result<Stages> {
+    todo!()
+}
+
+/// From a `GET_EFFECT` answer's args. The DeathAdder's has `00 28` where a
+/// static write has `00 00`; not decoded.
+pub fn decode_effect(args: &[u8]) -> Result<(LedMode, Color)> {
+    todo!()
+}
+
+// --------------------------------------------------------------- transport ---
+
+/// What the unit tests fake. A pipe can't answer a feature ioctl, so the
+/// C-18's FakeNode doesn't reach this driver.
+pub trait Exchange {
+    /// Send, wait out busy, then `check_answer`.
+    fn exchange(&mut self, request: &Report) -> Result<Report>;
+}
+
+/// The answer if it's ok and echoes the request's class and command.
+/// Not supported is `Error::Unsupported`, so a caller can tell a missing
+/// feature from a failure; failure and timeout are `Error::Commit`.
+pub fn check_answer(request: &Report, answer: Report) -> Result<Report> {
+    todo!()
+}
+
+pub struct Razer<'a> {
+    pub hidraw: &'a mut HidrawDevice,
+}
+
+impl<'a> Razer<'a> {
+    pub fn new(hidraw: &'a mut HidrawDevice) -> Self {
+        Self { hidraw }
+    }
+
+    pub fn is_config_node(descriptor: &ReportDescriptor) -> bool {
+        // TODO: the Feature's size isn't in ReportDescriptor yet; check 90 here
+        // once it is.
+        todo!("has_usage_page(CONFIG_USAGE_PAGE) && is_unnumbered()")
+    }
+}
+
+impl Exchange for Razer<'_> {
+    fn exchange(&mut self, request: &Report) -> Result<Report> {
+        todo!("set_feature_report with a leading 00, get_feature_report until not busy")
+    }
+}
+
+// ------------------------------------------------------------------- model ---
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LedSpec {
+    pub id: u8,
+    pub name: String,
+}
+
+/// What this mouse has, from `[Driver/razer]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Model {
+    pub leds: Vec<LedSpec>,
+    pub color_depth: ColorDepth,
+    pub dpi_max: u32,
+    /// Stage slots to expose; past the mouse's count they're disabled.
+    pub stages: usize,
+    /// False without a `.device` file: commit refuses.
+    pub writable: bool,
+}
+
+impl Model {
+    /// `Leds=04:logo;01:wheel`, `ColorDepth=rgb|monochrome`, `DpiMax=`,
+    /// `Stages=`. No driver section is `Model::unlisted`; a bad key is
+    /// `Error::ProbeFailed`, named.
+    pub fn from_entry(entry: &DeviceEntry) -> Result<Self> {
+        todo!()
+    }
+
+    /// No LEDs, no stage padding, read-only.
+    pub fn unlisted() -> Self {
+        todo!()
+    }
+}
+
+/// Everything readable, as a `Device`. Probe and reload both use it.
+pub fn read_device(
+    io: &mut impl Exchange,
+    model: &Model,
+    name: &str,
+    info: &HidInfo,
+    devnode: PathBuf,
+) -> Result<Device> {
+    todo!("firmware, poll rate, stages (VARSTORE), then per LED brightness and effect")
+}
+
+/// Dirty state to requests, in commit order: poll rate, stages, then per
+/// LED effect and brightness. Built in full before anything is sent.
+pub fn commit_requests(profile: &Profile, model: &Model) -> Result<Vec<Report>> {
+    todo!()
+}
+
+// --------------------------------------------------------- unlisted claim ---
+
+/// Gates in order, and nothing is sent before 1 and 2 pass:
+/// 1. vendor 0x1532
+/// 2. `Razer::is_config_node`
+/// 3. a boot-mouse interface on the USB device, and `answers_like_a_mouse`
+pub fn claim(hidraw: &mut HidrawDevice) -> Result<Option<Unlisted>> {
+    todo!()
+}
+
+/// `GET_STAGES` answers ok. Keyboards should say not supported; untried.
+pub fn answers_like_a_mouse(io: &mut impl Exchange) -> Result<bool> {
+    todo!()
+}
+
+/// Any interface of the USB device at `usb_device` (sysfs) with
+/// `bInterfaceProtocol` 2.
+pub fn has_boot_mouse_interface(usb_device: &Path) -> bool {
+    todo!()
+}
+
+/// "Razer Razer X" to "Razer X"; anything else unchanged.
+pub fn unlisted_name(hid_name: &str) -> String {
+    todo!()
+}
+
+// ------------------------------------------------------------------ driver ---
+
+// TODO: register in DriverRegistry::with_builtin once probe and
+// claims_unlisted stop being todo!(): claims_unlisted runs on every unlisted
+// node, so registering early panics the daemon.
+pub struct RazerDriver;
+
+impl Driver for RazerDriver {
+    fn id(&self) -> &'static str {
+        "razer"
+    }
+
+    /// Config node, then `Model::from_entry`, then `read_device`.
+    fn probe(&self, ctx: ProbeContext<'_>) -> Result<ProbeResult> {
+        todo!()
+    }
+
+    fn claims_unlisted(
+        &self,
+        hidraw: &mut HidrawDevice,
+        slot: Option<u8>,
+    ) -> Result<Option<Unlisted>> {
+        // No receivers yet, so a slot means it isn't ours.
+        todo!("None for Some(slot), else claim(hidraw)")
+    }
+}
+
+pub struct RazerBackend {
+    pub model: Model,
+}
+
+impl DeviceBackend for RazerBackend {
+    /// `Error::Unsupported` for an unlisted mouse, before anything is sent.
+    fn commit(&mut self, device: &mut Device, hidraw: &mut HidrawDevice) -> Result<()> {
+        todo!()
+    }
+
+    /// `read_device` again; staged changes go.
+    fn reload(&mut self, device: &mut Device, hidraw: &mut HidrawDevice) -> Result<()> {
+        todo!()
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/razer.rs"]
+mod tests;

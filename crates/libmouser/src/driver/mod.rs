@@ -19,6 +19,7 @@ pub mod aerox;
 pub mod c18;
 pub mod hidpp20;
 pub mod keychron;
+pub mod razer;
 pub mod receiver;
 
 /// What a driver can look at while probing. It may talk to the node.
