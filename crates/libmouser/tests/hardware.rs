@@ -53,20 +53,33 @@ fn speaks_hidpp(descriptor: &[u8]) -> bool {
     has(&[0x06, 0x00, 0xff]) && has(&[0x85, 0x10])
 }
 
-/// Every node belonging to `vendor:product`.
+/// Every USB node belonging to `vendor:product`, from sysfs, so the ones the
+/// dev rule keeps closed are counted too.
 fn nodes_for(vendor: u16, product: u16) -> Vec<PathBuf> {
     enumerate()
         .expect("enumerate should work on a live system")
         .into_iter()
-        .filter(|node| match HidrawDevice::open(&node.devnode) {
-            Ok(dev) => {
-                let info = dev.info();
-                info.vendor == vendor && info.product == product
-            }
-            Err(_) => false,
-        })
+        .filter(|node| usb_ids(&node.syspath) == Some((vendor, product)))
         .map(|node| node.devnode)
         .collect()
+}
+
+/// `None`, with a note, when the node exists but we may not open it: the dev
+/// rule grants each mouse's config interface only. Any other error fails.
+fn open_unless_denied(path: &Path) -> Option<HidrawDevice> {
+    match HidrawDevice::open(path) {
+        Ok(dev) => Some(dev),
+        Err(Error::Io { ref source, .. })
+            if source.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            println!(
+                "// skipping {}: no permission, the dev rule opens the config interface only",
+                path.display()
+            );
+            None
+        }
+        Err(err) => panic!("{}: {err}", path.display()),
+    }
 }
 
 /// The one node for `vendor:product` that speaks HID++.
@@ -158,12 +171,12 @@ fn exactly_one_g502_node_declares_the_hidpp_collection() {
     let all = nodes_for(G502.0, G502.1);
     assert!(!all.is_empty(), "the G502 was not found");
 
+    // From sysfs: opening would only ever find the one node the rule grants.
     let hidpp: Vec<_> = enumerate()
         .unwrap()
         .into_iter()
         .filter(|node| {
-            HidrawDevice::open(&node.devnode)
-                .is_ok_and(|d| (d.info().vendor, d.info().product) == G502)
+            usb_ids(&node.syspath) == Some(G502)
                 && report_descriptor(&node.syspath).is_some_and(|d| speaks_hidpp(&d))
         })
         .map(|node| node.devnode)
@@ -486,16 +499,19 @@ fn request_fails_rather_than_hanging_on_a_node_that_never_answers() {
         .into_iter()
         .find(|path| *path != hidpp)
         .expect("the G502 should present a second, non-HID++ node");
+    // Opened here, not on the thread: a refused open would otherwise come back
+    // as "gave up" and pass.
+    let Some(mut dev) = open_unless_denied(&plain) else {
+        return;
+    };
 
     println!("probing {} (expected to be silent)", plain.display());
 
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let result = HidrawDevice::open(&plain).and_then(|mut dev| {
-            let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
-            let request = Message::short(DEVICE_INDEX_WIRED, 0x00, 1, &[0, 0, 0x5a])?;
-            hidpp.request(&request)
-        });
+        let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
+        let result = Message::short(DEVICE_INDEX_WIRED, 0x00, 1, &[0, 0, 0x5a])
+            .and_then(|request| hidpp.request(&request));
         let _ = tx.send(result.map_err(|err| err.to_string()));
     });
 
@@ -1153,7 +1169,9 @@ fn hidpp20_probe_claims_only_the_hidpp_node_and_reads_it() {
     );
     let mut claimed = Vec::new();
     for path in nodes {
-        let mut dev = HidrawDevice::open(&path).expect("open");
+        let Some(mut dev) = open_unless_denied(&path) else {
+            continue;
+        };
         match Hidpp20Driver.probe(ProbeContext {
             entry,
             hidraw: &mut dev,
@@ -1811,8 +1829,7 @@ fn a_command_to_the_wrong_interface_is_rejected() {
     );
 
     for devnode in wrong {
-        let Ok(mut dev) = HidrawDevice::open(&devnode) else {
-            eprintln!("{}: no permission, skipping", devnode.display());
+        let Some(mut dev) = open_unless_denied(&devnode) else {
             continue;
         };
 
@@ -2901,6 +2918,10 @@ fn the_g502_nodes_without_hidpp_are_not_claimed_by_add_node() {
         .into_iter()
         .find(|n| *n != hidpp)
         .expect("the G502's second node");
+    // add_node's own open error would satisfy the assert below.
+    if open_unless_denied(&other).is_none() {
+        return;
+    }
     let mut ctx =
         Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices")).unwrap();
 
@@ -2956,7 +2977,9 @@ fn the_hidpp20_claim_passes_over_a_node_without_hidpp() {
         .into_iter()
         .find(|n| *n != hidpp)
         .expect("the G502's second node");
-    let mut dev = HidrawDevice::open(&other).unwrap();
+    let Some(mut dev) = open_unless_denied(&other) else {
+        return;
+    };
     assert_eq!(Hidpp20Driver::claim(&mut dev, None).expect("claim"), None);
 }
 
