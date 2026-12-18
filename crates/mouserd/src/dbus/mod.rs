@@ -14,3 +14,23 @@ pub mod manager;
 pub mod profile;
 pub mod resolution;
 pub mod tree;
+
+#[cfg(test)]
+#[path = "../../tests/unit/fixture.rs"]
+pub(crate) mod fixture;
+
+use zbus::fdo;
+
+/// libmouser's errors as D-Bus errors. A bad value or index is the
+/// caller's fault (`InvalidArgs`); what the device can't do is
+/// `NotSupported`; anything else is the daemon's or the device's (`Failed`).
+pub(crate) fn fdo_error(err: libmouser::Error) -> fdo::Error {
+    use libmouser::Error;
+    match err {
+        Error::InvalidValue { .. } | Error::NoSuchIndex { .. } => {
+            fdo::Error::InvalidArgs(err.to_string())
+        }
+        Error::Unsupported(_) => fdo::Error::NotSupported(err.to_string()),
+        _ => fdo::Error::Failed(err.to_string()),
+    }
+}

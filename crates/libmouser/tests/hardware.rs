@@ -16,9 +16,10 @@ use libmouser::driver::Unlisted;
 use libmouser::driver::aerox::{self, Aerox, AeroxDriver};
 use libmouser::driver::c18::{C18, Command, NUM_RESOLUTIONS, OP_SET_DPI_STAGE};
 use libmouser::driver::hidpp20::{
-    DEVICE_INDEX_WIRED, FEATURE_ADJUSTABLE_DPI, FEATURE_COLOR_LED_EFFECTS,
+    DEVICE_INDEX_WIRED, DIRECTORY_SECTOR, FEATURE_ADJUSTABLE_DPI, FEATURE_COLOR_LED_EFFECTS,
     FEATURE_DEVICE_FW_VERSION, FEATURE_FEATURE_SET, FEATURE_ONBOARD_PROFILES, FEATURE_REPORT_RATE,
-    FEATURE_ROOT, Hidpp20, Hidpp20Driver, Message,
+    FEATURE_ROOT, Hidpp20, Hidpp20Driver, Message, OnboardInfo, OnboardMode, ProfileHeader,
+    ProfileLayout, parse_directory, patch_profile, profile_from_sector, verify_sector,
 };
 use libmouser::driver::keychron::{
     BaseInfo, Channel, DPI_MAX, DPI_STEP, Dialect, INFO_DPI_COUNT, Keychron, KeychronDriver,
@@ -32,11 +33,14 @@ use libmouser::enumerate::{HotplugEvent, Monitor, enumerate};
 use libmouser::hid::HID_MAX_DESCRIPTOR_SIZE;
 use libmouser::{
     BusType, ButtonAction, Context, DeviceDb, DeviceType, Dpi, Driver, DriverRegistry, Error,
-    HidrawDevice,
+    HidrawDevice, SpecialAction,
 };
 
 /// Vendor and product of the development device.
 const G502: (u16, u16) = (0x046d, 0xc08b);
+
+/// G903 LIGHTSPEED w/ HERO on its cable. Not in any `.device` file here.
+const G903_WIRED: (u16, u16) = (0x046d, 0xc091);
 
 /// From sysfs: `syspath/device` is the HID device that owns the descriptor.
 fn report_descriptor(syspath: &Path) -> Option<Vec<u8>> {
@@ -49,20 +53,33 @@ fn speaks_hidpp(descriptor: &[u8]) -> bool {
     has(&[0x06, 0x00, 0xff]) && has(&[0x85, 0x10])
 }
 
-/// Every node belonging to `vendor:product`.
+/// Every USB node belonging to `vendor:product`, from sysfs, so the ones the
+/// dev rule keeps closed are counted too.
 fn nodes_for(vendor: u16, product: u16) -> Vec<PathBuf> {
     enumerate()
         .expect("enumerate should work on a live system")
         .into_iter()
-        .filter(|node| match HidrawDevice::open(&node.devnode) {
-            Ok(dev) => {
-                let info = dev.info();
-                info.vendor == vendor && info.product == product
-            }
-            Err(_) => false,
-        })
+        .filter(|node| usb_ids(&node.syspath) == Some((vendor, product)))
         .map(|node| node.devnode)
         .collect()
+}
+
+/// `None`, with a note, when the node exists but we may not open it: the dev
+/// rule grants each mouse's config interface only. Any other error fails.
+fn open_unless_denied(path: &Path) -> Option<HidrawDevice> {
+    match HidrawDevice::open(path) {
+        Ok(dev) => Some(dev),
+        Err(Error::Io { ref source, .. })
+            if source.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            println!(
+                "// skipping {}: no permission, the dev rule opens the config interface only",
+                path.display()
+            );
+            None
+        }
+        Err(err) => panic!("{}: {err}", path.display()),
+    }
 }
 
 /// The one node for `vendor:product` that speaks HID++.
@@ -154,12 +171,12 @@ fn exactly_one_g502_node_declares_the_hidpp_collection() {
     let all = nodes_for(G502.0, G502.1);
     assert!(!all.is_empty(), "the G502 was not found");
 
+    // From sysfs: opening would only ever find the one node the rule grants.
     let hidpp: Vec<_> = enumerate()
         .unwrap()
         .into_iter()
         .filter(|node| {
-            HidrawDevice::open(&node.devnode)
-                .is_ok_and(|d| (d.info().vendor, d.info().product) == G502)
+            usb_ids(&node.syspath) == Some(G502)
                 && report_descriptor(&node.syspath).is_some_and(|d| speaks_hidpp(&d))
         })
         .map(|node| node.devnode)
@@ -482,16 +499,19 @@ fn request_fails_rather_than_hanging_on_a_node_that_never_answers() {
         .into_iter()
         .find(|path| *path != hidpp)
         .expect("the G502 should present a second, non-HID++ node");
+    // Opened here, not on the thread: a refused open would otherwise come back
+    // as "gave up" and pass.
+    let Some(mut dev) = open_unless_denied(&plain) else {
+        return;
+    };
 
     println!("probing {} (expected to be silent)", plain.display());
 
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let result = HidrawDevice::open(&plain).and_then(|mut dev| {
-            let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
-            let request = Message::short(DEVICE_INDEX_WIRED, 0x00, 1, &[0, 0, 0x5a])?;
-            hidpp.request(&request)
-        });
+        let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
+        let result = Message::short(DEVICE_INDEX_WIRED, 0x00, 1, &[0, 0, 0x5a])
+            .and_then(|request| hidpp.request(&request));
         let _ = tx.send(result.map_err(|err| err.to_string()));
     });
 
@@ -1055,18 +1075,6 @@ fn g502_raw_dpi(dev: &mut HidrawDevice) -> u16 {
     u16::from_be_bytes([r.params[1], r.params[2]])
 }
 
-fn g502_raw_set_dpi(dev: &mut HidrawDevice, dpi: u16) {
-    let mut hidpp = Hidpp20::new(dev, DEVICE_INDEX_WIRED);
-    let f = hidpp
-        .feature_index(FEATURE_ADJUSTABLE_DPI)
-        .unwrap()
-        .unwrap();
-    let [hi, lo] = dpi.to_be_bytes();
-    hidpp
-        .request(&Message::short(DEVICE_INDEX_WIRED, f, 0x03, &[0x00, hi, lo]).unwrap())
-        .unwrap();
-}
-
 #[test]
 #[ignore = "requires the G502"]
 fn hidpp20_methods_read_what_the_captures_show() {
@@ -1161,7 +1169,9 @@ fn hidpp20_probe_claims_only_the_hidpp_node_and_reads_it() {
     );
     let mut claimed = Vec::new();
     for path in nodes {
-        let mut dev = HidrawDevice::open(&path).expect("open");
+        let Some(mut dev) = open_unless_denied(&path) else {
+            continue;
+        };
         match Hidpp20Driver.probe(ProbeContext {
             entry,
             hidraw: &mut dev,
@@ -1190,20 +1200,30 @@ fn hidpp20_probe_claims_only_the_hidpp_node_and_reads_it() {
     assert_eq!(device.name, "Logitech G502 Hero");
     assert_eq!(device.driver, "hidpp20");
     assert_eq!(device.devnode.as_deref(), Some(path.as_path()));
-    assert_eq!(device.profiles.len(), 1, "synthetic until 0x8100");
+    assert_eq!(device.profiles.len(), 5, "one per directory entry");
 
-    let profile = &device.profiles[0];
-    assert!(profile.is_active);
-    assert_eq!(profile.resolutions.len(), 1);
-    assert_eq!(profile.resolutions[0].dpi, Dpi::Single(u32::from(raw_dpi)));
+    let profile = device.active_profile().expect("one is running");
+    assert_eq!(profile.index, 0, "sector 1 is the running one");
+    assert_eq!(profile.resolutions.len(), 5);
+    let active = profile.resolutions.iter().find(|r| r.is_active).unwrap();
+    assert_eq!(
+        active.dpi,
+        Dpi::Single(u32::from(raw_dpi)),
+        "the slot it's on is what the sensor runs at"
+    );
     assert_eq!(profile.resolutions[0].dpis.len(), 511);
+    assert_eq!(profile.buttons.len(), 11);
+    assert_eq!(profile.leds.len(), 2, "0x8070 is there, so LEDs are");
     assert_eq!(profile.report_rates, vec![125, 250, 500, 1000]);
     assert!(profile.report_rates.contains(&profile.report_rate));
 }
 
 #[test]
-#[ignore = "writes DPI to the G502 through commit, then restores it"]
-fn hidpp20_commit_writes_a_changed_dpi() {
+#[ignore = "requires the G502"]
+fn an_onboard_g502_refuses_to_commit_a_change_and_writes_nothing() {
+    // Its profiles come from flash. Saving to flash isn't written yet, and a
+    // live 0x2201 write would be undone by the next DPI button press, so
+    // commit says so instead.
     let _guard = hidpp_lock();
     let db = DeviceDb::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
         .expect("device database");
@@ -1219,45 +1239,59 @@ fn hidpp20_commit_writes_a_changed_dpi() {
             slot: None,
         })
         .expect("probe");
-    result
-        .device
-        .profile_mut(0)
-        .unwrap()
-        .resolution_mut(0)
+    let profile = result.device.profile_mut(0).unwrap();
+    let slot = profile
+        .resolutions
+        .iter()
+        .position(|r| r.is_active)
+        .unwrap() as u32;
+    profile
+        .resolution_mut(slot)
         .unwrap()
         .set_dpi(Dpi::Single(u32::from(target)))
         .unwrap();
     let committed = result.backend.commit(&mut result.device, &mut dev);
-    let read_back = g502_raw_dpi(&mut dev);
 
-    g502_raw_set_dpi(&mut dev, original);
-    assert_eq!(g502_raw_dpi(&mut dev), original, "DPI not restored");
+    assert!(
+        matches!(committed, Err(Error::Unsupported(_))),
+        "{committed:?}"
+    );
+    assert_eq!(g502_raw_dpi(&mut dev), original, "nothing was written");
+    assert!(result.device.is_dirty(), "the change is still staged");
+}
 
-    committed.expect("commit");
-    assert_eq!(read_back, target, "commit didn't reach the device");
-    assert!(!result.device.is_dirty(), "commit clears dirty");
-
-    // Nothing changed now, so a second commit must not need the device.
+#[test]
+#[ignore = "requires the G502"]
+fn an_unchanged_onboard_g502_commits_as_a_no_op() {
+    let _guard = hidpp_lock();
+    let db = DeviceDb::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
+        .expect("device database");
+    let entry = db.find(BusType::Usb, G502.0, G502.1).unwrap();
+    let mut dev = g502_hidpp_device();
+    let mut result = Hidpp20Driver
+        .probe(ProbeContext {
+            entry,
+            hidraw: &mut dev,
+            slot: None,
+        })
+        .expect("probe");
     result
         .backend
         .commit(&mut result.device, &mut dev)
-        .expect("no-op commit");
+        .expect("nothing to save");
 }
 
 #[test]
 #[ignore = "requires the G502"]
-fn hidpp20_commit_leaves_an_unchanged_dpi_alone() {
-    // Probe, move the DPI behind the driver's back (the DPI button), then set
-    // the probed DPI again: dirty, but no different from `state`. Commit must
-    // not write it, or it undoes the button press.
+fn hidpp20_reload_drops_a_staged_change_and_rereads_flash() {
+    // Onboard, so the profiles are what's stored; a live 0x2201 write (or a
+    // DPI button press) doesn't reach flash and so doesn't show here. Stage a
+    // change, reload: the Device must match a fresh read again.
     let _guard = hidpp_lock();
     let db = DeviceDb::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
         .expect("device database");
     let entry = db.find(BusType::Usb, G502.0, G502.1).unwrap();
     let mut dev = g502_hidpp_device();
-    let original = g502_raw_dpi(&mut dev);
-    let behind: u16 = if original == 800 { 1600 } else { 800 };
-
     let mut result = Hidpp20Driver
         .probe(ProbeContext {
             entry,
@@ -1265,78 +1299,33 @@ fn hidpp20_commit_leaves_an_unchanged_dpi_alone() {
             slot: None,
         })
         .expect("probe");
-    g502_raw_set_dpi(&mut dev, behind);
-    result
+    let stored = result.device.profiles.clone();
+    let res = result
         .device
         .profile_mut(0)
         .unwrap()
         .resolution_mut(0)
-        .unwrap()
-        .set_dpi(Dpi::Single(u32::from(original)))
         .unwrap();
-    assert!(
-        result.device.is_dirty(),
-        "set_dpi marks dirty even for the same value"
-    );
-    let committed = result.backend.commit(&mut result.device, &mut dev);
-    let read_back = g502_raw_dpi(&mut dev);
+    let staged = if res.dpi == Dpi::Single(1200) {
+        2400
+    } else {
+        1200
+    };
+    res.set_dpi(Dpi::Single(staged)).unwrap();
+    assert!(result.device.is_dirty());
 
-    g502_raw_set_dpi(&mut dev, original);
-    assert_eq!(g502_raw_dpi(&mut dev), original, "DPI not restored");
-
-    committed.expect("commit");
-    assert_eq!(read_back, behind, "commit wrote a DPI that matched state");
-    assert!(
-        !result.device.is_dirty(),
-        "commit clears dirty even with nothing to send"
-    );
-}
-
-#[test]
-#[ignore = "requires the G502"]
-fn hidpp20_reload_picks_up_a_change_made_behind_its_back() {
-    // Probe, move the DPI with a raw write (as the DPI button or another
-    // program would), stage an unrelated change, reload. The Device must show
-    // the device's DPI, not the probe-time one or the staged one.
-    let _guard = hidpp_lock();
-    let db = DeviceDb::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
-        .expect("device database");
-    let entry = db.find(BusType::Usb, G502.0, G502.1).unwrap();
-    let mut dev = g502_hidpp_device();
-    let original = g502_raw_dpi(&mut dev);
-    let behind: u16 = if original == 800 { 1600 } else { 800 };
-    let staged: u16 = if behind == 1200 { 2400 } else { 1200 };
-
-    let mut result = Hidpp20Driver
-        .probe(ProbeContext {
-            entry,
-            hidraw: &mut dev,
-            slot: None,
-        })
-        .expect("probe");
-    g502_raw_set_dpi(&mut dev, behind);
     result
-        .device
-        .profile_mut(0)
-        .unwrap()
-        .resolution_mut(0)
-        .unwrap()
-        .set_dpi(Dpi::Single(u32::from(staged)))
-        .unwrap();
-    let reloaded = result.backend.reload(&mut result.device, &mut dev);
+        .backend
+        .reload(&mut result.device, &mut dev)
+        .expect("reload");
 
-    g502_raw_set_dpi(&mut dev, original);
-    assert_eq!(g502_raw_dpi(&mut dev), original, "DPI not restored");
-
-    reloaded.expect("reload");
-    let res = &result.device.profiles[0].resolutions[0];
-    assert_eq!(
-        res.dpi,
-        Dpi::Single(u32::from(behind)),
-        "reload kept a stale or staged DPI"
-    );
-    assert_eq!(res.dpis.len(), 511);
     assert!(!result.device.is_dirty(), "reload drops staged changes");
+    // `Profile` has no `PartialEq`; its Debug output covers every field.
+    assert_eq!(
+        format!("{:?}", result.device.profiles),
+        format!("{stored:?}"),
+        "what flash holds, again"
+    );
 }
 
 // ===================================================== Bolt receiver ======
@@ -1445,6 +1434,22 @@ fn hidpp20_probe_through_a_bolt_slot() {
     let profile = &device.profiles[0];
     assert_eq!(profile.resolutions[0].dpis.len(), 157, "200..=8000 by 50");
     assert!(profile.report_rates.is_empty(), "no 0x8060");
+    assert_eq!(device.profiles.len(), 1, "no 0x8100: the synthetic one");
+    assert!(profile.leds.is_empty());
+    let actions: Vec<_> = profile.buttons.iter().map(|b| b.action.clone()).collect();
+    assert_eq!(
+        actions,
+        [
+            ButtonAction::Button(1),
+            ButtonAction::Button(2),
+            ButtonAction::Button(3),
+            ButtonAction::Button(4),
+            ButtonAction::Button(5),
+            ButtonAction::Unknown, // gesture button: software's to define
+            ButtonAction::Special(SpecialAction::RatchetModeSwitch),
+        ],
+        "0x1b04's seven physical controls, none remapped"
+    );
 }
 
 #[test]
@@ -1824,8 +1829,7 @@ fn a_command_to_the_wrong_interface_is_rejected() {
     );
 
     for devnode in wrong {
-        let Ok(mut dev) = HidrawDevice::open(&devnode) else {
-            eprintln!("{}: no permission, skipping", devnode.display());
+        let Some(mut dev) = open_unless_denied(&devnode) else {
             continue;
         };
 
@@ -2914,6 +2918,10 @@ fn the_g502_nodes_without_hidpp_are_not_claimed_by_add_node() {
         .into_iter()
         .find(|n| *n != hidpp)
         .expect("the G502's second node");
+    // add_node's own open error would satisfy the assert below.
+    if open_unless_denied(&other).is_none() {
+        return;
+    }
     let mut ctx =
         Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices")).unwrap();
 
@@ -2925,6 +2933,8 @@ fn the_g502_nodes_without_hidpp_are_not_claimed_by_add_node() {
 
 const NAME_G502: &str = "G502 HERO Gaming Mouse";
 const NAME_MX_MASTER_3S: &str = "MX Master 3S";
+/// Captured over 0x0005: 45 bytes, three chunks.
+const NAME_G903: &str = "G903 LIGHTSPEED Wireless Gaming Mouse w/ HERO";
 
 fn mouse_named(name: &str) -> Unlisted {
     Unlisted {
@@ -2967,7 +2977,9 @@ fn the_hidpp20_claim_passes_over_a_node_without_hidpp() {
         .into_iter()
         .find(|n| *n != hidpp)
         .expect("the G502's second node");
-    let mut dev = HidrawDevice::open(&other).unwrap();
+    let Some(mut dev) = open_unless_denied(&other) else {
+        return;
+    };
     assert_eq!(Hidpp20Driver::claim(&mut dev, None).expect("claim"), None);
 }
 
@@ -3016,6 +3028,367 @@ fn an_unlisted_mouse_behind_the_bolt_is_probed_under_its_own_name() {
         d.model.product, 0xb034,
         "the wireless PID, not the receiver's"
     );
+}
+
+#[test]
+#[ignore = "requires a G903 LIGHTSPEED on its cable"]
+fn the_hidpp20_claim_takes_the_g903_by_what_it_says() {
+    let _guard = hidpp_lock();
+    let path = hidpp_node(G903_WIRED.0, G903_WIRED.1).expect("G903 plugged in by cable?");
+    let mut dev = HidrawDevice::open(&path).unwrap();
+    let found = Hidpp20Driver::claim(&mut dev, None).expect("claim");
+    assert_eq!(found, Some(mouse_named(NAME_G903)));
+}
+
+#[test]
+#[ignore = "requires a G903 LIGHTSPEED on its cable"]
+fn an_unlisted_g903_is_probed_under_its_own_name() {
+    // A mouse nobody wrote a test against before it was plugged in.
+    let _guard = hidpp_lock();
+    let path = hidpp_node(G903_WIRED.0, G903_WIRED.1).expect("G903 plugged in by cable?");
+    let mut ctx = empty_db_context();
+
+    let indices = ctx.add_node(&path).expect("add_node with no .device file");
+    assert_eq!(indices.len(), 1);
+    let d = ctx.devices()[indices[0]].device();
+    assert_eq!(d.name, NAME_G903);
+    assert_eq!(d.device_type, DeviceType::Mouse);
+    assert_eq!(d.driver, "hidpp20");
+    assert_eq!((d.model.vendor, d.model.product), (0x046d, 0xc091));
+    assert!(!d.profiles.is_empty(), "probed, not just named");
+    println!(
+        "{}: {} profile(s), {} resolution(s), {} button(s), {} LED(s)",
+        d.name,
+        d.profiles.len(),
+        d.profiles[0].resolutions.len(),
+        d.profiles[0].buttons.len(),
+        d.profiles[0].leds.len(),
+    );
+}
+
+#[test]
+#[ignore = "requires a Logitech HID++ mouse"]
+fn list_every_feature_each_hidpp_mouse_implements() {
+    // 0x0001 FeatureSet: fn0 getCount, fn1 getFeatureID(index) →
+    // [id hi, id lo, type flags, version]. Index 0 is Root, not counted.
+    let _guard = hidpp_lock();
+    let targets = hidpp_targets();
+    assert!(!targets.is_empty(), "no Logitech HID++ mouse reachable");
+
+    for Target { slug, path, index } in targets {
+        println!(
+            "\n// ---- {slug} at {}, device index {index:#04x}",
+            path.display()
+        );
+        let mut dev = open_awake(&path, index, &slug);
+        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let set = hidpp
+            .feature_index(0x0001)
+            .unwrap()
+            .expect("FeatureSet is mandatory");
+        let count = hidpp
+            .request(&Message::short(index, set, 0x00, &[]).unwrap())
+            .unwrap()
+            .params[0];
+        for i in 1..=count {
+            let r = hidpp
+                .request(&Message::short(index, set, 0x01, &[i]).unwrap())
+                .unwrap();
+            let id = u16::from_be_bytes([r.params[0], r.params[1]]);
+            println!(
+                "// {i:#04x}: {id:#06x} v{} flags {:#04x}",
+                r.params[3], r.params[2]
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a Logitech HID++ mouse with onboard profiles"]
+fn capture_onboard_profiles_description_from_every_hidpp_mouse() {
+    // 0x8100 OnboardProfiles, read-only: fn0 getProfilesDescription,
+    // fn2 getMode, fn4 getCurrentProfile, fn11 getCurrentDpiIndex.
+    let _guard = hidpp_lock();
+    let targets = hidpp_targets();
+    assert!(!targets.is_empty(), "no Logitech HID++ mouse reachable");
+
+    for Target { slug, path, index } in targets {
+        println!(
+            "\n// ---- {slug} at {}, device index {index:#04x}",
+            path.display()
+        );
+        let mut dev = open_awake(&path, index, &slug);
+        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let Some(f) = hidpp.feature_index(0x8100).unwrap() else {
+            println!("// no OnboardProfiles");
+            continue;
+        };
+        println!("// OnboardProfiles at index {f:#04x}");
+        capture(
+            &mut hidpp,
+            &format!("{slug}_PROFILES_DESCRIPTION"),
+            f,
+            0x00,
+            &[],
+        );
+        capture(&mut hidpp, &format!("{slug}_PROFILES_MODE"), f, 0x02, &[]);
+        capture(&mut hidpp, &format!("{slug}_CURRENT_PROFILE"), f, 0x04, &[]);
+        capture(
+            &mut hidpp,
+            &format!("{slug}_CURRENT_DPI_INDEX"),
+            f,
+            0x0b,
+            &[],
+        );
+    }
+}
+
+/// What `getProfilesDescription` said on capture. Same values as the unit
+/// vectors; here they check the parse against the live mouse.
+const G502_ONBOARD: OnboardInfo = OnboardInfo {
+    memory_model: 1,
+    profile_format: 2,
+    macro_format: 1,
+    profile_count: 5,
+    factory_profile_count: 5,
+    button_count: 11,
+    sector_count: 16,
+    sector_size: 256,
+    mechanical_layout: 0x0a,
+    various_info: 0x01,
+};
+const G903_ONBOARD: OnboardInfo = OnboardInfo {
+    memory_model: 1,
+    profile_format: 4,
+    macro_format: 1,
+    profile_count: 5,
+    factory_profile_count: 1,
+    button_count: 12,
+    sector_count: 16,
+    sector_size: 255,
+    mechanical_layout: 0x0a,
+    various_info: 0x04,
+};
+
+/// Reads 0x8100's layout, mode and running sector from a wired mouse.
+fn read_onboard(product: u16) -> (OnboardInfo, OnboardMode, u16) {
+    let path = hidpp_node(0x046d, product).expect("mouse plugged in by cable?");
+    let mut dev = HidrawDevice::open(&path).unwrap();
+    let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
+    hidpp.wake().unwrap();
+    let f = hidpp
+        .feature_index(FEATURE_ONBOARD_PROFILES)
+        .unwrap()
+        .expect("0x8100");
+    let info = hidpp.onboard_info(f).expect("onboard_info");
+    let mode = hidpp.onboard_mode(f).expect("onboard_mode");
+    let sector = hidpp
+        .current_profile_sector(f)
+        .expect("current_profile_sector");
+    (info, mode, sector)
+}
+
+#[test]
+#[ignore = "requires a wired G502 HERO"]
+fn the_g502_describes_its_onboard_memory() {
+    let _guard = hidpp_lock();
+    let (info, mode, sector) = read_onboard(G502.1);
+    assert_eq!(info, G502_ONBOARD);
+    println!("G502: {mode:?}, running sector {sector:#06x}");
+    assert!(
+        (1..=u16::from(info.profile_count)).contains(&sector),
+        "a writable profile's sector"
+    );
+}
+
+#[test]
+#[ignore = "requires a G903 LIGHTSPEED on its cable"]
+fn the_g903_describes_its_onboard_memory() {
+    let _guard = hidpp_lock();
+    let (info, mode, sector) = read_onboard(G903_WIRED.1);
+    assert_eq!(info, G903_ONBOARD);
+    println!("G903: {mode:?}, running sector {sector:#06x}");
+    assert!(
+        (1..=u16::from(info.profile_count)).contains(&sector),
+        "a writable profile's sector"
+    );
+}
+
+#[test]
+#[ignore = "requires a Logitech HID++ mouse with onboard profiles"]
+fn capture_onboard_sectors_from_every_hidpp_mouse() {
+    // 0x8100 fn5 memoryRead, read-only: [sector BE 2, offset BE 2] -> 16
+    // bytes. Four params, so a long request. Sector 0x0000 is the directory;
+    // then the running profile's sector.
+    let _guard = hidpp_lock();
+    let targets = hidpp_targets();
+    assert!(!targets.is_empty(), "no Logitech HID++ mouse reachable");
+
+    for Target { slug, path, index } in targets {
+        println!(
+            "\n// ---- {slug} at {}, device index {index:#04x}",
+            path.display()
+        );
+        let mut dev = open_awake(&path, index, &slug);
+        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let Some(f) = hidpp.feature_index(FEATURE_ONBOARD_PROFILES).unwrap() else {
+            println!("// no OnboardProfiles");
+            continue;
+        };
+        let info = hidpp.onboard_info(f).unwrap();
+        let size = usize::from(info.sector_size);
+        let running = hidpp.current_profile_sector(f).unwrap();
+
+        for sector in [0x0000, running] {
+            let mut bytes = Vec::with_capacity(size + 16);
+            let mut offset = 0usize;
+            while offset < size {
+                // Past the end is error 2, so the last read on a 255-byte
+                // sector starts at size - 16 and keeps only what's new.
+                let at = offset.min(size - 16);
+                let [s_hi, s_lo] = sector.to_be_bytes();
+                let [o_hi, o_lo] = (at as u16).to_be_bytes();
+                let request = Message::long(index, f, 0x05, &[s_hi, s_lo, o_hi, o_lo]).unwrap();
+                let reply = hidpp
+                    .request(&request)
+                    .unwrap_or_else(|err| panic!("sector {sector:#06x} at {at:#06x}: {err}"));
+                if offset == 0 || at != offset {
+                    let name = format!("{slug}_SECTOR_{sector:04X}_AT_{at}");
+                    println!(
+                        "{}",
+                        literal(&format!("{name}_REQUEST"), &request.to_bytes())
+                    );
+                    println!("{}", literal(&format!("{name}_REPLY"), &reply.to_bytes()));
+                }
+                bytes.extend_from_slice(&reply.params[offset - at..16]);
+                offset += 16;
+            }
+            println!(
+                "// sector {sector:#06x}: read {} bytes of {size}",
+                bytes.len()
+            );
+            println!(
+                "{}",
+                literal(&format!("{slug}_SECTOR_{sector:04X}"), &bytes)
+            );
+        }
+    }
+}
+
+/// The directory and the running profile, each read whole and CRC-checked.
+fn read_both_sectors(product: u16) -> (OnboardInfo, Vec<u8>, u16, Vec<u8>) {
+    let path = hidpp_node(0x046d, product).expect("mouse plugged in by cable?");
+    let mut dev = HidrawDevice::open(&path).unwrap();
+    let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
+    hidpp.wake().unwrap();
+    let f = hidpp
+        .feature_index(FEATURE_ONBOARD_PROFILES)
+        .unwrap()
+        .expect("0x8100");
+    let info = hidpp.onboard_info(f).unwrap();
+    let directory = hidpp
+        .read_sector(f, DIRECTORY_SECTOR, info.sector_size)
+        .expect("directory");
+    let running = hidpp.current_profile_sector(f).unwrap();
+    let profile = hidpp
+        .read_sector(f, running, info.sector_size)
+        .expect("running profile");
+    (info, directory, running, profile)
+}
+
+#[test]
+#[ignore = "requires a wired G502 HERO"]
+fn the_g502_directory_and_running_profile_read_whole() {
+    let _guard = hidpp_lock();
+    let (info, directory, running, profile) = read_both_sectors(G502.1);
+    assert_eq!(directory.len(), usize::from(info.sector_size));
+    assert_eq!(profile.len(), usize::from(info.sector_size));
+    assert_eq!(directory[..2], [0x00, 0x01], "first entry is sector 1");
+    println!(
+        "G502 running sector {running:#06x}, CRC {:02x?}",
+        &profile[254..]
+    );
+}
+
+#[test]
+#[ignore = "requires a G903 LIGHTSPEED on its cable"]
+fn the_g903_directory_and_running_profile_read_whole() {
+    // 255-byte sectors: the read at 0xf0 would be refused.
+    let _guard = hidpp_lock();
+    let (info, directory, running, profile) = read_both_sectors(G903_WIRED.1);
+    assert_eq!(info.sector_size, 255);
+    assert_eq!(directory.len(), 255);
+    assert_eq!(profile.len(), 255);
+    assert_eq!(directory[..2], [0x00, 0x01], "first entry is sector 1");
+    println!(
+        "G903 running sector {running:#06x}, CRC {:02x?}",
+        &profile[253..]
+    );
+}
+
+/// Directory and running profile, parsed, plus what 0x8060 and 0x2201 say
+/// the mouse can do, to check the stored values against.
+fn check_stored_profile(product: u16) {
+    let path = hidpp_node(0x046d, product).expect("mouse plugged in by cable?");
+    let mut dev = HidrawDevice::open(&path).unwrap();
+    let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
+    hidpp.wake().unwrap();
+    let f = hidpp
+        .feature_index(FEATURE_ONBOARD_PROFILES)
+        .unwrap()
+        .expect("0x8100");
+    let info = hidpp.onboard_info(f).unwrap();
+    let directory = hidpp
+        .read_sector(f, DIRECTORY_SECTOR, info.sector_size)
+        .unwrap();
+    let running = hidpp.current_profile_sector(f).unwrap();
+    let profile = hidpp.read_sector(f, running, info.sector_size).unwrap();
+
+    let entries = parse_directory(&directory);
+    assert_eq!(entries.len(), usize::from(info.profile_count));
+    let entry = entries
+        .iter()
+        .find(|e| e.sector == running)
+        .expect("the running sector is in the directory");
+    assert!(entry.enabled, "the running profile is enabled");
+
+    let header = ProfileHeader::parse(&profile).unwrap();
+    println!("{header:?}");
+    let rate = hidpp.feature_index(FEATURE_REPORT_RATE).unwrap().unwrap();
+    assert!(
+        hidpp
+            .report_rates(rate)
+            .unwrap()
+            .contains(&header.report_rate),
+        "a rate 0x8060 offers"
+    );
+    assert!(usize::from(header.default_dpi) < header.dpis.len());
+    assert!(usize::from(header.switched_dpi) < header.dpis.len());
+    let dpi = hidpp
+        .feature_index(FEATURE_ADJUSTABLE_DPI)
+        .unwrap()
+        .unwrap();
+    let supported = hidpp.sensor_dpi_list(dpi, 0).unwrap();
+    for stored in header.dpis {
+        assert!(
+            supported.contains(&u32::from(stored)),
+            "{stored} DPI is one the sensor offers"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a wired G502 HERO"]
+fn the_g502_running_profile_holds_settings_the_mouse_supports() {
+    let _guard = hidpp_lock();
+    check_stored_profile(G502.1);
+}
+
+#[test]
+#[ignore = "requires a G903 LIGHTSPEED on its cable"]
+fn the_g903_running_profile_holds_settings_the_mouse_supports() {
+    let _guard = hidpp_lock();
+    check_stored_profile(G903_WIRED.1);
 }
 
 // ================================================== SteelSeries Aerox 5 ======
@@ -3120,4 +3493,383 @@ fn an_aerox_brightness_commit_reaches_the_mouse() {
         assert!(!probed.device.is_dirty());
         std::thread::sleep(Duration::from_secs(3));
     }
+}
+
+#[test]
+#[ignore = "requires a Logitech HID++ mouse with onboard profiles"]
+fn every_profile_sector_reads_with_a_valid_crc() {
+    // Read-only. Disabled profiles too, and the first factory copy, which is
+    // where a mouse falls back to when a writable sector is bad.
+    let _guard = hidpp_lock();
+    for product in [G502.1, G903_WIRED.1] {
+        let Some(path) = hidpp_node(0x046d, product) else {
+            continue;
+        };
+        let mut dev = HidrawDevice::open(&path).unwrap();
+        let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
+        hidpp.wake().unwrap();
+        let f = hidpp
+            .feature_index(FEATURE_ONBOARD_PROFILES)
+            .unwrap()
+            .unwrap();
+        let info = hidpp.onboard_info(f).unwrap();
+        let mut sectors: Vec<u16> = (1..=u16::from(info.profile_count)).collect();
+        sectors.push(0x0101);
+        for sector in sectors {
+            match hidpp.read_sector(f, sector, info.sector_size) {
+                Ok(bytes) => println!(
+                    "// {product:04x} sector {sector:#06x}: ok, header {:02x?}",
+                    &bytes[..13]
+                ),
+                Err(err) => println!("// {product:04x} sector {sector:#06x}: {err}"),
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a Bolt receiver with the MX Master 3S"]
+fn capture_reprog_controls_from_the_mx_master_3s() {
+    // 0x1b04 ReprogControlsV4, read-only: fn0 getCount, fn1 getCidInfo(i),
+    // fn2 getCidReporting(cid).
+    let _guard = hidpp_lock();
+    let slot = wake_mx_master_3s();
+    let mut dev = HidrawDevice::open(bolt_receiver_path()).unwrap();
+    let mut hidpp = Hidpp20::new(&mut dev, slot);
+    let f = hidpp.feature_index(0x1b04).unwrap().expect("0x1b04");
+    println!("// ReprogControlsV4 at index {f:#04x}");
+    let count = capture(&mut hidpp, "MX_REPROG_COUNT", f, 0x00, &[]).params[0];
+    for i in 0..count {
+        let info = capture(&mut hidpp, &format!("MX_CID_INFO_{i}"), f, 0x01, &[i]);
+        let p = &info.params;
+        let cid = u16::from_be_bytes([p[0], p[1]]);
+        let report = capture(
+            &mut hidpp,
+            &format!("MX_CID_REPORTING_{i}"),
+            f,
+            0x02,
+            &[p[0], p[1]],
+        );
+        let r = &report.params;
+        println!(
+            "// {i}: cid {cid:#06x} tid {:#06x} flags {:#04x} pos {} group {} gmask {:#04x} flags2 {:#04x} | reporting flags {:#04x} remap {:#06x}",
+            u16::from_be_bytes([p[2], p[3]]),
+            p[4],
+            p[5],
+            p[6],
+            p[7],
+            p[8],
+            r[2],
+            u16::from_be_bytes([r[3], r[4]]),
+        );
+    }
+}
+
+/// Probes `product` with no `.device` file and reads 0x8100's view of what's
+/// running, to check the probed profiles against.
+fn probe_onboard(product: u16) -> (libmouser::Device, u16, u8) {
+    let path = hidpp_node(0x046d, product).expect("mouse plugged in by cable?");
+    let mut ctx = empty_db_context();
+    let indices = ctx.add_node(&path).expect("add_node");
+    let device = ctx.devices()[indices[0]].device().clone();
+    let mut dev = HidrawDevice::open(&path).unwrap();
+    let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
+    let f = hidpp
+        .feature_index(FEATURE_ONBOARD_PROFILES)
+        .unwrap()
+        .unwrap();
+    let running = hidpp.current_profile_sector(f).unwrap();
+    let dpi = hidpp.current_dpi_index(f).unwrap();
+    (device, running, dpi)
+}
+
+#[test]
+#[ignore = "requires a wired G502 HERO"]
+fn the_g502_probes_as_its_stored_profiles() {
+    let _guard = hidpp_lock();
+    let (d, running, dpi) = probe_onboard(G502.1);
+    assert_eq!(d.profiles.len(), 5);
+    let active: Vec<_> = d.profiles.iter().filter(|p| p.is_active).collect();
+    assert_eq!(active.len(), 1, "exactly one running");
+    assert_eq!(u16::try_from(active[0].index).unwrap() + 1, running);
+    let on: Vec<_> = active[0]
+        .resolutions
+        .iter()
+        .filter(|r| r.is_active)
+        .collect();
+    assert_eq!(on.len(), 1);
+    assert_eq!(on[0].index, u32::from(dpi), "on the slot 0x8100 says");
+    for p in &d.profiles {
+        assert_eq!(p.buttons.len(), 11, "profile {}", p.index);
+        assert_eq!(p.leds.len(), 2, "profile {}", p.index);
+        assert_eq!(
+            p.buttons[..5]
+                .iter()
+                .map(|b| b.action.clone())
+                .collect::<Vec<_>>(),
+            (1..=5).map(ButtonAction::Button).collect::<Vec<_>>(),
+            "profile {}: the five mouse buttons",
+            p.index
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a G903 LIGHTSPEED on its cable"]
+fn the_g903_probes_as_its_stored_profiles() {
+    let _guard = hidpp_lock();
+    let (d, running, dpi) = probe_onboard(G903_WIRED.1);
+    assert_eq!(d.profiles.len(), 5);
+    let active = d.active_profile().expect("one running");
+    assert_eq!(u16::try_from(active.index).unwrap() + 1, running);
+    let on = active.resolutions.iter().find(|r| r.is_active).unwrap();
+    assert_eq!(on.index, u32::from(dpi));
+    assert_eq!(active.buttons.len(), 12);
+    assert_eq!(
+        active.buttons[11].action,
+        ButtonAction::Special(SpecialAction::ProfileCycleUp),
+        "the button under the mouse"
+    );
+    assert_eq!(active.leds.len(), 2, "0x8071 is there, so LEDs are");
+    assert_eq!(active.angle_snapping, 0);
+}
+
+// ====================================================== flash writes ======
+//
+// The G903's sector 5 is the write plan's test ground: disabled, so the mouse
+// never runs it, and with the factory copy at 0x0101 behind it besides.
+
+const G903_SPARE_SECTOR: u16 = 5;
+
+/// Sector 5 as stage 3 read it, CRC valid. The backstop for
+/// `restore_g903_sector_5` if a write dies somewhere a `Drop` can't reach:
+/// the process killed, the cable pulled.
+const G903_SECTOR_5_KNOWN_GOOD: [u8; 255] = [
+    0x01, 0x01, 0x00, 0x90, 0x01, 0x20, 0x03, 0x40, 0x06, 0x80, 0x0c, 0x00, 0x19, 0xff, 0xff, 0xff,
+    0xff, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x3c, 0x00, 0xf0, 0x00,
+    0x80, 0x01, 0x00, 0x01, 0x80, 0x01, 0x00, 0x02, 0x80, 0x01, 0x00, 0x04, 0x80, 0x01, 0x00, 0x08,
+    0x80, 0x01, 0x00, 0x10, 0x80, 0x01, 0x00, 0x08, 0x80, 0x01, 0x00, 0x10, 0x90, 0x04, 0x00, 0x00,
+    0x90, 0x03, 0x00, 0x00, 0x90, 0x01, 0xff, 0xff, 0x90, 0x02, 0xff, 0xff, 0x90, 0x0a, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1f, 0x40, 0x64, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x1f, 0x40, 0x64, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1f, 0x40, 0x32, 0x00,
+    0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1f, 0x40, 0x32, 0x00, 0x00, 0xff, 0x45, 0x69,
+];
+
+#[test]
+fn the_known_good_sector_5_has_a_valid_crc() {
+    // No hardware: a typo in the backstop should fail here, not on restore.
+    assert!(verify_sector(&G903_SECTOR_5_KNOWN_GOOD).is_ok());
+}
+
+/// What a write to sector 5 needs before it happens. Panics, before
+/// anything is written, if the mouse isn't the one planned against, or
+/// sector 5 is enabled or running. Hands back the directory and the running
+/// sector, to check afterwards that neither moved.
+fn assert_sector_5_is_spare(hidpp: &mut Hidpp20<'_>, f: u8) -> (Vec<u8>, u16) {
+    let info = hidpp.onboard_info(f).unwrap();
+    assert_eq!(info, G903_ONBOARD, "the mouse this was planned against");
+    let directory = hidpp
+        .read_sector(f, DIRECTORY_SECTOR, info.sector_size)
+        .unwrap();
+    let entry = parse_directory(&directory)
+        .into_iter()
+        .find(|e| e.sector == G903_SPARE_SECTOR)
+        .expect("sector 5 is in the directory");
+    assert!(!entry.enabled, "sector 5 is enabled; refusing to write");
+    let running = hidpp.current_profile_sector(f).unwrap();
+    assert_ne!(running, G903_SPARE_SECTOR, "sector 5 is running; refusing");
+    (directory, running)
+}
+
+/// The G903's HID++ node, awake, and its 0x8100 index.
+fn open_g903() -> (PathBuf, HidrawDevice, u8) {
+    let path = hidpp_node(G903_WIRED.0, G903_WIRED.1).expect("G903 plugged in by cable?");
+    let mut dev = HidrawDevice::open(&path).unwrap();
+    let f = {
+        let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
+        hidpp.wake().unwrap();
+        hidpp
+            .feature_index(FEATURE_ONBOARD_PROFILES)
+            .unwrap()
+            .expect("0x8100")
+    };
+    (path, dev, f)
+}
+
+/// Writes `bytes` back to `sector` on drop unless `done`, so a panic
+/// between a write and its restore still puts the sector back. Opens its
+/// own handle: the test's may be mid-request when it unwinds.
+struct RestoreSector {
+    path: PathBuf,
+    sector: u16,
+    bytes: Vec<u8>,
+    done: bool,
+}
+
+impl Drop for RestoreSector {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        let result = HidrawDevice::open(&self.path).and_then(|mut dev| {
+            let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
+            hidpp.wake()?;
+            let f = hidpp
+                .feature_index(FEATURE_ONBOARD_PROFILES)?
+                .ok_or(Error::Unsupported("0x8100"))?;
+            hidpp.write_sector(f, self.sector, &self.bytes)
+        });
+        match result {
+            Ok(()) => println!("restored sector {:#06x}", self.sector),
+            // Panicking while already unwinding aborts and hides the first failure.
+            Err(err) => eprintln!(
+                "RESTORE FAILED for sector {:#06x}: {err}; run restore_g903_sector_5",
+                self.sector
+            ),
+        }
+    }
+}
+
+#[test]
+#[ignore = "writes to the G903's flash: rewrites disabled sector 5 with its own bytes"]
+fn the_g903_takes_an_unchanged_rewrite_of_a_disabled_sector() {
+    // Stage 3. The same bytes back, so even a write that misbehaves leaves
+    // nothing different behind.
+    let _guard = hidpp_lock();
+    let (_, mut dev, f) = open_g903();
+    let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
+    let (directory, running) = assert_sector_5_is_spare(&mut hidpp, f);
+    let size = G903_ONBOARD.sector_size;
+    let mode = hidpp.onboard_mode(f).unwrap();
+    let before = hidpp
+        .read_sector(f, G903_SPARE_SECTOR, size)
+        .expect("sector 5 reads with a valid crc; refusing to write a bad one back");
+    println!("{}", literal("G903_SECTOR_5_BEFORE", &before));
+
+    // Start, 16 chunks (the last 15 bytes and a pad), end, read back.
+    hidpp
+        .write_sector(f, G903_SPARE_SECTOR, &before)
+        .expect("write_sector");
+
+    let after = hidpp
+        .read_sector(f, G903_SPARE_SECTOR, size)
+        .expect("sector 5 still reads with a valid crc");
+    assert_eq!(after, before, "byte for byte");
+    assert_eq!(hidpp.current_profile_sector(f).unwrap(), running);
+    assert_eq!(hidpp.onboard_mode(f).unwrap(), mode);
+    assert_eq!(
+        hidpp.read_sector(f, DIRECTORY_SECTOR, size).unwrap(),
+        directory,
+        "the directory didn't move"
+    );
+}
+
+#[test]
+#[ignore = "writes to the G903's flash: changes disabled sector 5's first DPI slot, then puts it back"]
+fn the_g903_stores_a_patched_disabled_sector_and_takes_it_back() {
+    // Stage 4. Stage 3 couldn't tell a stored write from one the mouse
+    // accepted and dropped; changed bytes reading back can.
+    let _guard = hidpp_lock();
+    let (path, mut dev, f) = open_g903();
+    let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
+    let (directory, running) = assert_sector_5_is_spare(&mut hidpp, f);
+    let size = G903_ONBOARD.sector_size;
+    let mode = hidpp.onboard_mode(f).unwrap();
+    let before = hidpp.read_sector(f, G903_SPARE_SECTOR, size).unwrap();
+    assert_eq!(
+        before, G903_SECTOR_5_KNOWN_GOOD,
+        "sector 5 changed since stage 3; update the backstop before writing"
+    );
+
+    let dpi_f = hidpp
+        .feature_index(FEATURE_ADJUSTABLE_DPI)
+        .unwrap()
+        .unwrap();
+    let rate_f = hidpp.feature_index(FEATURE_REPORT_RATE).unwrap().unwrap();
+    let layout = ProfileLayout {
+        button_count: G903_ONBOARD.button_count,
+        dpis: hidpp.sensor_dpi_list(dpi_f, 0).unwrap(),
+        report_rates: hidpp.report_rates(rate_f).unwrap(),
+        has_leds: true,
+    };
+    assert!(
+        layout.dpis.contains(&1000),
+        "1000 DPI is one the sensor offers"
+    );
+
+    // Through the encoder, so this checks patch_profile against real flash
+    // too, not only the fake mouse.
+    let mut profile = profile_from_sector(4, &before, &layout).unwrap();
+    assert_eq!(profile.resolutions[0].dpi, Dpi::Single(400));
+    // 400 to 1000 moves both bytes of the slot: 90 01 to e8 03. (500 would
+    // be f4 01, the high byte unchanged.)
+    profile.resolutions[0].set_dpi(Dpi::Single(1000)).unwrap();
+    let changed = patch_profile(&before, &profile).unwrap();
+    let moved: Vec<usize> = (0..changed.len())
+        .filter(|&i| changed[i] != before[i])
+        .collect();
+    assert_eq!(
+        moved,
+        [3, 4, 253, 254],
+        "the slot and the crc, nothing else"
+    );
+    assert_eq!(changed[3..5], [0xe8, 0x03], "1000, little-endian");
+
+    // Armed before the write: a panic anywhere from here puts sector 5 back.
+    let mut restore = RestoreSector {
+        path,
+        sector: G903_SPARE_SECTOR,
+        bytes: before.clone(),
+        done: false,
+    };
+    hidpp
+        .write_sector(f, G903_SPARE_SECTOR, &changed)
+        .expect("write the changed sector");
+
+    let stored = hidpp
+        .read_sector(f, G903_SPARE_SECTOR, size)
+        .expect("the changed sector reads with a valid crc");
+    assert_eq!(stored, changed, "the change was stored, not just accepted");
+    assert_eq!(ProfileHeader::parse(&stored).unwrap().dpis[0], 1000);
+    assert_eq!(hidpp.current_profile_sector(f).unwrap(), running);
+    assert_eq!(hidpp.onboard_mode(f).unwrap(), mode);
+    assert_eq!(
+        hidpp.read_sector(f, DIRECTORY_SECTOR, size).unwrap(),
+        directory,
+        "the directory didn't move"
+    );
+
+    // The restore on the way out is part of the test, so it's done here,
+    // where a failure fails the test, not left to the guard.
+    hidpp
+        .write_sector(f, G903_SPARE_SECTOR, &before)
+        .expect("put sector 5 back");
+    restore.done = true;
+    assert_eq!(
+        hidpp.read_sector(f, G903_SPARE_SECTOR, size).unwrap(),
+        G903_SECTOR_5_KNOWN_GOOD,
+        "sector 5 is as it was"
+    );
+}
+
+#[test]
+#[ignore = "writes to the G903's flash: puts sector 5 back to the bytes stage 3 read"]
+fn restore_g903_sector_5() {
+    // The backstop. Writes nothing else, and only to a sector still spare.
+    let _guard = hidpp_lock();
+    let (_, mut dev, f) = open_g903();
+    let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
+    assert_sector_5_is_spare(&mut hidpp, f);
+    hidpp
+        .write_sector(f, G903_SPARE_SECTOR, &G903_SECTOR_5_KNOWN_GOOD)
+        .expect("write the known-good bytes");
+    println!("sector 5 restored and read back");
 }

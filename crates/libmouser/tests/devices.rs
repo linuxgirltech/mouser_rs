@@ -95,7 +95,8 @@ fn every_shipped_device_is_a_mouse_on_a_driver_we_name_somewhere() {
     // Catches a `Driver=` typo at test time, not at plug-in. A name only has to
     // be decided on. `c18` matches libratbag PR #1877; `keychron` has no upstream;
     // `aerox` isn't libratbag's `steelseries`, which is the older protocol.
-    const NAMED_DRIVERS: &[&str] = &["hidpp20", "c18", "keychron", "aerox"];
+    // `razer`: libratbag has no Razer driver; openrazer is a kernel module.
+    const NAMED_DRIVERS: &[&str] = &["hidpp20", "c18", "keychron", "aerox", "razer"];
 
     for entry in shipped_db().entries() {
         assert_eq!(entry.device_type, DeviceType::Mouse, "{}", entry.name);

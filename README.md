@@ -26,10 +26,10 @@ side works on real hardware; the D-Bus daemon is the main piece left.
 - [x] udev enumeration and hotplug
 - [x] `c18` and `keychron` drivers, hardware-tested
 - [x] `Device` validation seam, reload, active profile switching
+- [x] `hidpp20` probe and feature discovery
 - [ ] `mouserd` startup: probe, serve the object tree, take the bus name
 - [ ] D-Bus interfaces: `Manager`, `Device`, `Profile`, `Resolution`, `Button`, `Led`
 - [ ] Piper drives a C-18 and a Keychron end to end
-- [ ] `hidpp20` probe and feature discovery
 
 Expect breaking changes until the alpha tag. Don't package it yet.
 

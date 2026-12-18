@@ -1,0 +1,32 @@
+# Razer DeathAdder Essential, the 2021 one. Reports itself as "Razer
+# DeathAdder Essential", bcdDevice 2.00.
+#
+# The original Essential is 1532:006e, a different mouse; so is the White
+# Edition, 0071. Don't add them here until one has been plugged in.
+#
+# Prior art: openrazer (GPL-2.0), DEATHADDER_ESSENTIAL_2021. Reference only.
+#
+# Three interfaces, same bus/vid/pid:
+#   iface 0  boot mouse, then page 0xFF00: the 90-byte config Feature
+#   iface 1  keyboard, consumer, system, vendor (reports 1-5)
+#   iface 2  keyboard
+#
+# Read on hardware 2026-12-17 (captures/razer-deathadder-essential): fw 1.0,
+# 1000 Hz, one stage at 1700, logo static green at 255. Nothing written to
+# it yet: the stage and transaction-id write tests ran on the Basilisk V3.
+# Stages=5 is Synapse's ceiling; this one has only shown one.
+# The logo is a green LED, but it reports an RGB colour, and Monochrome
+# would only hold black. rgb until a colour write shows what it does.
+# Access needs data/udev/70-mouser-dev.rules (interface 0).
+
+[Device]
+Name=Razer DeathAdder Essential
+DeviceMatch=usb:1532:0098
+DeviceType=mouse
+Driver=razer
+
+[Driver/razer]
+Leds=04:logo
+ColorDepth=rgb
+DpiMax=6400
+Stages=5

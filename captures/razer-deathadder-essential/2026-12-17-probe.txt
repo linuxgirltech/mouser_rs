@@ -1,0 +1,12 @@
+# 2026-12-17T23:58:31Z /dev/hidraw23 (iface 0), razer_probe.py, serial masked
+firmware                 ok             tid=ff cmd=00/81 crc=ok len= 2 [01 00]
+serial                   ok             tid=ff cmd=00/82 crc=ok len=22 [58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 00 00 00 00 00 00 00]
+device mode              ok             tid=ff cmd=00/84 crc=ok len= 2 [00 00]
+poll rate                ok             tid=ff cmd=00/85 crc=ok len= 1 [01]
+dpi xy (live)            ok             tid=ff cmd=04/85 crc=ok len= 7 [00 06 a4 06 a4 00 00]
+dpi xy (stored)          ok             tid=ff cmd=04/85 crc=ok len= 7 [01 06 a4 06 a4 00 00]
+dpi stages               ok             tid=ff cmd=04/86 crc=ok len=38 [01 01 01 01 06 a4 06 a4 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00]
+logo brightness (ext)    ok             tid=3f cmd=0f/84 crc=ok len= 3 [01 04 ff]
+logo effect (ext)        ok             tid=3f cmd=0f/82 crc=ok len=12 [00 04 01 00 28 01 00 ff 00 00 00 00]
+logo brightness (std)    not supported  tid=ff cmd=03/83 crc=ok len= 3 [01 04 00]
+profile count            ok             tid=ff cmd=05/8a crc=ok len= 0 []
