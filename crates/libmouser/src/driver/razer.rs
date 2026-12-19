@@ -41,13 +41,14 @@
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use std::ops::BitXor;
 
 use crate::db::DeviceEntry;
 use crate::descriptor::ReportDescriptor;
 use crate::device::{Device, Profile};
 use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult, Unlisted};
-// TODO: add `Error` back here with the first body that returns one.
-use crate::error::Result;
+
+use crate::error::{Result, Error};
 use crate::hid::{HidInfo, HidrawDevice};
 use crate::types::{Color, ColorDepth, LedMode};
 
@@ -117,11 +118,27 @@ pub enum Status {
 
 impl Status {
     pub fn from_byte(byte: u8) -> Self {
-        todo!("00 new, 01 busy, 02 ok, 03 failure, 04 timeout, 05 not supported")
+        match byte {
+            00 => Self::New,
+            01 => Self::Busy,
+            02 => Self::Ok,
+            03 => Self::Failure,
+            04 => Self::Timeout,
+            05 => Self::NotSupported,
+            _ => Self::Other(byte)
+        }
     }
 
     pub fn to_byte(self) -> u8 {
-        todo!()
+        match self {
+            Self::New => 00,
+            Self::Busy => 01,
+            Self::Ok => 02,
+            Self::Failure => 03,
+            Self::Timeout => 04,
+            Self::NotSupported => 05,
+            Self::Other(u8) => u8,
+        }
     }
 }
 
@@ -140,23 +157,43 @@ impl Report {
     /// have only ever seen openrazer's sizes, so they're given, not counted.
     /// `args` longer than `size`, or `size` over `ARGS_LEN`, is an error.
     pub fn request(command: Command, size: u8, args: &[u8]) -> Result<Self> {
-        todo!()
+        let capacity = usize::from(size);
+        if capacity > ARGS_LEN {
+            return Err(Error::invalid("data size", format!("{size} is over {ARGS_LEN}")));
+        }
+        if args.len() > capacity {
+            return Err(Error::invalid("args", format!("args {} length must not be longer than {size}", args.len())));
+        }
+        let mut padded = args.to_vec();
+        padded.resize(capacity, 0);
+        let (class, command) = command;
+        Ok(Self { status: Status::New, class, command, args: padded })
     }
 
     /// The 90 bytes, CRC filled in. No report ID: the transport adds it.
     pub fn to_bytes(&self) -> [u8; REPORT_LEN] {
-        todo!()
+        let mut bytes = [0u8; REPORT_LEN];
+        bytes[8..8 + self.args.len()].copy_from_slice(&self.args);
+        bytes
     }
 
     /// Checks the length, the CRC, and that `data_size` fits.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        todo!()
+        let bytes: &[u8; REPORT_LEN] = bytes.try_into().map_err(|_| Error::invalid("bytes", format!("{} bytes is not {REPORT_LEN}", bytes.len())))?;
+        if bytes[88] != crc(bytes) {
+            return Err(Error::invalid("crc", "invalid crc".to_string()));
+        }
+        let size = usize::from(bytes[5]);
+        if size > ARGS_LEN {
+            return Err(Error::invalid("size", format!("{size} is larger than {ARGS_LEN}")));
+        }
+        Ok(Self { status: Status::from_byte(bytes[0]), class: bytes[6], command: bytes[7], args: bytes[8..8 + size].to_vec() })
     }
 }
 
 /// XOR of bytes 2..88.
 pub fn crc(report: &[u8; REPORT_LEN]) -> u8 {
-    todo!()
+    report[2..88].iter().copied().fold(0u8, u8::bitxor)
 }
 
 // ---------------------------------------------------------------- requests ---
