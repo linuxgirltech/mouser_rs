@@ -39,16 +39,16 @@
 //! - RAM (NOSTORE) and flash (VARSTORE) are separate copies.
 //! - LED 0x00, the whole matrix, can't be read. Read LEDs one by one.
 
+use std::ops::BitXor;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use std::ops::BitXor;
 
 use crate::db::DeviceEntry;
 use crate::descriptor::ReportDescriptor;
 use crate::device::{Device, Profile};
 use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult, Unlisted};
 
-use crate::error::{Result, Error};
+use crate::error::{Error, Result};
 use crate::hid::{HidInfo, HidrawDevice};
 use crate::types::{Color, ColorDepth, LedMode};
 
@@ -103,6 +103,12 @@ pub const DPI_MIN: u32 = 100;
 /// Synapse steps by 50 on some mice. 100 until one is checked.
 pub const DPI_STEP: u32 = 100;
 
+pub const FIRMWARE_SIZE: u8 = 0x02;
+pub const STAGES_SIZE: u8 = 0x26;
+pub const BRIGHTNESS_SIZE: u8 = 0x03;
+pub const POLLING_SIZE: u8 = 0x01;
+pub const EFFECT_SIZE: u8 = 0x0c;
+
 // ------------------------------------------------------------------ report ---
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,25 +125,25 @@ pub enum Status {
 impl Status {
     pub fn from_byte(byte: u8) -> Self {
         match byte {
-            00 => Self::New,
-            01 => Self::Busy,
-            02 => Self::Ok,
-            03 => Self::Failure,
-            04 => Self::Timeout,
-            05 => Self::NotSupported,
-            _ => Self::Other(byte)
+            0x00 => Self::New,
+            0x01 => Self::Busy,
+            0x02 => Self::Ok,
+            0x03 => Self::Failure,
+            0x04 => Self::Timeout,
+            0x05 => Self::NotSupported,
+            _ => Self::Other(byte),
         }
     }
 
     pub fn to_byte(self) -> u8 {
         match self {
-            Self::New => 00,
-            Self::Busy => 01,
-            Self::Ok => 02,
-            Self::Failure => 03,
-            Self::Timeout => 04,
-            Self::NotSupported => 05,
-            Self::Other(u8) => u8,
+            Self::New => 0x00,
+            Self::Busy => 0x01,
+            Self::Ok => 0x02,
+            Self::Failure => 0x03,
+            Self::Timeout => 0x04,
+            Self::NotSupported => 0x05,
+            Self::Other(byte) => byte,
         }
     }
 }
@@ -159,35 +165,70 @@ impl Report {
     pub fn request(command: Command, size: u8, args: &[u8]) -> Result<Self> {
         let capacity = usize::from(size);
         if capacity > ARGS_LEN {
-            return Err(Error::invalid("data size", format!("{size} is over {ARGS_LEN}")));
+            return Err(Error::invalid(
+                "data size",
+                format!("{size} is over {ARGS_LEN}"),
+            ));
         }
         if args.len() > capacity {
-            return Err(Error::invalid("args", format!("args {} length must not be longer than {size}", args.len())));
+            return Err(Error::invalid(
+                "args",
+                format!("args {} length must not be longer than {size}", args.len()),
+            ));
         }
         let mut padded = args.to_vec();
         padded.resize(capacity, 0);
         let (class, command) = command;
-        Ok(Self { status: Status::New, class, command, args: padded })
+        Ok(Self {
+            status: Status::New,
+            class,
+            command,
+            args: padded,
+        })
     }
 
     /// The 90 bytes, CRC filled in. No report ID: the transport adds it.
     pub fn to_bytes(&self) -> [u8; REPORT_LEN] {
+        assert!(
+            self.args.len() <= ARGS_LEN,
+            "{} args, over {ARGS_LEN}",
+            self.args.len()
+        );
         let mut bytes = [0u8; REPORT_LEN];
-        bytes[8..8 + self.args.len()].copy_from_slice(&self.args);
+        bytes[0] = self.status.to_byte();
+        bytes[1] = TRANSACTION_ID;
+        bytes[5] = self.args.len() as u8;
+        bytes[6] = self.class;
+        bytes[7] = self.command;
+        bytes[8..(8 + self.args.len())].copy_from_slice(&self.args);
+        bytes[88] = crc(&bytes);
         bytes
     }
 
     /// Checks the length, the CRC, and that `data_size` fits.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        let bytes: &[u8; REPORT_LEN] = bytes.try_into().map_err(|_| Error::invalid("bytes", format!("{} bytes is not {REPORT_LEN}", bytes.len())))?;
+        let bytes: &[u8; REPORT_LEN] = bytes.try_into().map_err(|_| {
+            Error::invalid(
+                "bytes",
+                format!("{} bytes is not {REPORT_LEN}", bytes.len()),
+            )
+        })?;
         if bytes[88] != crc(bytes) {
             return Err(Error::invalid("crc", "invalid crc".to_string()));
         }
         let size = usize::from(bytes[5]);
         if size > ARGS_LEN {
-            return Err(Error::invalid("size", format!("{size} is larger than {ARGS_LEN}")));
+            return Err(Error::invalid(
+                "size",
+                format!("{size} is larger than {ARGS_LEN}"),
+            ));
         }
-        Ok(Self { status: Status::from_byte(bytes[0]), class: bytes[6], command: bytes[7], args: bytes[8..8 + size].to_vec() })
+        Ok(Self {
+            status: Status::from_byte(bytes[0]),
+            class: bytes[6],
+            command: bytes[7],
+            args: bytes[8..(8 + size)].to_vec(),
+        })
     }
 }
 
@@ -201,23 +242,23 @@ pub fn crc(report: &[u8; REPORT_LEN]) -> u8 {
 // Sizes are openrazer's, the ones both mice answered to.
 
 /// Size 0x02.
-pub fn get_firmware() -> Report {
-    todo!()
+pub fn get_firmware() -> Result<Report> {
+    Report::request(GET_FIRMWARE, FIRMWARE_SIZE, &[])
 }
 
 /// Size 0x01.
-pub fn get_poll_rate() -> Report {
-    todo!()
+pub fn get_poll_rate() -> Result<Report> {
+    Report::request(GET_POLL_RATE, POLLING_SIZE, &[])
 }
 
 /// Size 0x01, one byte, no storage byte. Whether it persists is untested.
 pub fn set_poll_rate(hz: u32) -> Result<Report> {
-    todo!()
+    Report::request(SET_POLL_RATE, POLLING_SIZE, &[poll_byte(hz)?])
 }
 
 /// Size 0x26, args `storage`.
-pub fn get_stages(storage: u8) -> Report {
-    todo!()
+pub fn get_stages(storage: u8) -> Result<Report> {
+    Report::request(GET_STAGES, STAGES_SIZE, &[storage])
 }
 
 /// Size 0x26. Ids written 1-based, as they read back. Moves the live DPI too.
@@ -226,18 +267,18 @@ pub fn set_stages(storage: u8, stages: &Stages) -> Result<Report> {
 }
 
 /// Size 0x03, args `VARSTORE led`.
-pub fn get_brightness(led: u8) -> Report {
-    todo!()
+pub fn get_brightness(led: u8) -> Result<Report> {
+    Report::request(GET_BRIGHTNESS, BRIGHTNESS_SIZE, &[VARSTORE, led])
 }
 
 /// Size 0x03.
-pub fn set_brightness(led: u8, value: u8) -> Report {
-    todo!()
+pub fn set_brightness(led: u8, value: u8) -> Result<Report> {
+    Report::request(SET_BRIGHTNESS, BRIGHTNESS_SIZE, &[VARSTORE, led, value])
 }
 
 /// Size 0x0c, args `VARSTORE led`.
-pub fn get_effect(led: u8) -> Report {
-    todo!()
+pub fn get_effect(led: u8) -> Result<Report> {
+    Report::request(GET_EFFECT, EFFECT_SIZE, &[VARSTORE, led])
 }
 
 /// Off none, On static, Breathing breathing (one colour), Cycle spectrum.
@@ -253,11 +294,24 @@ pub fn set_effect(led: u8, mode: LedMode, color: Color) -> Result<Report> {
 // ---------------------------------------------------------------- decoding ---
 
 pub fn poll_byte(hz: u32) -> Result<u8> {
-    todo!("1000 01, 500 02, 125 08")
+    match hz {
+        1000 => Ok(0x01),
+        500 => Ok(0x02),
+        125 => Ok(0x08),
+        _ => Err(Error::invalid(
+            "ReportRate",
+            format!("{hz} Hz is not on of {REPORT_RATES:?}"),
+        )),
+    }
 }
 
 pub fn poll_hz(byte: u8) -> Option<u32> {
-    todo!()
+    match byte {
+        0x01 => Some(1000),
+        0x02 => Some(500),
+        0x08 => Some(125),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -291,7 +345,37 @@ pub trait Exchange {
 /// Not supported is `Error::Unsupported`, so a caller can tell a missing
 /// feature from a failure; failure and timeout are `Error::Commit`.
 pub fn check_answer(request: &Report, answer: Report) -> Result<Report> {
-    todo!()
+    if request.class != answer.class {
+        return Err(Error::Other(format!(
+            "expected {}, got {}",
+            name(request),
+            name(&answer)
+        )));
+    }
+    if request.command != answer.command {
+        return Err(Error::Other(format!(
+            "expected {}, got {}",
+            name(request),
+            name(&answer)
+        )));
+    }
+    match answer.status {
+        Status::Ok => Ok(answer),
+        Status::NotSupported => Err(Error::Unsupported("the Razer command")),
+        Status::Failure | Status::Timeout => Err(Error::Commit(format!(
+            "{} answered {:?}",
+            name(request),
+            answer.status
+        ))),
+        status @ (Status::New | Status::Busy | Status::Other(_)) => Err(Error::Other(format!(
+            "{} answered {status:?}",
+            name(request)
+        ))),
+    }
+}
+
+fn name(report: &Report) -> String {
+    format!("{:02x}/{:02x}", report.class, report.command)
 }
 
 pub struct Razer<'a> {

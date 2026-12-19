@@ -276,17 +276,17 @@ fn requests_encode_as_the_mice_accepted_them() {
     let cases: [(&str, Report, [u8; REPORT_LEN]); 6] = [
         (
             "firmware",
-            get_firmware(),
+            get_firmware().unwrap(),
             wire(&[0x00, 0xff, 0x00, 0x00, 0x00, 0x02, 0x00, 0x81], 0x83),
         ),
         (
             "poll rate",
-            get_poll_rate(),
+            get_poll_rate().unwrap(),
             wire(&[0x00, 0xff, 0x00, 0x00, 0x00, 0x01, 0x00, 0x85], 0x84),
         ),
         (
             "stages",
-            get_stages(VARSTORE),
+            get_stages(VARSTORE).unwrap(),
             wire(
                 &[0x00, 0xff, 0x00, 0x00, 0x00, 0x26, 0x04, 0x86, 0x01],
                 0xa5,
@@ -294,7 +294,7 @@ fn requests_encode_as_the_mice_accepted_them() {
         ),
         (
             "logo brightness",
-            get_brightness(0x04),
+            get_brightness(0x04).unwrap(),
             wire(
                 &[0x00, 0xff, 0x00, 0x00, 0x00, 0x03, 0x0f, 0x84, 0x01, 0x04],
                 0x8d,
@@ -302,7 +302,7 @@ fn requests_encode_as_the_mice_accepted_them() {
         ),
         (
             "logo effect",
-            get_effect(0x04),
+            get_effect(0x04).unwrap(),
             wire(
                 &[0x00, 0xff, 0x00, 0x00, 0x00, 0x0c, 0x0f, 0x82, 0x01, 0x04],
                 0x84,
@@ -595,7 +595,7 @@ fn each_mode_writes_openrazers_effect() {
 #[test]
 fn brightness_writes_store_and_led() {
     assert_eq!(
-        set_brightness(0x01, 0xb2),
+        set_brightness(0x01, 0xb2).unwrap(),
         req(SET_BRIGHTNESS, 0x03, &[VARSTORE, 0x01, 0xb2])
     );
 }
