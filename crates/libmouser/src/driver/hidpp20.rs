@@ -1821,7 +1821,7 @@ impl<'a> Hidpp20<'a> {
     /// Write all of `bytes` to `sector` from offset 0, then read it back:
     /// a mismatch is an error. `bytes` is the whole sector, CRC included;
     /// its length is the length sent. Written in 16-byte chunks, the last
-    /// padded with zeros, as libratbag does (unverified until stage 3).
+    /// padded with zeros, as libratbag does.
     /// Fewer than 16 bytes is an error before anything is sent. A refused
     /// chunk stops the write without sending the end. Whether the mouse then
     /// drops what it had is a stage 3 question; either way the read-back of
@@ -2191,7 +2191,70 @@ impl OnboardState {
     /// `Unsupported`); making a disabled profile active; a changed profile
     /// with no `bytes` to patch; whatever `patch_profile` refuses.
     pub fn plan(&self, device: &Device) -> Result<CommitPlan> {
-        todo!()
+        if device.profiles.len() != self.profiles.len() {
+            return Err(Error::invalid(
+                "profiles",
+                format!(
+                    "device has {}, onboard memory has {}",
+                    device.profiles.len(),
+                    self.profiles.len()
+                ),
+            ));
+        }
+        let mut writes: Vec<(usize, Vec<u8>)> = Vec::new();
+        for (idx, (profile, stored)) in device.profiles.iter().zip(&self.profiles).enumerate() {
+            if profile.disabled == stored.enabled {
+                return Err(Error::Unsupported(
+                    "Enabling or disabling a profile",
+                ));
+            }
+            if !profile.has_changes() {
+                continue;
+            }
+            if stored.bytes.is_empty() {
+                return Err(Error::invalid(
+                    "profile",
+                    format!(
+                        "profile {} has staged changes, only the active profile can be written; switch to it first",
+                        profile.index
+                    ),
+                ));
+            }
+            let patched = patch_profile(&stored.bytes, profile)?;
+            if stored.bytes != patched {
+                writes.push((idx, patched));
+            }
+        }
+        let Some(active) = device.profiles.iter().position(|p| p.is_active) else {
+            return Ok(CommitPlan {
+                writes,
+                ..Default::default()
+            });
+        };
+        if device.profiles[active].disabled {
+            return Err(Error::invalid(
+                "active profile",
+                "profile must be active",
+            ));
+        }
+        let sector = self.profiles[active].sector;
+        let rewritten = writes.iter().any(|(pos, _)| *pos == active);
+        let select = (sector != self.running || rewritten).then_some(sector);
+        let slot = device.profiles[active]
+            .resolutions
+            .iter()
+            .position(|p| p.is_active)
+            .ok_or_else(|| {
+                Error::invalid("dpi slot", "unable to get a dpi from slot")
+            })?;
+        let slot = u8::try_from(slot)
+            .map_err(|_| Error::invalid("dpi slot", "unable to get dpi from slot"))?;
+        let dpi_index = (select.is_some() || slot != self.dpi_index).then_some(slot);
+        Ok(CommitPlan {
+            writes,
+            select,
+            dpi_index,
+        })
     }
 
     /// Carries out `plan`: each write, then the select, then the DPI slot.
@@ -2199,7 +2262,20 @@ impl OnboardState {
     /// still says what the mouse holds: a write that went through is in
     /// `bytes`, one that didn't isn't, and nothing after it is sent.
     pub fn apply(&mut self, mouse: &mut Hidpp20, plan: CommitPlan) -> Result<()> {
-        todo!()
+        for (position, bytes) in plan.writes {
+            let stored = &mut self.profiles[position];
+            mouse.write_sector(self.feature, stored.sector, &bytes)?;
+            stored.bytes = bytes;
+        }
+        if let Some(sector) = plan.select {
+            mouse.set_current_profile(self.feature, sector)?;
+            self.running = sector;
+        }
+        if let Some(index) = plan.dpi_index {
+            mouse.set_current_dpi_index(self.feature, index)?;
+            self.dpi_index = index;
+        }
+        Ok(())
     }
 }
 
