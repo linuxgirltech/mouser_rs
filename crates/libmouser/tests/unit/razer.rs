@@ -526,6 +526,23 @@ fn the_deathadders_static_green_decodes_as_on() {
 }
 
 #[test]
+fn reading_an_active_stage_outside_the_table_is_an_error() {
+    // The DeathAdder's one stage, active byte swapped; then an empty table.
+    let mut zero = padded(&DEATHADDER_STAGES, 0x26);
+    zero[1] = 0;
+    let mut past = padded(&DEATHADDER_STAGES, 0x26);
+    past[1] = 2;
+    let empty = padded(&[VARSTORE, 0x01, 0x00], 0x26);
+    for (name, args) in [
+        ("active 0", zero),
+        ("active 2 of 1", past),
+        ("no stages", empty),
+    ] {
+        assert!(decode_stages(&args).is_err(), "{name}");
+    }
+}
+
+#[test]
 fn the_basilisks_spectrum_decodes_as_cycle() {
     for effect in [BASILISK_LOGO_EFFECT, BASILISK_WHEEL_EFFECT] {
         assert_eq!(decode_effect(&effect).unwrap().0, LedMode::Cycle);

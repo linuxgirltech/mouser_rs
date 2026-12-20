@@ -88,7 +88,8 @@ pub const SET_EFFECT: Command = (0x0f, 0x02);
 
 /// `storage, active, count`, then this many bytes a stage.
 pub const STAGE_LEN: usize = 7;
-pub const MAX_STAGES: usize = 5;
+pub const MAX_STAGES: usize = (STAGES_SIZE as usize - STAGE_HEADER_LEN) / STAGE_LEN;
+pub const STAGE_HEADER_LEN: usize = 3;
 
 pub const EFFECT_NONE: u8 = 0x00;
 pub const EFFECT_STATIC: u8 = 0x01;
@@ -105,8 +106,8 @@ pub const DPI_MIN: u32 = 100;
 pub const DPI_STEP: u32 = 100;
 
 pub const FIRMWARE_SIZE: u8 = 0x02;
-pub const STAGES_SIZE: u8 = 3 + (MAX_STAGES * STAGE_LEN) as u8;
-const _: () = assert!(STAGES_SIZE == 0x26);
+pub const STAGES_SIZE: u8 = 0x26;
+const _: () = assert!(STAGE_HEADER_LEN + MAX_STAGES * STAGE_LEN == STAGES_SIZE as usize);
 pub const BRIGHTNESS_SIZE: u8 = 0x03;
 pub const POLLING_SIZE: u8 = 0x01;
 pub const EFFECT_SIZE: u8 = 0x0c;
@@ -267,15 +268,21 @@ pub fn get_stages(storage: u8) -> Result<Report> {
 pub fn set_stages(storage: u8, stages: &Stages) -> Result<Report> {
     let count = stages.dpis.len();
     if stages.dpis.is_empty() {
-        return Err(Error::invalid("Resolution", "at least one must be active"));
+        return Err(Error::invalid("Resolution", "at least one stage is needed"));
     }
     if count > MAX_STAGES {
-        return Err(Error::invalid("Resolution", format!("{count} stages, at most {MAX_STAGES}")));
+        return Err(Error::invalid(
+            "Resolution",
+            format!("{count} stages, at most {MAX_STAGES}"),
+        ));
     }
     if !(1..=count).contains(&usize::from(stages.active)) {
-        return Err(Error::invalid("Resolution", format!("active {} is not one of 1..={count}", stages.active)));
+        return Err(Error::invalid(
+            "Resolution",
+            format!("active {} is not one of 1..={count}", stages.active),
+        ));
     }
-    let mut args = Vec::with_capacity(3 + count * STAGE_LEN);
+    let mut args = Vec::with_capacity(STAGE_HEADER_LEN + count * STAGE_LEN);
     args.push(storage);
     args.push(stages.active);
     args.push(count as u8);
@@ -352,8 +359,14 @@ pub fn decode_stages(args: &[u8]) -> Result<Stages> {
         ));
     };
     let count = usize::from(count);
-    let end = 3 + count * STAGE_LEN;
-    let Some(table) = args.get(3..end) else {
+    if !(1..=count).contains(&usize::from(active)) {
+        return Err(Error::invalid(
+            "stages",
+            format!("active {} is not one of 1..={count}", active),
+        ));
+    }
+    let end = STAGE_HEADER_LEN + count * STAGE_LEN;
+    let Some(table) = args.get(STAGE_HEADER_LEN..end) else {
         return Err(Error::invalid(
             "stages",
             format!("{count} stages need {end} bytes, got {}", args.len()),
