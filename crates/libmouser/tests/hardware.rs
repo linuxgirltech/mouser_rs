@@ -1219,18 +1219,35 @@ fn hidpp20_probe_claims_only_the_hidpp_node_and_reads_it() {
 }
 
 #[test]
-#[ignore = "requires the G502"]
-fn an_onboard_g502_refuses_to_commit_a_change_and_writes_nothing() {
-    // Its profiles come from flash. Saving to flash isn't written yet, and a
-    // live 0x2201 write would be undone by the next DPI button press, so
-    // commit says so instead.
+#[ignore = "writes to the G502's flash: changes the running profile's active DPI, then puts it back"]
+fn an_onboard_g502_commits_a_dpi_change_to_flash_and_puts_it_back() {
+    // Stage 6. This used to assert Unsupported; with saving written it would
+    // have saved the change and left it there.
     let _guard = hidpp_lock();
     let db = DeviceDb::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
         .expect("device database");
     let entry = db.find(BusType::Usb, G502.0, G502.1).unwrap();
-    let mut dev = g502_hidpp_device();
-    let original = g502_raw_dpi(&mut dev);
-    let target: u16 = if original == 800 { 1600 } else { 800 };
+    let path = hidpp_node(G502.0, G502.1).expect("no HID++ node found for the G502");
+    let mut dev = HidrawDevice::open(&path).unwrap();
+
+    // Before anything is staged: the running sector, whole and CRC-valid,
+    // printed so a restore that dies can be done by hand.
+    let (f, size, running) = {
+        let mut hidpp = Hidpp20::new(&mut dev, DEVICE_INDEX_WIRED);
+        hidpp.wake().unwrap();
+        let f = hidpp
+            .feature_index(FEATURE_ONBOARD_PROFILES)
+            .unwrap()
+            .expect("0x8100");
+        let size = hidpp.onboard_info(f).unwrap().sector_size;
+        (f, size, hidpp.current_profile_sector(f).unwrap())
+    };
+    let read_running = |dev: &mut HidrawDevice| {
+        Hidpp20::new(dev, DEVICE_INDEX_WIRED).read_sector(f, running, size)
+    };
+    let before = read_running(&mut dev)
+        .expect("the running sector reads with a valid crc; refusing to write");
+    println!("{}", literal("G502_RUNNING_SECTOR_BEFORE", &before));
 
     let mut result = Hidpp20Driver
         .probe(ProbeContext {
@@ -1239,25 +1256,66 @@ fn an_onboard_g502_refuses_to_commit_a_change_and_writes_nothing() {
             slot: None,
         })
         .expect("probe");
-    let profile = result.device.profile_mut(0).unwrap();
+    let active = result
+        .device
+        .active_profile()
+        .map(|p| p.index)
+        .expect("the running profile is in the directory");
+    let profile = result.device.profile_mut(active).unwrap();
     let slot = profile
         .resolutions
         .iter()
         .position(|r| r.is_active)
-        .unwrap() as u32;
-    profile
-        .resolution_mut(slot)
-        .unwrap()
-        .set_dpi(Dpi::Single(u32::from(target)))
         .unwrap();
-    let committed = result.backend.commit(&mut result.device, &mut dev);
+    // The stored value, not the sensor's: putting this back has to give
+    // the stored bytes back exactly.
+    let Dpi::Single(original) = profile.resolutions[slot].dpi else {
+        panic!("the format keeps one value per slot");
+    };
+    let target = if original == 800 { 1600 } else { 800 };
+    profile.resolutions[slot]
+        .set_dpi(Dpi::Single(target))
+        .unwrap();
 
-    assert!(
-        matches!(committed, Err(Error::Unsupported(_))),
-        "{committed:?}"
+    // Armed before the commit: a panic anywhere from here puts the sector
+    // back. The flash only: the sensor follows at the next profile switch.
+    let mut restore = RestoreSector {
+        path,
+        sector: running,
+        bytes: before.clone(),
+        done: false,
+        backstop: "the G502_RUNNING_SECTOR_BEFORE bytes printed above",
+    };
+    result
+        .backend
+        .commit(&mut result.device, &mut dev)
+        .expect("commit");
+
+    let stored = read_running(&mut dev).expect("a valid crc after the write");
+    assert_eq!(
+        u32::from(ProfileHeader::parse(&stored).unwrap().dpis[slot]),
+        target,
+        "in flash"
     );
-    assert_eq!(g502_raw_dpi(&mut dev), original, "nothing was written");
-    assert!(result.device.is_dirty(), "the change is still staged");
+    assert_eq!(
+        u32::from(g502_raw_dpi(&mut dev)),
+        target,
+        "and running at it now"
+    );
+    assert!(!result.device.is_dirty());
+
+    // Put back through commit too, so the mouse reloads the profile and
+    // the sensor goes back along with the flash.
+    result.device.profile_mut(active).unwrap().resolutions[slot]
+        .set_dpi(Dpi::Single(original))
+        .unwrap();
+    result
+        .backend
+        .commit(&mut result.device, &mut dev)
+        .expect("commit the original back");
+    restore.done = true;
+    assert_eq!(read_running(&mut dev).unwrap(), before, "byte for byte");
+    assert_eq!(u32::from(g502_raw_dpi(&mut dev)), original);
 }
 
 #[test]
@@ -3712,6 +3770,8 @@ struct RestoreSector {
     sector: u16,
     bytes: Vec<u8>,
     done: bool,
+    /// Where to get the bytes if this restore fails too.
+    backstop: &'static str,
 }
 
 impl Drop for RestoreSector {
@@ -3731,8 +3791,8 @@ impl Drop for RestoreSector {
             Ok(()) => println!("restored sector {:#06x}", self.sector),
             // Panicking while already unwinding aborts and hides the first failure.
             Err(err) => eprintln!(
-                "RESTORE FAILED for sector {:#06x}: {err}; run restore_g903_sector_5",
-                self.sector
+                "RESTORE FAILED for sector {:#06x}: {err}; write back {}",
+                self.sector, self.backstop
             ),
         }
     }
@@ -3829,6 +3889,7 @@ fn the_g903_stores_a_patched_disabled_sector_and_takes_it_back() {
         sector: G903_SPARE_SECTOR,
         bytes: before.clone(),
         done: false,
+        backstop: "G903_SECTOR_5_KNOWN_GOOD: run restore_g903_sector_5",
     };
     hidpp
         .write_sector(f, G903_SPARE_SECTOR, &changed)
