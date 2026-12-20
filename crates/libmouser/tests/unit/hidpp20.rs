@@ -926,6 +926,123 @@ fn a_dj_childs_receiver_error_is_an_answer_too() {
     assert_eq!(pings, 1);
 }
 
+// --------------------------------------------- long-only (Bluetooth LE) ---
+//
+// The MX Master 3 for Mac over Bluetooth declares report 0x11 only. Its
+// node took a long ping and answered it; a short one was accepted by the
+// write and never answered. So on a long_only node every request goes out
+// long: same header, same params, zero-padded to 20 bytes.
+
+/// The long ping as sent to the MX Master 3 for Mac's Bluetooth node (swid 0xa).
+const MX_MASTER_3_BLUETOOTH_PING: [u8; 20] = [
+    0x11, 0xff, 0x00, 0x1a, 0x00, 0x00, 0x5a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+];
+
+/// Its answer: from 0xff, HID++ 4.5, the ping byte back.
+const MX_MASTER_3_BLUETOOTH_PING_REPLY: [u8; 20] = [
+    0x11, 0xff, 0x00, 0x1a, 0x04, 0x05, 0x5a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+];
+
+/// The captured reply, answering `ping`: its software ID, nothing else changed.
+fn bluetooth_ping_reply(ping: &[u8]) -> Vec<u8> {
+    let mut r = MX_MASTER_3_BLUETOOTH_PING_REPLY.to_vec();
+    r[3] = ping[3];
+    r
+}
+
+#[test]
+fn a_long_only_node_is_pinged_with_a_long_report() {
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let ping = recv(&mouse);
+        mouse.send(&bluetooth_ping_reply(&ping)).unwrap();
+        (ping, 1 + all_requests(&mouse, QUIET).len())
+    });
+    let mut hidpp = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED);
+    hidpp.long_only = true;
+    let version = hidpp.wake();
+    let (ping, pings) = device.join().unwrap();
+
+    assert_eq!(ping.len(), 20, "long, not short: {ping:02x?}");
+    assert_eq!(ping[..3], MX_MASTER_3_BLUETOOTH_PING[..3]);
+    assert_eq!(ping[3] >> 4, 0x01, "getProtocolVersion");
+    assert_eq!(ping[4..], MX_MASTER_3_BLUETOOTH_PING[4..]);
+    assert_eq!(pings, 1, "the first ping was answered");
+    assert_eq!(version.unwrap(), (4, 5), "the MX Master 3's HID++ 4.5");
+    assert_eq!(hidpp.device_index, 0xff, "Bluetooth answers from 0xff");
+}
+
+#[test]
+fn a_long_only_node_gets_a_short_request_long_with_the_same_params() {
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let get = recv(&mouse);
+        mouse.send(&reply(&get, &[0x0d, 0x00, 0x02])).unwrap();
+        get
+    });
+    let mut hidpp = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED);
+    hidpp.long_only = true;
+    let index = hidpp.feature_index(0x2201);
+    let get = device.join().unwrap();
+
+    // getFeature(0x2201): 10 ff 00 0s 22 01 00 when short.
+    assert_eq!(get.len(), 20, "{get:02x?}");
+    assert_eq!(get[..3], [0x11, 0xff, 0x00]);
+    assert_eq!(get[3] >> 4, 0x00, "getFeature");
+    assert_eq!(
+        get[4..],
+        [0x22, 0x01, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    );
+    assert_eq!(index.unwrap(), Some(0x0d));
+}
+
+#[test]
+fn a_long_request_goes_out_unchanged_on_a_long_only_node() {
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let req = recv(&mouse);
+        mouse.send(&reply(&req, &[])).unwrap();
+        req
+    });
+    let mut hidpp = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED);
+    hidpp.long_only = true;
+    // memoryRead, sector 1 at offset 0x10: already long.
+    let read = Message::long(DEVICE_INDEX_WIRED, 0x0c, 0x05, &[0x00, 0x01, 0x00, 0x10]).unwrap();
+    hidpp.request(&read).unwrap();
+    let sent = device.join().unwrap();
+
+    let expected = read.to_bytes();
+    assert_eq!(sent.len(), 20);
+    assert_eq!(sent[..3], expected[..3]);
+    assert_eq!(sent[3] >> 4, 0x05);
+    assert_eq!(sent[4..], expected[4..]);
+}
+
+#[test]
+fn a_node_with_short_reports_still_gets_them_short() {
+    // The default: what every wired and receiver node has had all along.
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let get = recv(&mouse);
+        mouse.send(&reply(&get, &[0x0d, 0x00, 0x02])).unwrap();
+        get
+    });
+    let mut hidpp = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED);
+    assert!(!hidpp.long_only, "off unless the descriptor says so");
+    hidpp.feature_index(0x2201).unwrap();
+    let get = device.join().unwrap();
+
+    assert_eq!(get.len(), 7, "{get:02x?}");
+    assert_eq!(get[..3], [0x10, 0xff, 0x00]);
+    assert_eq!(get[4..], [0x22, 0x01, 0x00]);
+}
+
 // ------------------------------------------------- 0x0005 DeviceName ---
 //
 // Params captured from the MX Master 3S in Bolt slot 1 (DeviceName at index
@@ -2877,6 +2994,7 @@ mod onboard {
                 ..HostState::default()
             },
             onboard,
+            long_only: false,
         }
     }
 

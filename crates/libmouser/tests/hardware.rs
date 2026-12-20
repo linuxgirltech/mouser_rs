@@ -47,10 +47,14 @@ fn report_descriptor(syspath: &Path) -> Option<Vec<u8>> {
     std::fs::read(syspath.join("device/report_descriptor")).ok()
 }
 
-/// `06 00 ff` (vendor page 0xFF00) and `85 10` (report 0x10). The boot-mouse node has neither.
+/// By the bytes, not through the parser: the tests asserting with this are
+/// checking `is_hidpp_descriptor`, so it can't be the oracle. `06 00 ff`
+/// (page 0xff00) with `85 10` (report 0x10), or Bluetooth LE's `06 43 ff`
+/// with `85 11`. The boot-mouse node has neither.
 fn speaks_hidpp(descriptor: &[u8]) -> bool {
     let has = |needle: &[u8]| descriptor.windows(needle.len()).any(|w| w == needle);
-    has(&[0x06, 0x00, 0xff]) && has(&[0x85, 0x10])
+    (has(&[0x06, 0x00, 0xff]) && has(&[0x85, 0x10]))
+        || (has(&[0x06, 0x43, 0xff]) && has(&[0x85, 0x11]))
 }
 
 /// Every USB node belonging to `vendor:product`, from sysfs, so the ones the
