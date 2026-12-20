@@ -2180,8 +2180,7 @@ impl OnboardState {
     ///   can't block saving another.
     /// - `select`: the active profile's sector if it isn't `running`, or if
     ///   it's among `writes` (re-selected so the mouse reloads it, as
-    ///   libratbag does; stage 5 says whether that's needed). `None` with no
-    ///   active profile.
+    ///   libratbag does). `None` with no active profile.
     /// - `dpi_index`: the active profile's active slot, if `select` is set or
     ///   it differs from `dpi_index`. Selecting a profile puts the mouse on a
     ///   slot of its choosing, so after a select it's always sent.
@@ -2204,9 +2203,7 @@ impl OnboardState {
         let mut writes: Vec<(usize, Vec<u8>)> = Vec::new();
         for (idx, (profile, stored)) in device.profiles.iter().zip(&self.profiles).enumerate() {
             if profile.disabled == stored.enabled {
-                return Err(Error::Unsupported(
-                    "Enabling or disabling a profile",
-                ));
+                return Err(Error::Unsupported("Enabling or disabling a profile"));
             }
             if !profile.has_changes() {
                 continue;
@@ -2232,10 +2229,7 @@ impl OnboardState {
             });
         };
         if device.profiles[active].disabled {
-            return Err(Error::invalid(
-                "active profile",
-                "profile must be active",
-            ));
+            return Err(Error::invalid("active profile", "profile must be active"));
         }
         let sector = self.profiles[active].sector;
         let rewritten = writes.iter().any(|(pos, _)| *pos == active);
@@ -2244,9 +2238,7 @@ impl OnboardState {
             .resolutions
             .iter()
             .position(|p| p.is_active)
-            .ok_or_else(|| {
-                Error::invalid("dpi slot", "unable to get a dpi from slot")
-            })?;
+            .ok_or_else(|| Error::invalid("dpi slot", "unable to get a dpi from slot"))?;
         let slot = u8::try_from(slot)
             .map_err(|_| Error::invalid("dpi slot", "unable to get dpi from slot"))?;
         let dpi_index = (select.is_some() || slot != self.dpi_index).then_some(slot);
