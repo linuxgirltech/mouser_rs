@@ -1456,6 +1456,7 @@ impl<'a> Hidpp20<'a> {
     /// back to ~15 ms. Three tries cover 1.5 s. A device error (CONNECT_FAIL
     /// from a receiver whose mouse is out of range) is an answer, not retried.
     pub fn wake(&mut self) -> Result<(u8, u8)> {
+        let learn = self.device_index == DEVICE_INDEX_WIRED;
         let ping = Message::short(
             self.device_index,
             PING_GET,
@@ -1463,8 +1464,9 @@ impl<'a> Hidpp20<'a> {
             &[0, 0, PING_DATA],
         )?;
         for _ in 0..3 {
-            match self.request(&ping) {
+            match self.exchange(&ping, learn) {
                 Ok(reply) if reply.params[2] == PING_DATA => {
+                    self.device_index = reply.device_index;
                     return Ok((reply.params[0], reply.params[1]));
                 }
                 Ok(_) => continue,
@@ -1480,6 +1482,10 @@ impl<'a> Hidpp20<'a> {
 
     /// Skips notifications (wrong device index or function), up to a limit.
     pub fn request(&mut self, message: &Message) -> Result<Message> {
+        self.exchange(message, false)
+    }
+
+    fn exchange(&mut self, message: &Message, any_index: bool) -> Result<Message> {
         // Send the request
         let mut request = message.clone();
         request.function =
@@ -1497,11 +1503,16 @@ impl<'a> Hidpp20<'a> {
             let Ok(reply) = Message::from_bytes(&buf[..n]) else {
                 continue;
             };
-            // HID++, but not the answer to *our* request (a notification): skip it
-            if !Self::is_reply_to(&reply, &request) {
+            let matches = if any_index {
+                let mut seen = reply.clone();
+                seen.device_index = request.device_index;
+                Self::is_reply_to(&seen, &request)
+            } else {
+                Self::is_reply_to(&reply, &request)
+            };
+            if !matches {
                 continue;
             }
-            // Our answer. The device either said "error" or gave us a result
             if reply.is_error() {
                 return Err(Error::Hidpp {
                     feature_index: request.feature_index,
@@ -2090,6 +2101,7 @@ impl Driver for Hidpp20Driver {
         let device_index = ctx.slot.unwrap_or(DEVICE_INDEX_WIRED);
         let mut mouse = Hidpp20::new(ctx.hidraw, device_index);
         mouse.wake()?;
+        let device_index = mouse.device_index;
         let features = mouse.features()?;
         let state = mouse.read_state(&features)?;
         let (profiles, onboard) = match running_onboard(&mut mouse, &features)? {

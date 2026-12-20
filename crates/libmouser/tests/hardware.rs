@@ -4491,3 +4491,298 @@ fn restore_g903_sector_1() {
         .expect("reselect it");
     println!("sector 1 restored, read back and reselected");
 }
+
+// ============================================ host-mode commit, any HID++ ==
+//
+// Everything plugged in, by cable, receiver slot or dj child, through the
+// path mouserd uses: probe_all, stage, commit, reload. Host mode only: there
+// commit writes RAM through 0x2201 and 0x8060, so the worst a failure leaves
+// is a mouse at the wrong DPI until the next commit or power cycle. A mouse
+// in onboard mode would have commit write its flash, so it's left out.
+
+/// Every HID++ mouse plugged in whose commit takes the host path, as
+/// indices into `ctx.devices()`, after a `probe_all`. Decided the way
+/// `running_onboard` decides: no 0x8100, or 0x8100 in host mode. A device
+/// that can't be matched to a mouse that answered is left out too.
+fn host_mode_hidpp_mice(ctx: &mut Context) -> Vec<usize> {
+    let mut host = Vec::new();
+    for Target { slug, path, index } in hidpp_targets() {
+        let mut dev = open_awake(&path, index, &slug);
+        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let mode = match hidpp.feature_index(FEATURE_ONBOARD_PROFILES) {
+            Ok(None) => "no 0x8100",
+            Ok(Some(f)) => match hidpp.onboard_mode(f) {
+                Ok(OnboardMode::Host) => "0x8100 in host mode",
+                Ok(other) => {
+                    println!("// {slug}: {other:?}, left out");
+                    continue;
+                }
+                Err(err) => {
+                    println!("// {slug}: can't read 0x8100's mode ({err}), left out");
+                    continue;
+                }
+            },
+            Err(err) => {
+                println!("// {slug}: can't ask for 0x8100 ({err}), left out");
+                continue;
+            }
+        };
+        println!("// {slug}: {mode}");
+        host.push((path, index));
+    }
+
+    ctx.probe_all().expect("probe_all");
+    ctx.devices()
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.device().driver == "hidpp20")
+        .filter(|(_, d)| {
+            // A receiver slot has to match its slot; a node of its own has
+            // one mouse on it, whatever index reaches it.
+            let found = host.iter().any(|(path, index)| {
+                d.device().devnode.as_deref() == Some(path.as_path())
+                    && d.slot().is_none_or(|slot| slot == *index)
+            });
+            if !found {
+                println!(
+                    "// {}: not a host-mode mouse that answered, left out",
+                    d.device().name
+                );
+            }
+            found
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// The active profile's index and its active slot's.
+fn active_slot(mouse: &libmouser::ManagedDevice) -> Result<(u32, u32), String> {
+    let profile = mouse.device().active_profile().ok_or("no active profile")?;
+    let slot = profile
+        .resolutions
+        .iter()
+        .find(|r| r.is_active)
+        .ok_or("no active resolution")?;
+    Ok((profile.index, slot.index))
+}
+
+fn stage_dpi(mouse: &mut libmouser::ManagedDevice, dpi: u32) -> Result<(), String> {
+    let (profile, slot) = active_slot(mouse)?;
+    mouse
+        .device_mut()
+        .profile_mut(profile)
+        .and_then(|p| p.resolution_mut(slot))
+        .and_then(|r| r.set_dpi(Dpi::Single(dpi)))
+        .map_err(|err| format!("staging {dpi} DPI: {err}"))
+}
+
+/// The active slot's DPI as the mouse reports it: reloaded first, so it's
+/// the mouse's word and not what was staged.
+fn reloaded_dpi(mouse: &mut libmouser::ManagedDevice) -> Result<Dpi, String> {
+    mouse.reload().map_err(|err| format!("reload: {err}"))?;
+    let (profile, slot) = active_slot(mouse)?;
+    Ok(mouse.device().profiles[profile as usize].resolutions[slot as usize].dpi)
+}
+
+/// One mouse's DPI round trip: stage, commit, reload, then the same back.
+/// Puts the original back even when the change fails partway.
+fn dpi_round_trip(mouse: &mut libmouser::ManagedDevice) -> Result<String, String> {
+    let (profile, slot) = active_slot(mouse)?;
+    let resolution = &mouse.device().profiles[profile as usize].resolutions[slot as usize];
+    let Dpi::Single(original) = resolution.dpi else {
+        return Err("per-axis DPI; the host path sets one value".into());
+    };
+    let Some(target) = [800, 1600, 1000, 1200]
+        .into_iter()
+        .find(|&d| d != original && (resolution.dpis.is_empty() || resolution.dpis.contains(&d)))
+    else {
+        return Err(format!("no DPI to move to from {original}"));
+    };
+
+    let change = (|| {
+        stage_dpi(mouse, target)?;
+        mouse.commit().map_err(|err| format!("commit: {err}"))?;
+        if mouse.device().is_dirty() {
+            return Err("still dirty after commit".to_string());
+        }
+        match reloaded_dpi(mouse)? {
+            Dpi::Single(seen) if seen == target => Ok(()),
+            seen => Err(format!("committed {target}, reload saw {seen:?}")),
+        }
+    })();
+
+    // Back regardless, from a clean reload, so a failed change can't leave a
+    // staged value behind for this commit to trip on.
+    let restore = (|| {
+        mouse
+            .reload()
+            .map_err(|err| format!("reload before restoring: {err}"))?;
+        stage_dpi(mouse, original)?;
+        mouse.commit().map_err(|err| format!("commit: {err}"))?;
+        match reloaded_dpi(mouse)? {
+            Dpi::Single(seen) if seen == original => Ok(()),
+            seen => Err(format!("restored {original}, reload saw {seen:?}")),
+        }
+    })();
+
+    match (change, restore) {
+        (Ok(()), Ok(())) => Ok(format!("{original} -> {target} -> {original}")),
+        (Err(err), Ok(())) => Err(format!("{err} (put back at {original})")),
+        (change, Err(err)) => Err(format!(
+            "{}RESTORE FAILED, left off {original}: {err}",
+            change.err().map(|e| format!("{e}; ")).unwrap_or_default()
+        )),
+    }
+}
+
+#[test]
+#[ignore = "writes DPI to every host-mode HID++ mouse through commit, then puts it back"]
+fn every_host_mode_hidpp_mouse_commits_and_reloads_a_dpi_change() {
+    // Wakes everything first; a Bolt mouse that dozes off again is commit's
+    // and reload's to wake, as a_dozing_receiver_device_still_commits_and_reloads
+    // checks for the MX Master 3S.
+    let _guard = hidpp_lock();
+    let mut ctx =
+        Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices")).unwrap();
+    let mice = host_mode_hidpp_mice(&mut ctx);
+    assert!(!mice.is_empty(), "no host-mode HID++ mouse found");
+
+    let mut failed = Vec::new();
+    for i in mice {
+        let mouse = &mut ctx.devices_mut()[i];
+        let name = format!("{} (slot {:?})", mouse.device().name, mouse.slot());
+        let rates = mouse
+            .device()
+            .active_profile()
+            .map(|p| p.report_rates.clone())
+            .unwrap_or_default();
+        match dpi_round_trip(mouse) {
+            Ok(trip) => println!("{name}: {trip}; report rates {rates:?}"),
+            Err(err) => {
+                println!("{name}: FAILED: {err}");
+                failed.push(name);
+            }
+        }
+    }
+    assert!(failed.is_empty(), "failed on {failed:?}; reasons above");
+}
+
+#[test]
+#[ignore = "requires a host-mode HID++ mouse; stages a remap and a DPI change, commits neither"]
+fn a_host_mode_remap_is_refused_before_anything_is_sent() {
+    // The host path refuses a remap before it wakes the mouse. Staged with
+    // a DPI change: if the refusal came after the DPI write, the reload
+    // would show it.
+    let _guard = hidpp_lock();
+    let mut ctx =
+        Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices")).unwrap();
+    let mice = host_mode_hidpp_mice(&mut ctx);
+    assert!(!mice.is_empty(), "no host-mode HID++ mouse found");
+
+    let mut checked = 0;
+    let mut failed = Vec::new();
+    for i in mice {
+        let mouse = &mut ctx.devices_mut()[i];
+        let name = format!("{} (slot {:?})", mouse.device().name, mouse.slot());
+        let Ok((profile, slot)) = active_slot(mouse) else {
+            println!("{name}: no active slot, skipped");
+            continue;
+        };
+        let Dpi::Single(original) =
+            mouse.device().profiles[profile as usize].resolutions[slot as usize].dpi
+        else {
+            println!("{name}: per-axis DPI, skipped");
+            continue;
+        };
+
+        // The first button that takes some other plain button.
+        let p = mouse.device_mut().profile_mut(profile).unwrap();
+        let remapped = p.buttons.iter_mut().find_map(|b| {
+            let other = (1..=5)
+                .map(ButtonAction::Button)
+                .find(|a| *a != b.action && b.set_action(a.clone()).is_ok())?;
+            Some((b.index, other))
+        });
+        let Some((button, action)) = remapped else {
+            println!("{name}: no remappable button (no 0x1b04?), skipped");
+            continue;
+        };
+        let target = if original == 800 { 1600 } else { 800 };
+        if let Err(err) = stage_dpi(mouse, target) {
+            println!("{name}: {err}, skipped");
+            mouse.reload().expect("reload to drop the staged remap");
+            continue;
+        }
+        checked += 1;
+
+        let result = mouse.commit();
+        let seen = reloaded_dpi(mouse);
+        let outcome = match (&result, &seen) {
+            (Err(Error::Unsupported(_)), Ok(Dpi::Single(d))) if *d == original => Ok(()),
+            (Err(Error::Unsupported(_)), seen) => Err(format!("refused, but DPI now {seen:?}")),
+            (other, _) => Err(format!("commit gave {other:?}, not Unsupported")),
+        };
+        match outcome {
+            Ok(()) => println!(
+                "{name}: button {button} -> {action:?} with {target} DPI refused; still {original}"
+            ),
+            Err(err) => {
+                println!("{name}: FAILED: {err}");
+                failed.push(name);
+                // In case the DPI went through after all. Reloaded first: a
+                // remap still staged would get this commit refused too.
+                let _ = mouse
+                    .reload()
+                    .map_err(|err| err.to_string())
+                    .and_then(|()| stage_dpi(mouse, original))
+                    .and_then(|()| mouse.commit().map_err(|err| err.to_string()));
+            }
+        }
+    }
+    assert!(checked > 0, "no mouse had a remappable button to check");
+    assert!(failed.is_empty(), "failed on {failed:?}; reasons above");
+}
+
+#[test]
+#[ignore = "requires a Logitech device; only reads"]
+fn report_what_add_node_makes_of_every_logitech_node() {
+    // Read-only: probing asks, it doesn't set. A fresh Context per node, so
+    // each answer is that node's alone.
+    let _guard = hidpp_lock();
+    for node in enumerate().expect("enumerate") {
+        let Ok(dev) = HidrawDevice::open(&node.devnode) else {
+            continue;
+        };
+        let info = dev.info().clone();
+        drop(dev);
+        if info.vendor != 0x046d {
+            continue;
+        }
+        let hidpp = report_descriptor(&node.syspath).is_some_and(|d| speaks_hidpp(&d));
+        println!(
+            "{} {:?} {:04x}:{:04x} {:?}, HID++ collection: {hidpp}",
+            node.devnode.display(),
+            info.bus,
+            info.vendor,
+            info.product,
+            info.name
+        );
+        let mut ctx =
+            Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices")).unwrap();
+        match ctx.add_node(&node.devnode) {
+            Ok(indices) if indices.is_empty() => println!("  add_node: nothing usable"),
+            Ok(indices) => {
+                for i in indices {
+                    let d = &ctx.devices()[i];
+                    println!(
+                        "  add_node: {:?}, driver {}, slot {:?}",
+                        d.device().name,
+                        d.device().driver,
+                        d.slot()
+                    );
+                }
+            }
+            Err(err) => println!("  add_node: {err}"),
+        }
+    }
+}
