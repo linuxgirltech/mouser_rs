@@ -111,6 +111,9 @@ const _: () = assert!(STAGE_HEADER_LEN + MAX_STAGES * STAGE_LEN == STAGES_SIZE a
 pub const BRIGHTNESS_SIZE: u8 = 0x03;
 pub const POLLING_SIZE: u8 = 0x01;
 pub const EFFECT_SIZE: u8 = 0x0c;
+/// `SET_EFFECT` with no color (none, spectrum) and with one (static, breathing)
+pub const EFFECT_PLAIN_SIZE: u8 = 0x06;
+pub const EFFECT_COLOR_SIZE: u8 = 0x09;
 
 // ------------------------------------------------------------------ report ---
 
@@ -313,11 +316,28 @@ pub fn get_effect(led: u8) -> Result<Report> {
 /// Off none, On static, Breathing breathing (one colour), Cycle spectrum.
 /// Untested on hardware: only reads have been.
 pub fn set_effect(led: u8, mode: LedMode, color: Color) -> Result<Report> {
-    todo!(
-        "none, spectrum: size 06, VARSTORE led effect; \
-         static: size 09, VARSTORE led 01 00 00 01 r g b; \
-         breathing: size 09, VARSTORE led 02 01 00 01 r g b"
-    )
+    let channel = |value: u32| {
+        u8::try_from(value).map_err(|_| Error::invalid("Color", format!("{value} past 255")))
+    };
+    let [r, g, b] = [
+        channel(color.red)?,
+        channel(color.green)?,
+        channel(color.blue)?,
+    ];
+    let (size, args): (u8, &[u8]) = match mode {
+        LedMode::Off => (EFFECT_PLAIN_SIZE, &[VARSTORE, led, EFFECT_NONE]),
+        LedMode::Cycle => (EFFECT_PLAIN_SIZE, &[VARSTORE, led, EFFECT_SPECTRUM]),
+        LedMode::On => (
+            EFFECT_COLOR_SIZE,
+            &[VARSTORE, led, EFFECT_STATIC, 0x00, 0x00, 0x01, r, g, b],
+        ),
+        // 01: one colour. 00 01 as in static.
+        LedMode::Breathing => (
+            EFFECT_COLOR_SIZE,
+            &[VARSTORE, led, EFFECT_BREATHING, 0x01, 0x00, 0x01, r, g, b],
+        ),
+    };
+    Report::request(SET_EFFECT, size, args)
 }
 
 // ---------------------------------------------------------------- decoding ---
@@ -384,9 +404,32 @@ pub fn decode_stages(args: &[u8]) -> Result<Stages> {
 }
 
 /// From a `GET_EFFECT` answer's args. The DeathAdder's has `00 28` where a
-/// static write has `00 00`; not decoded.
+/// static write has `00 00`; not decoded. An effect with no `LedMode`
+/// (wave, reactive, ...) reads as Off rather than failing the probe; it's
+/// only written back if the LED is changed.
 pub fn decode_effect(args: &[u8]) -> Result<(LedMode, Color)> {
-    todo!()
+    let rgb = |r: u8, g: u8, b: u8| Color::new(r.into(), g.into(), b.into());
+    match *args {
+        [_, _, EFFECT_NONE, ..] => Ok((LedMode::Off, Color::default())),
+        [_, _, EFFECT_SPECTRUM, ..] => Ok((LedMode::Cycle, Color::default())),
+        [_, _, EFFECT_STATIC, _, _, _, r, g, b, ..] => Ok((LedMode::On, rgb(r, g, b))),
+        [_, _, EFFECT_BREATHING, _, _, _, r, g, b, ..] => Ok((LedMode::Breathing, rgb(r, g, b))),
+        [_, led, effect @ (EFFECT_STATIC | EFFECT_BREATHING), ..] => Err(Error::invalid(
+            "effect",
+            format!(
+                "LED {led:#04x} effect {effect:#04x}: {} bytes, need 9",
+                args.len()
+            ),
+        )),
+        [_, led, effect, ..] => {
+            tracing::debug!(led, effect, "Razer LED effect not decoded");
+            Ok((LedMode::Off, Color::default()))
+        }
+        _ => Err(Error::invalid(
+            "effect",
+            format!("{} bytes, need 3", args.len()),
+        )),
+    }
 }
 
 // --------------------------------------------------------------- transport ---
