@@ -276,17 +276,17 @@ fn requests_encode_as_the_mice_accepted_them() {
     let cases: [(&str, Report, [u8; REPORT_LEN]); 6] = [
         (
             "firmware",
-            get_firmware(),
+            get_firmware().unwrap(),
             wire(&[0x00, 0xff, 0x00, 0x00, 0x00, 0x02, 0x00, 0x81], 0x83),
         ),
         (
             "poll rate",
-            get_poll_rate(),
+            get_poll_rate().unwrap(),
             wire(&[0x00, 0xff, 0x00, 0x00, 0x00, 0x01, 0x00, 0x85], 0x84),
         ),
         (
             "stages",
-            get_stages(VARSTORE),
+            get_stages(VARSTORE).unwrap(),
             wire(
                 &[0x00, 0xff, 0x00, 0x00, 0x00, 0x26, 0x04, 0x86, 0x01],
                 0xa5,
@@ -294,7 +294,7 @@ fn requests_encode_as_the_mice_accepted_them() {
         ),
         (
             "logo brightness",
-            get_brightness(0x04),
+            get_brightness(0x04).unwrap(),
             wire(
                 &[0x00, 0xff, 0x00, 0x00, 0x00, 0x03, 0x0f, 0x84, 0x01, 0x04],
                 0x8d,
@@ -302,7 +302,7 @@ fn requests_encode_as_the_mice_accepted_them() {
         ),
         (
             "logo effect",
-            get_effect(0x04),
+            get_effect(0x04).unwrap(),
             wire(
                 &[0x00, 0xff, 0x00, 0x00, 0x00, 0x0c, 0x0f, 0x82, 0x01, 0x04],
                 0x84,
@@ -526,6 +526,23 @@ fn the_deathadders_static_green_decodes_as_on() {
 }
 
 #[test]
+fn reading_an_active_stage_outside_the_table_is_an_error() {
+    // The DeathAdder's one stage, active byte swapped; then an empty table.
+    let mut zero = padded(&DEATHADDER_STAGES, 0x26);
+    zero[1] = 0;
+    let mut past = padded(&DEATHADDER_STAGES, 0x26);
+    past[1] = 2;
+    let empty = padded(&[VARSTORE, 0x01, 0x00], 0x26);
+    for (name, args) in [
+        ("active 0", zero),
+        ("active 2 of 1", past),
+        ("no stages", empty),
+    ] {
+        assert!(decode_stages(&args).is_err(), "{name}");
+    }
+}
+
+#[test]
 fn the_basilisks_spectrum_decodes_as_cycle() {
     for effect in [BASILISK_LOGO_EFFECT, BASILISK_WHEEL_EFFECT] {
         assert_eq!(decode_effect(&effect).unwrap().0, LedMode::Cycle);
@@ -595,7 +612,7 @@ fn each_mode_writes_openrazers_effect() {
 #[test]
 fn brightness_writes_store_and_led() {
     assert_eq!(
-        set_brightness(0x01, 0xb2),
+        set_brightness(0x01, 0xb2).unwrap(),
         req(SET_BRIGHTNESS, 0x03, &[VARSTORE, 0x01, 0xb2])
     );
 }

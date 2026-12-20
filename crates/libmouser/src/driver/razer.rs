@@ -39,6 +39,7 @@
 //! - RAM (NOSTORE) and flash (VARSTORE) are separate copies.
 //! - LED 0x00, the whole matrix, can't be read. Read LEDs one by one.
 
+use std::ops::BitXor;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -46,8 +47,8 @@ use crate::db::DeviceEntry;
 use crate::descriptor::ReportDescriptor;
 use crate::device::{Device, Profile};
 use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult, Unlisted};
-// TODO: add `Error` back here with the first body that returns one.
-use crate::error::Result;
+
+use crate::error::{Error, Result};
 use crate::hid::{HidInfo, HidrawDevice};
 use crate::types::{Color, ColorDepth, LedMode};
 
@@ -87,6 +88,8 @@ pub const SET_EFFECT: Command = (0x0f, 0x02);
 
 /// `storage, active, count`, then this many bytes a stage.
 pub const STAGE_LEN: usize = 7;
+pub const MAX_STAGES: usize = (STAGES_SIZE as usize - STAGE_HEADER_LEN) / STAGE_LEN;
+pub const STAGE_HEADER_LEN: usize = 3;
 
 pub const EFFECT_NONE: u8 = 0x00;
 pub const EFFECT_STATIC: u8 = 0x01;
@@ -101,6 +104,16 @@ pub const REPORT_RATES: [u32; 3] = [125, 500, 1000];
 pub const DPI_MIN: u32 = 100;
 /// Synapse steps by 50 on some mice. 100 until one is checked.
 pub const DPI_STEP: u32 = 100;
+
+pub const FIRMWARE_SIZE: u8 = 0x02;
+pub const STAGES_SIZE: u8 = 0x26;
+const _: () = assert!(STAGE_HEADER_LEN + MAX_STAGES * STAGE_LEN == STAGES_SIZE as usize);
+pub const BRIGHTNESS_SIZE: u8 = 0x03;
+pub const POLLING_SIZE: u8 = 0x01;
+pub const EFFECT_SIZE: u8 = 0x0c;
+/// `SET_EFFECT` with no color (none, spectrum) and with one (static, breathing)
+pub const EFFECT_PLAIN_SIZE: u8 = 0x06;
+pub const EFFECT_COLOR_SIZE: u8 = 0x09;
 
 // ------------------------------------------------------------------ report ---
 
@@ -117,11 +130,27 @@ pub enum Status {
 
 impl Status {
     pub fn from_byte(byte: u8) -> Self {
-        todo!("00 new, 01 busy, 02 ok, 03 failure, 04 timeout, 05 not supported")
+        match byte {
+            0x00 => Self::New,
+            0x01 => Self::Busy,
+            0x02 => Self::Ok,
+            0x03 => Self::Failure,
+            0x04 => Self::Timeout,
+            0x05 => Self::NotSupported,
+            _ => Self::Other(byte),
+        }
     }
 
     pub fn to_byte(self) -> u8 {
-        todo!()
+        match self {
+            Self::New => 0x00,
+            Self::Busy => 0x01,
+            Self::Ok => 0x02,
+            Self::Failure => 0x03,
+            Self::Timeout => 0x04,
+            Self::NotSupported => 0x05,
+            Self::Other(byte) => byte,
+        }
     }
 }
 
@@ -140,23 +169,78 @@ impl Report {
     /// have only ever seen openrazer's sizes, so they're given, not counted.
     /// `args` longer than `size`, or `size` over `ARGS_LEN`, is an error.
     pub fn request(command: Command, size: u8, args: &[u8]) -> Result<Self> {
-        todo!()
+        let capacity = usize::from(size);
+        if capacity > ARGS_LEN {
+            return Err(Error::invalid(
+                "data size",
+                format!("{size} is over {ARGS_LEN}"),
+            ));
+        }
+        if args.len() > capacity {
+            return Err(Error::invalid(
+                "args",
+                format!("args {} length must not be longer than {size}", args.len()),
+            ));
+        }
+        let mut padded = args.to_vec();
+        padded.resize(capacity, 0);
+        let (class, command) = command;
+        Ok(Self {
+            status: Status::New,
+            class,
+            command,
+            args: padded,
+        })
     }
 
     /// The 90 bytes, CRC filled in. No report ID: the transport adds it.
     pub fn to_bytes(&self) -> [u8; REPORT_LEN] {
-        todo!()
+        assert!(
+            self.args.len() <= ARGS_LEN,
+            "{} args, over {ARGS_LEN}",
+            self.args.len()
+        );
+        let mut bytes = [0u8; REPORT_LEN];
+        bytes[0] = self.status.to_byte();
+        bytes[1] = TRANSACTION_ID;
+        bytes[5] = self.args.len() as u8;
+        bytes[6] = self.class;
+        bytes[7] = self.command;
+        bytes[8..(8 + self.args.len())].copy_from_slice(&self.args);
+        bytes[88] = crc(&bytes);
+        bytes
     }
 
     /// Checks the length, the CRC, and that `data_size` fits.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        todo!()
+        let bytes: &[u8; REPORT_LEN] = bytes.try_into().map_err(|_| {
+            Error::invalid(
+                "bytes",
+                format!("{} bytes is not {REPORT_LEN}", bytes.len()),
+            )
+        })?;
+        if bytes[88] != crc(bytes) {
+            return Err(Error::invalid("crc", "invalid crc".to_string()));
+        }
+        let size = usize::from(bytes[5]);
+        if size > ARGS_LEN {
+            return Err(Error::invalid(
+                "size",
+                format!("{size} is larger than {ARGS_LEN}"),
+            ));
+        }
+        Ok(Self {
+            status: Status::from_byte(bytes[0]),
+            class: bytes[6],
+            command: bytes[7],
+            args: bytes[8..(8 + size)].to_vec(),
+        })
     }
 }
 
 /// XOR of bytes 2..88.
 pub fn crc(report: &[u8; REPORT_LEN]) -> u8 {
-    todo!()
+    report[2..88].iter().copied().fold(0u8, u8::bitxor)
 }
 
 // ---------------------------------------------------------------- requests ---
@@ -164,63 +248,119 @@ pub fn crc(report: &[u8; REPORT_LEN]) -> u8 {
 // Sizes are openrazer's, the ones both mice answered to.
 
 /// Size 0x02.
-pub fn get_firmware() -> Report {
-    todo!()
+pub fn get_firmware() -> Result<Report> {
+    Report::request(GET_FIRMWARE, FIRMWARE_SIZE, &[])
 }
 
 /// Size 0x01.
-pub fn get_poll_rate() -> Report {
-    todo!()
+pub fn get_poll_rate() -> Result<Report> {
+    Report::request(GET_POLL_RATE, POLLING_SIZE, &[])
 }
 
 /// Size 0x01, one byte, no storage byte. Whether it persists is untested.
 pub fn set_poll_rate(hz: u32) -> Result<Report> {
-    todo!()
+    Report::request(SET_POLL_RATE, POLLING_SIZE, &[poll_byte(hz)?])
 }
 
 /// Size 0x26, args `storage`.
-pub fn get_stages(storage: u8) -> Report {
-    todo!()
+pub fn get_stages(storage: u8) -> Result<Report> {
+    Report::request(GET_STAGES, STAGES_SIZE, &[storage])
 }
 
 /// Size 0x26. Ids written 1-based, as they read back. Moves the live DPI too.
 pub fn set_stages(storage: u8, stages: &Stages) -> Result<Report> {
-    todo!()
+    let count = stages.dpis.len();
+    if stages.dpis.is_empty() {
+        return Err(Error::invalid("Resolution", "at least one stage is needed"));
+    }
+    if count > MAX_STAGES {
+        return Err(Error::invalid(
+            "Resolution",
+            format!("{count} stages, at most {MAX_STAGES}"),
+        ));
+    }
+    if !(1..=count).contains(&usize::from(stages.active)) {
+        return Err(Error::invalid(
+            "Resolution",
+            format!("active {} is not one of 1..={count}", stages.active),
+        ));
+    }
+    let mut args = Vec::with_capacity(STAGE_HEADER_LEN + count * STAGE_LEN);
+    args.push(storage);
+    args.push(stages.active);
+    args.push(count as u8);
+    for (i, &(x, y)) in stages.dpis.iter().enumerate() {
+        let [xh, xl] = x.to_be_bytes();
+        let [yh, yl] = y.to_be_bytes();
+        let id = i as u8 + 1;
+        args.extend_from_slice(&[id, xh, xl, yh, yl, 0, 0]);
+    }
+    Report::request(SET_STAGES, STAGES_SIZE, &args)
 }
 
 /// Size 0x03, args `VARSTORE led`.
-pub fn get_brightness(led: u8) -> Report {
-    todo!()
+pub fn get_brightness(led: u8) -> Result<Report> {
+    Report::request(GET_BRIGHTNESS, BRIGHTNESS_SIZE, &[VARSTORE, led])
 }
 
 /// Size 0x03.
-pub fn set_brightness(led: u8, value: u8) -> Report {
-    todo!()
+pub fn set_brightness(led: u8, value: u8) -> Result<Report> {
+    Report::request(SET_BRIGHTNESS, BRIGHTNESS_SIZE, &[VARSTORE, led, value])
 }
 
 /// Size 0x0c, args `VARSTORE led`.
-pub fn get_effect(led: u8) -> Report {
-    todo!()
+pub fn get_effect(led: u8) -> Result<Report> {
+    Report::request(GET_EFFECT, EFFECT_SIZE, &[VARSTORE, led])
 }
 
 /// Off none, On static, Breathing breathing (one colour), Cycle spectrum.
 /// Untested on hardware: only reads have been.
 pub fn set_effect(led: u8, mode: LedMode, color: Color) -> Result<Report> {
-    todo!(
-        "none, spectrum: size 06, VARSTORE led effect; \
-         static: size 09, VARSTORE led 01 00 00 01 r g b; \
-         breathing: size 09, VARSTORE led 02 01 00 01 r g b"
-    )
+    let channel = |value: u32| {
+        u8::try_from(value).map_err(|_| Error::invalid("Color", format!("{value} past 255")))
+    };
+    let [r, g, b] = [
+        channel(color.red)?,
+        channel(color.green)?,
+        channel(color.blue)?,
+    ];
+    let (size, args): (u8, &[u8]) = match mode {
+        LedMode::Off => (EFFECT_PLAIN_SIZE, &[VARSTORE, led, EFFECT_NONE]),
+        LedMode::Cycle => (EFFECT_PLAIN_SIZE, &[VARSTORE, led, EFFECT_SPECTRUM]),
+        LedMode::On => (
+            EFFECT_COLOR_SIZE,
+            &[VARSTORE, led, EFFECT_STATIC, 0x00, 0x00, 0x01, r, g, b],
+        ),
+        // 01: one colour. 00 01 as in static.
+        LedMode::Breathing => (
+            EFFECT_COLOR_SIZE,
+            &[VARSTORE, led, EFFECT_BREATHING, 0x01, 0x00, 0x01, r, g, b],
+        ),
+    };
+    Report::request(SET_EFFECT, size, args)
 }
 
 // ---------------------------------------------------------------- decoding ---
 
 pub fn poll_byte(hz: u32) -> Result<u8> {
-    todo!("1000 01, 500 02, 125 08")
+    match hz {
+        1000 => Ok(0x01),
+        500 => Ok(0x02),
+        125 => Ok(0x08),
+        _ => Err(Error::invalid(
+            "ReportRate",
+            format!("{hz} Hz is not one of {REPORT_RATES:?}"),
+        )),
+    }
 }
 
 pub fn poll_hz(byte: u8) -> Option<u32> {
-    todo!()
+    match byte {
+        0x01 => Some(1000),
+        0x02 => Some(500),
+        0x08 => Some(125),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,13 +372,64 @@ pub struct Stages {
 
 /// From a `GET_STAGES` answer's args, storage byte included.
 pub fn decode_stages(args: &[u8]) -> Result<Stages> {
-    todo!()
+    let &[_storage, active, count, ..] = args else {
+        return Err(Error::invalid(
+            "args",
+            format!("{} bytes, need 3 for header", args.len()),
+        ));
+    };
+    let count = usize::from(count);
+    if !(1..=count).contains(&usize::from(active)) {
+        return Err(Error::invalid(
+            "stages",
+            format!("active {} is not one of 1..={count}", active),
+        ));
+    }
+    let end = STAGE_HEADER_LEN + count * STAGE_LEN;
+    let Some(table) = args.get(STAGE_HEADER_LEN..end) else {
+        return Err(Error::invalid(
+            "stages",
+            format!("{count} stages need {end} bytes, got {}", args.len()),
+        ));
+    };
+    let dpis: Vec<(u16, u16)> = table
+        .as_chunks::<STAGE_LEN>()
+        .0
+        .iter()
+        .map(|&[_id, xh, xl, yh, yl, _, _]| {
+            (u16::from_be_bytes([xh, xl]), u16::from_be_bytes([yh, yl]))
+        })
+        .collect();
+    Ok(Stages { active, dpis })
 }
 
 /// From a `GET_EFFECT` answer's args. The DeathAdder's has `00 28` where a
-/// static write has `00 00`; not decoded.
+/// static write has `00 00`; not decoded. An effect with no `LedMode`
+/// (wave, reactive, ...) reads as Off rather than failing the probe; it's
+/// only written back if the LED is changed.
 pub fn decode_effect(args: &[u8]) -> Result<(LedMode, Color)> {
-    todo!()
+    let rgb = |r: u8, g: u8, b: u8| Color::new(r.into(), g.into(), b.into());
+    match *args {
+        [_, _, EFFECT_NONE, ..] => Ok((LedMode::Off, Color::default())),
+        [_, _, EFFECT_SPECTRUM, ..] => Ok((LedMode::Cycle, Color::default())),
+        [_, _, EFFECT_STATIC, _, _, _, r, g, b, ..] => Ok((LedMode::On, rgb(r, g, b))),
+        [_, _, EFFECT_BREATHING, _, _, _, r, g, b, ..] => Ok((LedMode::Breathing, rgb(r, g, b))),
+        [_, led, effect @ (EFFECT_STATIC | EFFECT_BREATHING), ..] => Err(Error::invalid(
+            "effect",
+            format!(
+                "LED {led:#04x} effect {effect:#04x}: {} bytes, need 9",
+                args.len()
+            ),
+        )),
+        [_, led, effect, ..] => {
+            tracing::debug!(led, effect, "Razer LED effect not decoded");
+            Ok((LedMode::Off, Color::default()))
+        }
+        _ => Err(Error::invalid(
+            "effect",
+            format!("{} bytes, need 3", args.len()),
+        )),
+    }
 }
 
 // --------------------------------------------------------------- transport ---
@@ -254,7 +445,30 @@ pub trait Exchange {
 /// Not supported is `Error::Unsupported`, so a caller can tell a missing
 /// feature from a failure; failure and timeout are `Error::Commit`.
 pub fn check_answer(request: &Report, answer: Report) -> Result<Report> {
-    todo!()
+    if (request.class, request.command) != (answer.class, answer.command) {
+        return Err(Error::Other(format!(
+            "expected {}, got {}",
+            name(request),
+            name(&answer)
+        )));
+    }
+    match answer.status {
+        Status::Ok => Ok(answer),
+        Status::NotSupported => Err(Error::Unsupported("the Razer command")),
+        Status::Failure | Status::Timeout => Err(Error::Commit(format!(
+            "{} answered {:?}",
+            name(request),
+            answer.status
+        ))),
+        status @ (Status::New | Status::Busy | Status::Other(_)) => Err(Error::Other(format!(
+            "{} answered {status:?}",
+            name(request)
+        ))),
+    }
+}
+
+fn name(report: &Report) -> String {
+    format!("{:02x}/{:02x}", report.class, report.command)
 }
 
 pub struct Razer<'a> {
