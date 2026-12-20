@@ -627,6 +627,25 @@ fn hidpp_targets() -> Vec<Target> {
     targets
 }
 
+/// Whether the node's descriptor has `85 10`, the short HID++ report. By the
+/// bytes, as `speaks_hidpp` is. A Bluetooth LE mouse has only `85 11`, and
+/// drops a short report without an error. A descriptor that can't be read
+/// counts as having it, as every node did before Bluetooth.
+fn has_short_report(dev: &HidrawDevice) -> bool {
+    match dev.report_descriptor() {
+        Ok(d) => d.windows(2).any(|w| w == [0x85, 0x10]),
+        Err(_) => true,
+    }
+}
+
+/// `Hidpp20` on a node, long-only where the node has no short report.
+fn hidpp_on(dev: &mut HidrawDevice, index: u8) -> Hidpp20<'_> {
+    let long_only = !has_short_report(dev);
+    let mut hidpp = Hidpp20::new(dev, index);
+    hidpp.long_only = long_only;
+    hidpp
+}
+
 /// Ping `index` until it answers. A Bolt mouse dozes after about 2 s idle
 /// and then takes 520-570 ms over its first request (measured on the MX
 /// Master 3S), past `REQUEST_TIMEOUT`; the ping after that takes ~15 ms.
@@ -634,7 +653,7 @@ fn hidpp_targets() -> Vec<Target> {
 /// long enough to drop it) gets HID++ 1.0 error 4, CONNECT_FAIL, at once;
 /// give it a moment and retry.
 fn wake(dev: &mut HidrawDevice, index: u8, path: &Path) -> libmouser::Result<Message> {
-    let mut hidpp = Hidpp20::new(dev, index);
+    let mut hidpp = hidpp_on(dev, index);
     let ping = Message::short(index, 0x00, 1, &[0x00, 0x00, 0x5a]).unwrap();
     let mut result = hidpp.request(&ping);
     for _ in 0..2 {
@@ -720,8 +739,12 @@ fn literal(name: &str, bytes: &[u8]) -> String {
 /// drops a reply whose index differs from the one it sent.
 fn reply_device_index(dev: &mut HidrawDevice) -> Option<u8> {
     const PING: u8 = 0x5a;
-    dev.write_output_report(&[0x10, DEVICE_INDEX_WIRED, 0x00, 0x1a, 0x00, 0x00, PING])
-        .expect("write the ping");
+    let mut ping = vec![0x10, DEVICE_INDEX_WIRED, 0x00, 0x1a, 0x00, 0x00, PING];
+    if !has_short_report(dev) {
+        ping[0] = 0x11;
+        ping.resize(20, 0);
+    }
+    dev.write_output_report(&ping).expect("write the ping");
     let mut buf = [0u8; 20];
     for _ in 0..1024 {
         let n = match dev.read_input_report_timeout(&mut buf, Duration::from_secs(2)) {
@@ -764,7 +787,7 @@ fn capture_dpi_and_report_rate_from_every_hidpp_mouse() {
             path.display()
         );
         let mut dev = open_awake(&path, index, &slug);
-        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let mut hidpp = hidpp_on(&mut dev, index);
 
         let dpi = hidpp.feature_index(FEATURE_ADJUSTABLE_DPI).unwrap();
         let rate = hidpp.feature_index(FEATURE_REPORT_RATE).unwrap();
@@ -811,7 +834,7 @@ fn capture_device_name_and_kind_from_every_hidpp_mouse() {
             path.display()
         );
         let mut dev = open_awake(&path, index, &slug);
-        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let mut hidpp = hidpp_on(&mut dev, index);
         let Some(f) = hidpp.feature_index(0x0005).unwrap() else {
             println!("// no DeviceName");
             continue;
@@ -916,7 +939,7 @@ fn capture_what_identifies_the_mouse_in_each_receiver_slot() {
             continue;
         }
         let mut dev = open_awake(&path, index, &slug);
-        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let mut hidpp = hidpp_on(&mut dev, index);
         let Some(f) = hidpp.feature_index(FEATURE_DEVICE_FW_VERSION).unwrap() else {
             println!("// {slug}: no 0x0003");
             continue;
@@ -934,7 +957,7 @@ fn report_the_onboard_mode_of_every_hidpp_mouse() {
     let _guard = hidpp_lock();
     for Target { slug, path, index } in hidpp_targets() {
         let mut dev = open_awake(&path, index, &slug);
-        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let mut hidpp = hidpp_on(&mut dev, index);
         let Some(f) = hidpp.feature_index(FEATURE_ONBOARD_PROFILES).unwrap() else {
             println!("{slug}: no OnboardProfiles, so 0x2201/0x8060 own the settings");
             continue;
@@ -957,7 +980,7 @@ fn set_sensor_dpi_takes_effect_and_restores() {
     let _guard = hidpp_lock();
     for Target { slug, path, index } in hidpp_targets() {
         let mut dev = open_awake(&path, index, &slug);
-        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let mut hidpp = hidpp_on(&mut dev, index);
         let Some(f) = hidpp.feature_index(FEATURE_ADJUSTABLE_DPI).unwrap() else {
             println!("{slug}: no AdjustableDpi");
             continue;
@@ -1013,7 +1036,7 @@ fn set_report_rate_in_the_current_mode() {
     let _guard = hidpp_lock();
     for Target { slug, path, index } in hidpp_targets() {
         let mut dev = open_awake(&path, index, &slug);
-        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let mut hidpp = hidpp_on(&mut dev, index);
         let Some(f) = hidpp.feature_index(FEATURE_REPORT_RATE).unwrap() else {
             println!("{slug}: no ReportRate");
             continue;
@@ -3354,7 +3377,7 @@ fn list_every_feature_each_hidpp_mouse_implements() {
             path.display()
         );
         let mut dev = open_awake(&path, index, &slug);
-        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let mut hidpp = hidpp_on(&mut dev, index);
         let set = hidpp
             .feature_index(0x0001)
             .unwrap()
@@ -3391,7 +3414,7 @@ fn capture_onboard_profiles_description_from_every_hidpp_mouse() {
             path.display()
         );
         let mut dev = open_awake(&path, index, &slug);
-        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let mut hidpp = hidpp_on(&mut dev, index);
         let Some(f) = hidpp.feature_index(0x8100).unwrap() else {
             println!("// no OnboardProfiles");
             continue;
@@ -3503,7 +3526,7 @@ fn capture_onboard_sectors_from_every_hidpp_mouse() {
             path.display()
         );
         let mut dev = open_awake(&path, index, &slug);
-        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let mut hidpp = hidpp_on(&mut dev, index);
         let Some(f) = hidpp.feature_index(FEATURE_ONBOARD_PROFILES).unwrap() else {
             println!("// no OnboardProfiles");
             continue;
@@ -4512,7 +4535,7 @@ fn host_mode_hidpp_mice(ctx: &mut Context) -> Vec<usize> {
     let mut host = Vec::new();
     for Target { slug, path, index } in hidpp_targets() {
         let mut dev = open_awake(&path, index, &slug);
-        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let mut hidpp = hidpp_on(&mut dev, index);
         let mode = match hidpp.feature_index(FEATURE_ONBOARD_PROFILES) {
             Ok(None) => "no 0x8100",
             Ok(Some(f)) => match hidpp.onboard_mode(f) {
