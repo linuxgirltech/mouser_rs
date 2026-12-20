@@ -88,6 +88,7 @@ pub const SET_EFFECT: Command = (0x0f, 0x02);
 
 /// `storage, active, count`, then this many bytes a stage.
 pub const STAGE_LEN: usize = 7;
+pub const MAX_STAGES: usize = 5;
 
 pub const EFFECT_NONE: u8 = 0x00;
 pub const EFFECT_STATIC: u8 = 0x01;
@@ -104,7 +105,8 @@ pub const DPI_MIN: u32 = 100;
 pub const DPI_STEP: u32 = 100;
 
 pub const FIRMWARE_SIZE: u8 = 0x02;
-pub const STAGES_SIZE: u8 = 0x26;
+pub const STAGES_SIZE: u8 = 3 + (MAX_STAGES * STAGE_LEN) as u8;
+const _: () = assert!(STAGES_SIZE == 0x26);
 pub const BRIGHTNESS_SIZE: u8 = 0x03;
 pub const POLLING_SIZE: u8 = 0x01;
 pub const EFFECT_SIZE: u8 = 0x0c;
@@ -263,7 +265,27 @@ pub fn get_stages(storage: u8) -> Result<Report> {
 
 /// Size 0x26. Ids written 1-based, as they read back. Moves the live DPI too.
 pub fn set_stages(storage: u8, stages: &Stages) -> Result<Report> {
-    todo!()
+    let count = stages.dpis.len();
+    if stages.dpis.is_empty() {
+        return Err(Error::invalid("Resolution", "at least one must be active"));
+    }
+    if count > MAX_STAGES {
+        return Err(Error::invalid("Resolution", format!("{count} stages, at most {MAX_STAGES}")));
+    }
+    if !(1..=count).contains(&usize::from(stages.active)) {
+        return Err(Error::invalid("Resolution", format!("active {} is not one of 1..={count}", stages.active)));
+    }
+    let mut args = Vec::with_capacity(3 + count * STAGE_LEN);
+    args.push(storage);
+    args.push(stages.active);
+    args.push(count as u8);
+    for (i, &(x, y)) in stages.dpis.iter().enumerate() {
+        let [xh, xl] = x.to_be_bytes();
+        let [yh, yl] = y.to_be_bytes();
+        let id = i as u8 + 1;
+        args.extend_from_slice(&[id, xh, xl, yh, yl, 0, 0]);
+    }
+    Report::request(SET_STAGES, STAGES_SIZE, &args)
 }
 
 /// Size 0x03, args `VARSTORE led`.
@@ -300,7 +322,7 @@ pub fn poll_byte(hz: u32) -> Result<u8> {
         125 => Ok(0x08),
         _ => Err(Error::invalid(
             "ReportRate",
-            format!("{hz} Hz is not on of {REPORT_RATES:?}"),
+            format!("{hz} Hz is not one of {REPORT_RATES:?}"),
         )),
     }
 }
@@ -323,7 +345,29 @@ pub struct Stages {
 
 /// From a `GET_STAGES` answer's args, storage byte included.
 pub fn decode_stages(args: &[u8]) -> Result<Stages> {
-    todo!()
+    let &[_storage, active, count, ..] = args else {
+        return Err(Error::invalid(
+            "args",
+            format!("{} bytes, need 3 for header", args.len()),
+        ));
+    };
+    let count = usize::from(count);
+    let end = 3 + count * STAGE_LEN;
+    let Some(table) = args.get(3..end) else {
+        return Err(Error::invalid(
+            "stages",
+            format!("{count} stages need {end} bytes, got {}", args.len()),
+        ));
+    };
+    let dpis: Vec<(u16, u16)> = table
+        .as_chunks::<STAGE_LEN>()
+        .0
+        .iter()
+        .map(|&[_id, xh, xl, yh, yl, _, _]| {
+            (u16::from_be_bytes([xh, xl]), u16::from_be_bytes([yh, yl]))
+        })
+        .collect();
+    Ok(Stages { active, dpis })
 }
 
 /// From a `GET_EFFECT` answer's args. The DeathAdder's has `00 28` where a
@@ -345,14 +389,7 @@ pub trait Exchange {
 /// Not supported is `Error::Unsupported`, so a caller can tell a missing
 /// feature from a failure; failure and timeout are `Error::Commit`.
 pub fn check_answer(request: &Report, answer: Report) -> Result<Report> {
-    if request.class != answer.class {
-        return Err(Error::Other(format!(
-            "expected {}, got {}",
-            name(request),
-            name(&answer)
-        )));
-    }
-    if request.command != answer.command {
+    if (request.class, request.command) != (answer.class, answer.command) {
         return Err(Error::Other(format!(
             "expected {}, got {}",
             name(request),
