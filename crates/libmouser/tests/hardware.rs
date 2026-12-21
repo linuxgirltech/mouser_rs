@@ -661,7 +661,7 @@ fn wake(dev: &mut HidrawDevice, index: u8, path: &Path) -> libmouser::Result<Mes
             Err(Error::Timeout { .. }) => {
                 println!("// {} index {index}: timed out, retrying", path.display());
             }
-            Err(Error::Hidpp { code: 4, .. }) => {
+            Err(Error::Hidpp10 { code: 4, .. }) => {
                 println!(
                     "// {} index {index}: not linked yet, retrying",
                     path.display()

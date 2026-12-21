@@ -1478,6 +1478,9 @@ impl<'a> Hidpp20<'a> {
                 }
                 Ok(_) => continue,
                 Err(Error::Timeout { .. }) => continue,
+                Err(Error::Hidpp10 { code: 0x09, .. }) => {
+                    todo!()
+                }
                 Err(err) => return Err(err),
             }
         }
@@ -1527,6 +1530,14 @@ impl<'a> Hidpp20<'a> {
             };
             if !matches {
                 continue;
+            }
+            // 8f is the receiver answering for the mouse, not the mouse
+            if reply.feature_index == super::receiver::HIDPP10_ERROR {
+                return Err(Error::Hidpp10 {
+                    sub_id: request.feature_index,
+                    register: request.function & Message::FUNCTION_MASK,
+                    code: reply.params.get(1).copied().unwrap_or(0),
+                });
             }
             if reply.is_error() {
                 return Err(Error::Hidpp {

@@ -714,7 +714,14 @@ fn a_receiver_error_is_an_answer_and_not_retried() {
     let pings = device.join().unwrap();
 
     assert!(
-        matches!(result, Err(Error::Hidpp { code: 0x04, .. })),
+        matches!(
+            result,
+            Err(Error::Hidpp10 {
+                sub_id: 0x00,
+                register: 0x10,
+                code: 0x04
+            })
+        ),
         "{result:?}"
     );
     assert_eq!(pings, 1);
@@ -920,7 +927,180 @@ fn a_dj_childs_receiver_error_is_an_answer_too() {
     let pings = device.join().unwrap();
 
     assert!(
-        matches!(result, Err(Error::Hidpp { code: 0x04, .. })),
+        matches!(result, Err(Error::Hidpp10 { code: 0x04, .. })),
+        "{result:?}"
+    );
+    assert_eq!(pings, 1);
+}
+
+// ------------------------------------------- Unifying error 9 (asleep) ---
+//
+// A Unifying receiver answers for a paired mouse whose radio is off with a
+// HID++ 1.0 error 9 (RESOURCE_ERROR), straight away. Measured on hardware,
+// pinging every 250 ms:
+//
+// - original MX Master (`4041`, slot 2): error 9 for four pings, then
+//   answering from 1125 ms on, untouched. Seen twice. Nothing in between.
+// - MX Vertical (`407b`, slot 1): error 9 for 40 pings over 10 s. Only
+//   moving it ends that.
+//
+// So error 9 is retried every 250 ms, eight pings in all, then given up.
+// Only the receiver's 1.0 error 9: in a 2.0 error, 9 is UNSUPPORTED, from the
+// mouse itself. Bolt's CONNECT_FAIL (4) stays unretried, as above.
+
+use std::time::Instant;
+
+/// The original MX Master's dj slot, from sysfs `HID_PHYS ...input2:2`.
+const MX_MASTER_SLOT: u8 = 0x02;
+
+const ERR_RESOURCE_ERROR: u8 = 0x09;
+
+/// Each ping until none comes for `quiet`, with when it arrived, answering
+/// the `n`th (from 0) with `answer(n, ping)`.
+fn pings_answered(
+    mouse: &UnixDatagram,
+    quiet: Duration,
+    answer: impl Fn(usize, &[u8]) -> Vec<u8>,
+) -> Vec<Instant> {
+    mouse.set_read_timeout(Some(quiet)).unwrap();
+    let mut seen = Vec::new();
+    let mut buf = [0u8; 64];
+    while let Ok(n) = mouse.recv(&mut buf) {
+        seen.push(Instant::now());
+        mouse.send(&answer(seen.len() - 1, &buf[..n])).unwrap();
+    }
+    seen
+}
+
+fn is_error_9<T: std::fmt::Debug>(result: &Result<T>) -> bool {
+    // The receiver answered, so 1.0, whatever the request was.
+    matches!(result, Err(Error::Hidpp10 { code: 0x09, .. }))
+}
+
+#[test]
+fn a_unifying_mouse_that_wakes_itself_answers_after_four_error_9s() {
+    // The MX Master's own numbers: four errors, the fifth ping answered.
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        pings_answered(&mouse, QUIET, |n, ping| match n {
+            0..=3 => from_slot(MX_MASTER_SLOT, receiver_error(ping, ERR_RESOURCE_ERROR)),
+            _ => from_slot(MX_MASTER_SLOT, reply(ping, &VERSION)),
+        })
+        .len()
+    });
+    let mut hidpp = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED);
+    let version = hidpp.wake();
+    let pings = device.join().unwrap();
+
+    assert_eq!(version.unwrap(), (4, 5), "the MX Master's HID++ 4.5");
+    assert_eq!(pings, 5, "four error 9s, then the answer, then nothing");
+    assert_eq!(hidpp.device_index, 0x02, "learned from the answer");
+}
+
+#[test]
+fn a_unifying_mouse_in_deep_sleep_is_given_up_on_after_eight_pings() {
+    // The MX Vertical: error 9 however long you wait.
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        pings_answered(&mouse, QUIET, |_, ping| {
+            from_slot(0x01, receiver_error(ping, ERR_RESOURCE_ERROR))
+        })
+    });
+    let result = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED).wake();
+    let pings = device.join().unwrap();
+
+    assert!(is_error_9(&result), "{result:?}");
+    assert_eq!(pings.len(), 8, "the first ping and seven retries");
+}
+
+#[test]
+fn error_9_retries_wait_a_quarter_second_each() {
+    // The error is back in about a millisecond, so without a pause eight
+    // pings would all be spent before the mouse could wake.
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        pings_answered(&mouse, QUIET, |_, ping| {
+            from_slot(0x01, receiver_error(ping, ERR_RESOURCE_ERROR))
+        })
+    });
+    let _ = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED).wake();
+    let pings = device.join().unwrap();
+
+    assert!(pings.len() > 1, "never retried, so no gaps to measure");
+    for (n, pair) in pings.windows(2).enumerate() {
+        let gap = pair[1] - pair[0];
+        assert!(
+            gap >= Duration::from_millis(240),
+            "ping {} came {gap:?} after the one before",
+            n + 1
+        );
+    }
+    let span = *pings.last().unwrap() - pings[0];
+    assert!(
+        span < Duration::from_millis(2500),
+        "eight pings took {span:?}, not about 1.75 s"
+    );
+}
+
+#[test]
+fn an_error_9_from_a_given_slot_is_retried_too() {
+    // add_receiver's case: slot known up front, not learned. Same receiver
+    // error, so the same retries.
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        pings_answered(&mouse, QUIET, |n, ping| match n {
+            0 => receiver_error(ping, ERR_RESOURCE_ERROR),
+            _ => reply(ping, &VERSION),
+        })
+        .len()
+    });
+    let version = Hidpp20::new(&mut node, SLOT).wake();
+    let pings = device.join().unwrap();
+
+    assert_eq!(version.unwrap(), (4, 5));
+    assert_eq!(pings, 2);
+}
+
+#[test]
+fn a_hidpp20_error_9_is_the_mouses_unsupported_and_not_retried() {
+    // ff, not 8f: the mouse itself answered, and 9 there is UNSUPPORTED.
+    // Asking again gets the same answer.
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        pings_answered(&mouse, QUIET, |_, ping| error_reply(ping, 0x09)).len()
+    });
+    let result = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED).wake();
+    let pings = device.join().unwrap();
+
+    assert!(
+        matches!(result, Err(Error::Hidpp { code: 0x09, .. })),
+        "{result:?}"
+    );
+    assert_eq!(pings, 1);
+}
+
+#[test]
+fn other_receiver_errors_are_still_not_retried() {
+    // Only 9 was measured as something that clears. INVALID_PARAM (0x0b)
+    // won't.
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        pings_answered(&mouse, QUIET, |_, ping| {
+            from_slot(0x01, receiver_error(ping, 0x0b))
+        })
+        .len()
+    });
+    let result = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED).wake();
+    let pings = device.join().unwrap();
+
+    assert!(
+        matches!(result, Err(Error::Hidpp10 { code: 0x0b, .. })),
         "{result:?}"
     );
     assert_eq!(pings, 1);
