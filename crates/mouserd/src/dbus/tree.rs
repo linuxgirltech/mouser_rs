@@ -16,7 +16,7 @@ use std::sync::Arc;
 use libmouser::{Device, ManagedDevice};
 use tokio::sync::RwLock;
 use zbus::OwnedObjectPath;
-use zbus::object_server::{ObjectServer, Interface};
+use zbus::object_server::{Interface, ObjectServer};
 
 use crate::dbus::button::ButtonIface;
 use crate::dbus::device::DeviceIface;

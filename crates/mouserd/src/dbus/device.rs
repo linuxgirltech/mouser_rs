@@ -1,5 +1,7 @@
 //! `org.freedesktop.ratbag1.Device`: one device.
 
+use std::sync::Arc;
+
 use zbus::OwnedObjectPath;
 use zbus::interface;
 use zbus::object_server::SignalEmitter;
@@ -60,7 +62,36 @@ impl DeviceIface {
         &self,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> zbus::fdo::Result<()> {
-        todo!()
+        let device = Arc::clone(&self.device);
+        let emitter = emitter.to_owned();
+        tokio::spawn(async move {
+            let mut guard = device.write_owned().await;
+            let failed = match tokio::task::spawn_blocking(move || {
+                let result = guard.commit();
+                if result.is_err() {
+                    let _ = guard.reload();
+                }
+                result
+            })
+            .await
+            {
+                Ok(Ok(())) => false,
+                Ok(Err(e)) => {
+                    tracing::warn!(error = %e, "commit failed");
+                    true
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "commit panicked");
+                    true
+                }
+            };
+            if failed {
+                if let Err(e) = DeviceIface::resync(&emitter).await {
+                    tracing::warn!(error = %e, "couldn't send Resync");
+                }
+            }
+        });
+        Ok(())
     }
 
     /// Sent when a write fails, possibly seconds after `Commit()` returned.

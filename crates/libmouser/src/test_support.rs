@@ -19,6 +19,15 @@ impl DeviceBackend for NoBackend {
 /// `device` as if a driver had probed it, on a `/dev/null` fd. The hidraw
 /// path is `device.devnode`, else `/dev/null`.
 pub fn managed_device(device: Device, slot: Option<u8>) -> ManagedDevice {
+    managed_device_with(device, slot, Box::new(NoBackend))
+}
+
+/// [`managed_device`] with your own backend.
+pub fn managed_device_with(
+    device: Device,
+    slot: Option<u8>,
+    backend: Box<dyn DeviceBackend>,
+) -> ManagedDevice {
     let path = device.devnode.clone().unwrap_or_else(|| "/dev/null".into());
     let info = HidInfo {
         bus: BusType::Usb,
@@ -29,9 +38,6 @@ pub fn managed_device(device: Device, slot: Option<u8>) -> ManagedDevice {
     };
     let file = File::open("/dev/null").expect("open /dev/null");
     let hidraw = HidrawDevice::from_parts(file, path, info);
-    let result = ProbeResult {
-        device,
-        backend: Box::new(NoBackend),
-    };
+    let result = ProbeResult { device, backend };
     ManagedDevice::from_probe(result, hidraw, slot)
 }
