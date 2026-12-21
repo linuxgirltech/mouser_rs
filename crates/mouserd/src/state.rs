@@ -71,7 +71,12 @@ impl<D> State<D> {
     /// Every registration probed from `devnode`, removed and handed back:
     /// one for a mouse, one per paired slot for a receiver. Empty if none.
     pub fn remove_devnode(&mut self, devnode: &Path) -> Vec<Registration<D>> {
-        todo!()
+        self.devices
+            .extract_if(.., |_id, registration| {
+                registration.devnode.as_deref() == Some(devnode)
+            })
+            .map(|(_id, registration)| registration)
+            .collect()
     }
 
     pub fn get(&self, id: &str) -> Option<&Registration<D>> {

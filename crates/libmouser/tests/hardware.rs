@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use libmouser::descriptor::ReportDescriptor;
 use libmouser::driver::ProbeContext;
@@ -4811,5 +4811,128 @@ fn report_what_add_node_makes_of_every_logitech_node() {
             }
             Err(err) => println!("  add_node: {err}"),
         }
+    }
+}
+
+// ======================================= a sleeping Unifying mouse, timed ==
+//
+// Each time the MX Vertical and MX Master had dozed off, a ping got HID++ 1.0
+// error 9 at once and they had to be moved before they'd answer. Whether wake
+// should retry 9 depends on whether one ever turns into an answer on its own.
+
+/// What one raw ping got back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PingOutcome {
+    Answer { major: u8, minor: u8 },
+    Hidpp10Error(u8),
+    Nothing,
+}
+
+/// One mouse being pinged: its node, and what its pings have got so far.
+struct Pinged {
+    label: &'static str,
+    dev: HidrawDevice,
+    swid: u8,
+    last: Option<PingOutcome>,
+    tally: Vec<(PingOutcome, usize)>,
+    first_answer: Option<Duration>,
+}
+
+impl Pinged {
+    /// One raw ping at 0xff, waiting up to `wait` for its answer. Prints
+    /// the outcome when it differs from the last one.
+    fn ping(&mut self, since: Instant, wait: Duration) {
+        self.swid = self.swid % 15 + 1;
+        let function = 0x10 | self.swid;
+        let sent = since.elapsed();
+        self.dev
+            .write_output_report(&[0x10, DEVICE_INDEX_WIRED, 0x00, function, 0x00, 0x00, 0x5a])
+            .unwrap_or_else(|err| panic!("{}: write the ping: {err}", self.label));
+        let deadline = Instant::now() + wait;
+        let mut buf = [0u8; 20];
+        let mut outcome = PingOutcome::Nothing;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            let n = match self.dev.read_input_report_timeout(&mut buf, left) {
+                Ok(n) => n,
+                Err(Error::Timeout { .. }) => break,
+                Err(err) => panic!("{}: reading: {err}", self.label),
+            };
+            let r = &buf[..n];
+            if n < 7 || !matches!(r[0], 0x10 | 0x11) {
+                continue;
+            }
+            if r[2] == 0x00 && r[3] == function && r[6] == 0x5a {
+                outcome = PingOutcome::Answer {
+                    major: r[4],
+                    minor: r[5],
+                };
+                break;
+            }
+            if r[2] == 0x8f && r[3] == 0x00 && r[4] == function {
+                outcome = PingOutcome::Hidpp10Error(r[5]);
+                break;
+            }
+        }
+        if self.last.as_ref() != Some(&outcome) {
+            println!("{} +{:>5} ms: {outcome:?}", self.label, sent.as_millis());
+        }
+        if matches!(outcome, PingOutcome::Answer { .. }) && self.first_answer.is_none() {
+            self.first_answer = Some(sent);
+        }
+        match self.tally.iter_mut().find(|(o, _)| *o == outcome) {
+            Some((_, n)) => *n += 1,
+            None => self.tally.push((outcome.clone(), 1)),
+        }
+        self.last = Some(outcome);
+    }
+}
+
+#[test]
+#[ignore = "requires the Unifying mice asleep and left untouched; only reads"]
+fn measure_how_a_sleeping_unifying_mouse_answers_pings() {
+    // Measures, asserts nothing. An answer at +0 ms means it wasn't asleep.
+    // Both mice in turn from one thread, each pinged every 250 ms, so "+5 s"
+    // is the same moment for both. Not from two threads: two dj children of
+    // one receiver written at once, one write got EPIPE.
+    const ROUND: Duration = Duration::from_millis(250);
+    let _guard = hidpp_lock();
+    let mut mice: Vec<Pinged> = [("MX Vertical", 0x407b), ("MX Master", 0x4041)]
+        .into_iter()
+        .filter_map(|(label, product)| match hidpp_node(0x046d, product) {
+            Some(path) => Some(Pinged {
+                label,
+                dev: HidrawDevice::open(&path).expect("open"),
+                swid: 0,
+                last: None,
+                tally: Vec::new(),
+                first_answer: None,
+            }),
+            None => {
+                println!("{label}: no HID++ node for 046d:{product:04x}");
+                None
+            }
+        })
+        .collect();
+    assert!(!mice.is_empty(), "no Unifying mouse to measure");
+    let wait = ROUND / mice.len() as u32;
+    let since = Instant::now();
+    while since.elapsed() < Duration::from_secs(10) {
+        let round = Instant::now();
+        for mouse in &mut mice {
+            let turn = Instant::now();
+            mouse.ping(since, wait);
+            std::thread::sleep(wait.saturating_sub(turn.elapsed()));
+        }
+        std::thread::sleep(ROUND.saturating_sub(round.elapsed()));
+    }
+    for m in &mice {
+        println!(
+            "{}: {:?}; first answer {:?}",
+            m.label, m.tally, m.first_answer
+        );
     }
 }
