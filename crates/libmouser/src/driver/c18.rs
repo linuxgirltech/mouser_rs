@@ -1,4 +1,6 @@
 //! Ported from libratbag PR #1877 (driver-c18.c), MIT, © 2026 Padre Adamo.
+//!
+//! Macros aren't ported; their constants are here for when they are.
 
 use std::time::Duration;
 
@@ -41,7 +43,7 @@ pub const OP_SET_POLLING: u8 = 0x03;
 
 pub const OP_SET_DPI_STAGE: u8 = 0x04;
 
-/// Used for both the DPI and the LED table.
+/// The config table: DPI stages and LED in one payload.
 pub const OP_PREPARE_TABLE: u8 = 0x0c;
 
 pub const OP_PREPARE_BUTTON_TABLE: u8 = 0x0d;
@@ -86,7 +88,7 @@ pub const DPI_CALIBRATION: [(u32, u8); 16] = [
     (10000, 0xf3),
 ];
 
-/// Bytes 7-9 and 40-63 are undecoded. Copy them, don't rebuild them.
+/// Decoded: LED mode 7-9, DPI 20-24 and 28-32, LED tail 40-63. Copy the rest, don't rebuild it.
 pub const DPI_DEFAULT: [[u8; PAYLOAD_LEN]; NUM_PROFILES] = [
     [
         0x0f, 0x00, 0x1e, 0x0a, 0x19, 0x19, 0x05, 0x04, 0x06, 0x10, 0x64, 0x64, 0x01, 0xc0, 0xf0,
@@ -121,7 +123,7 @@ pub const LED_EFFECT_TAIL: [u8; 24] = [
     0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31,
 ];
 
-/// Upstream searches for the 19 19 05 marker, but it's always at byte 4.
+/// Right after the 19 19 05 marker. Upstream searches for it, but it's always at byte 4.
 const LED_MODE_AT: usize = 7;
 
 const LED_TAIL_AT: usize = 40;
@@ -205,6 +207,7 @@ fn dpi_to_byte(dpi: u32) -> u8 {
     DPI_CALIBRATION[DPI_CALIBRATION.len() - 1].1
 }
 
+/// Snaps to the nearest table point. Presentable, not exact.
 fn dpi_from_byte(byte: u8) -> u32 {
     DPI_CALIBRATION
         .iter()
@@ -481,7 +484,7 @@ impl Driver for C18Driver {
     }
 
     /// No readback, so the device is built from the factory tables.
-    /// Upstream retries 10 times at 300 ms: the node isn't ready the moment it appears.
+    /// Upstream retries 10 times at 300 ms because the node isn't ready at once. We don't yet.
     fn probe(&self, ctx: ProbeContext<'_>) -> Result<ProbeResult> {
         if !C18::speaks_c18(ctx.hidraw)? {
             return Err(Error::ProbeFailed {
@@ -548,7 +551,7 @@ impl Driver for C18Driver {
     }
 }
 
-/// The device can't be read back, so these bytes are the only record of its state.
+/// The device can't be read back, so these tables are our record of it. Rate, active stage and active profile aren't kept.
 pub struct C18Backend {
     pub config_table: [[u8; PAYLOAD_LEN]; NUM_PROFILES],
     pub button_table: [[u8; PAYLOAD_LEN]; NUM_PROFILES],
@@ -566,7 +569,7 @@ impl C18Backend {
 }
 
 impl DeviceBackend for C18Backend {
-    /// Only dirty tables: a full rewrite takes seconds of 20 ms waits.
+    /// Only dirty tables, each one is three 20 ms packets. Polling, stage and select go every time.
     fn commit(
         &mut self,
         device: &mut crate::device::Device,
