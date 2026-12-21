@@ -26,7 +26,7 @@ impl Manager {
 )]
 impl Manager {
     /// `i`, read-only, constant. Clients must match it exactly.
-    #[zbus(property)]
+    #[zbus(property, name = "APIVersion")]
     async fn api_version(&self) -> i32 {
         API_VERSION
     }

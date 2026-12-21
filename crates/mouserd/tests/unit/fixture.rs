@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use libmouser::test_support::managed_device;
 use libmouser::{
-    BusType, ColorDepth, Device, Dpi, Led, LedMode, ModelId, Profile, Resolution, ResolutionCaps,
+    BusType, Button, ButtonAction, ColorDepth, Device, Dpi, Led, LedMode, ModelId, Profile,
+    Resolution, ResolutionCaps,
 };
 use tokio::sync::RwLock;
 use zbus::fdo;
@@ -15,7 +16,9 @@ use crate::state::SharedDevice;
 
 /// Two profiles. Profile 0: active, unnamed, no angle snapping, three
 /// resolutions (a plain one, one that can be disabled, a per-axis one) and
-/// two LEDs (one 8-bit, one 1-bit). Profile 1: named, angle snapping off.
+/// two LEDs (one 8-bit, one 1-bit) and two buttons (one takes every action
+/// type with macros up to four events, one takes `Button` only). Profile 1:
+/// named, angle snapping off.
 pub fn device() -> Device {
     let mut device = Device::new(ModelId::new(BusType::Usb, 0x046d, 0xc08b), "fake", "none");
     device.firmware_version = "1.2".to_owned();
@@ -48,6 +51,13 @@ pub fn device() -> Device {
     rgb.effect_duration = 1000;
     let one_bit = Led::new(1, vec![0, 1], ColorDepth::Rgb111);
     first.leds = vec![rgb, one_bit];
+
+    let mut any = Button::new(0, vec![0, 1, 2, 3, 4]);
+    any.action = ButtonAction::Button(1);
+    any.macro_length = 4;
+    let mut clicks_only = Button::new(1, vec![1]);
+    clicks_only.action = ButtonAction::Button(2);
+    first.buttons = vec![any, clicks_only];
 
     let mut second = Profile::new(1);
     second.name = "Work".to_owned();

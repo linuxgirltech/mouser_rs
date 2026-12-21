@@ -20,9 +20,11 @@ pub const BUS_NAME: &str = "org.freedesktop.ratbag_devel1";
 
 /// Interface prefix. Keep in sync with the `#[interface]` literals in [`crate::dbus`].
 #[cfg(not(feature = "devel"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "only tests use it so far"))]
 pub const IFACE_PREFIX: &str = "org.freedesktop.ratbag1";
 /// Prefix for every interface this daemon exports.
 #[cfg(feature = "devel")]
+#[cfg_attr(not(test), expect(dead_code, reason = "only tests use it so far"))]
 pub const IFACE_PREFIX: &str = "org.freedesktop.ratbag_devel1";
 
 /// Root of the object tree, same as [`MANAGER_PATH`].
