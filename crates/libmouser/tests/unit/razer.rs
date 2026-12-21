@@ -441,16 +441,41 @@ fn an_answer_for_another_command_is_an_error() {
 // ---------------------------------------------------------- poll rate ---
 
 #[test]
-fn poll_bytes_are_openrazers() {
-    for (hz, byte) in [(1000, 0x01), (500, 0x02), (125, 0x08)] {
+fn poll_bytes_are_1000_over_hz() {
+    // 01 02 08 are openrazer's. 04 read, written and timed on the Pro Click:
+    // captures/razer-pro-click-v2-vertical/2026-12-21-poll-*.txt
+    for (hz, byte) in [(1000, 0x01), (500, 0x02), (250, 0x04), (125, 0x08)] {
         assert_eq!(poll_byte(hz).unwrap(), byte, "{hz} Hz");
         assert_eq!(poll_hz(byte), Some(hz), "{byte:#04x}");
     }
 }
 
 #[test]
-fn two_fifty_hz_is_refused_until_its_byte_is_checked() {
-    assert!(poll_byte(250).is_err());
+fn every_advertised_rate_has_a_byte() {
+    for hz in REPORT_RATES {
+        let byte = poll_byte(hz).unwrap();
+        assert_eq!(poll_hz(byte), Some(hz), "{hz} Hz");
+    }
+}
+
+#[test]
+fn every_rate_with_a_byte_is_advertised() {
+    // A mouse set to a rate Piper can't offer can't be set back to it.
+    for byte in 0..=u8::MAX {
+        if let Some(hz) = poll_hz(byte) {
+            assert!(
+                REPORT_RATES.contains(&hz),
+                "{hz} Hz ({byte:#04x}) not in {REPORT_RATES:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_rate_with_no_byte_is_refused() {
+    for hz in [0, 333, 2000] {
+        assert!(poll_byte(hz).is_err(), "{hz} Hz");
+    }
 }
 
 #[test]

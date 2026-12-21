@@ -145,7 +145,7 @@ re-reads everything, so a half-applied commit shows as it is.
 - `Report::parse`: good CRC, bad CRC, `data_size` over 80
 - `decode_stages` on both captures: one stage at 1700; five, fifth active
 - `decode_effect`: the DeathAdder's static green, the Basilisk's spectrum
-- `poll_byte` / `poll_hz` both ways, 250 refused (see open questions)
+- `poll_byte` / `poll_hz` both ways
 - `set_effect` per `LedMode`, `set_stages` round-tripping `decode_stages`
 - `Model::from_entry`: both `.device` files, each key missing, bad LED list
 - `read_device` against a fake `Exchange` scripted from each capture:
@@ -253,7 +253,6 @@ LEDs never, without a `.device` file.
 | Does the DeathAdder take stage writes the same way? | `razer_stage_write_test.py` on it | DPI writes on it |
 | Does the DeathAdder take five stages? | write two, read back | `Stages=5` on it |
 | Does the DeathAdder check the transaction id? | `razer_tid_write_test.py` on it | the constant |
-| 250 Hz: byte `04`? | openrazer maps only 1000/500/125; write `04`, read back | `report_rates` |
 | Does `00/05` persist? It has no storage byte | set, replug, read | commit semantics |
 | Does the DeathAdder's logo show other colours? | static red, look | `ColorDepth` |
 | `00 28` in the DeathAdder's effect read | breathing write, read back | `decode_effect` |

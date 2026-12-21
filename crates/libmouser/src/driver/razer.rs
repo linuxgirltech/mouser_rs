@@ -13,7 +13,7 @@
 //!
 //! ```text
 //! 0      status          00 in a request
-//! 1      transaction id   wired mice ignore it; receivers need bit 7 clear
+//! 1      transaction id  wired mice ignore it; receivers need bit 7 clear
 //! 2..3   remaining packets, BE, 0
 //! 4      protocol type, 0
 //! 5      data size       args used
@@ -98,8 +98,7 @@ pub const EFFECT_SPECTRUM: u8 = 0x03;
 
 // ------------------------------------------------------------ capabilities ---
 
-/// openrazer maps these three; 250 untested.
-pub const REPORT_RATES: [u32; 3] = [125, 500, 1000];
+pub const REPORT_RATES: [u32; 4] = [125, 250, 500, 1000];
 
 pub const DPI_MIN: u32 = 100;
 /// Synapse steps by 50 on some mice. 100 until one is checked.
@@ -346,6 +345,7 @@ pub fn poll_byte(hz: u32) -> Result<u8> {
     match hz {
         1000 => Ok(0x01),
         500 => Ok(0x02),
+        250 => Ok(0x04),
         125 => Ok(0x08),
         _ => Err(Error::invalid(
             "ReportRate",
@@ -358,6 +358,7 @@ pub fn poll_hz(byte: u8) -> Option<u32> {
     match byte {
         0x01 => Some(1000),
         0x02 => Some(500),
+        0x04 => Some(250),
         0x08 => Some(125),
         _ => None,
     }
