@@ -68,8 +68,10 @@ impl DeviceIface {
             let mut guard = device.write_owned().await;
             let failed = match tokio::task::spawn_blocking(move || {
                 let result = guard.commit();
-                if result.is_err() {
-                    let _ = guard.reload();
+                if result.is_err()
+                    && let Err(e) = guard.reload()
+                {
+                    tracing::warn!(error = %e, "reload failed after a failed commit");
                 }
                 result
             })
@@ -85,10 +87,8 @@ impl DeviceIface {
                     true
                 }
             };
-            if failed {
-                if let Err(e) = DeviceIface::resync(&emitter).await {
-                    tracing::warn!(error = %e, "couldn't send Resync");
-                }
+            if failed && let Err(e) = DeviceIface::resync(&emitter).await {
+                tracing::warn!(error = %e, "couldn't send Resync");
             }
         });
         Ok(())
