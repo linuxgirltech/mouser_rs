@@ -273,22 +273,24 @@ fn a_request_over_eighty_args_is_an_error() {
 
 #[test]
 fn requests_encode_as_the_mice_accepted_them() {
+    // Captured with tid ff; all three mice answer 1f the same, and the
+    // receiver only takes 00..7f. The CRC doesn't cover byte 1.
     let cases: [(&str, Report, [u8; REPORT_LEN]); 6] = [
         (
             "firmware",
             get_firmware().unwrap(),
-            wire(&[0x00, 0xff, 0x00, 0x00, 0x00, 0x02, 0x00, 0x81], 0x83),
+            wire(&[0x00, 0x1f, 0x00, 0x00, 0x00, 0x02, 0x00, 0x81], 0x83),
         ),
         (
             "poll rate",
             get_poll_rate().unwrap(),
-            wire(&[0x00, 0xff, 0x00, 0x00, 0x00, 0x01, 0x00, 0x85], 0x84),
+            wire(&[0x00, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00, 0x85], 0x84),
         ),
         (
             "stages",
             get_stages(VARSTORE).unwrap(),
             wire(
-                &[0x00, 0xff, 0x00, 0x00, 0x00, 0x26, 0x04, 0x86, 0x01],
+                &[0x00, 0x1f, 0x00, 0x00, 0x00, 0x26, 0x04, 0x86, 0x01],
                 0xa5,
             ),
         ),
@@ -296,7 +298,7 @@ fn requests_encode_as_the_mice_accepted_them() {
             "logo brightness",
             get_brightness(0x04).unwrap(),
             wire(
-                &[0x00, 0xff, 0x00, 0x00, 0x00, 0x03, 0x0f, 0x84, 0x01, 0x04],
+                &[0x00, 0x1f, 0x00, 0x00, 0x00, 0x03, 0x0f, 0x84, 0x01, 0x04],
                 0x8d,
             ),
         ),
@@ -304,7 +306,7 @@ fn requests_encode_as_the_mice_accepted_them() {
             "logo effect",
             get_effect(0x04).unwrap(),
             wire(
-                &[0x00, 0xff, 0x00, 0x00, 0x00, 0x0c, 0x0f, 0x82, 0x01, 0x04],
+                &[0x00, 0x1f, 0x00, 0x00, 0x00, 0x0c, 0x0f, 0x82, 0x01, 0x04],
                 0x84,
             ),
         ),
@@ -312,7 +314,7 @@ fn requests_encode_as_the_mice_accepted_them() {
             "set 1000 Hz",
             set_poll_rate(1000).unwrap(),
             wire(
-                &[0x00, 0xff, 0x00, 0x00, 0x00, 0x01, 0x00, 0x05, 0x01],
+                &[0x00, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00, 0x05, 0x01],
                 0x05,
             ),
         ),
@@ -324,11 +326,19 @@ fn requests_encode_as_the_mice_accepted_them() {
 
 #[test]
 fn the_stage_write_the_basilisk_took_encodes_byte_for_byte() {
-    // Sent by razer_stage_write_test.py's restore, and stored.
-    let mut head = vec![0x00, 0xff, 0x00, 0x00, 0x00, 0x26, 0x04, 0x06];
+    // Sent by razer_stage_write_test.py's restore, and stored, with tid ff.
+    // The Basilisk ignores the tid on writes too (2026-12-18-tid-write.txt).
+    let mut head = vec![0x00, 0x1f, 0x00, 0x00, 0x00, 0x26, 0x04, 0x06];
     head.extend_from_slice(&BASILISK_STAGES);
     let request = set_stages(VARSTORE, &basilisk_stages()).unwrap();
     assert_eq!(request.to_bytes(), wire(&head, 0x24));
+}
+
+#[test]
+fn the_transaction_id_has_bit_7_clear() {
+    // The Pro Click's receiver times out any id from 80 up, at once; wired
+    // mice take all 256. captures/razer-pro-click-v2-vertical/2026-12-21-probe-receiver.txt
+    assert_eq!(TRANSACTION_ID & 0x80, 0, "{TRANSACTION_ID:#04x}");
 }
 
 #[test]
