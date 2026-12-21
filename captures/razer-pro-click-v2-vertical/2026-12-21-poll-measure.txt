@@ -1,0 +1,6 @@
+# 2026-12-21T21:21:24Z /dev/hidraw4 (iface 0), poll_measure.py: input report timestamps while moving, reads only
+# poll byte read as 04 (00/85) in 2026-12-21-probe-wired.txt; iface 0 ep_81 bInterval 1ms
+reports 2984, gaps while moving 2982
+interval median 3.999 ms, p10 3.979, p90 4.023
+=> about 250 Hz
+gap histogram (ms: count): {4: 2974, 8: 5, 12: 1, 16: 2}
