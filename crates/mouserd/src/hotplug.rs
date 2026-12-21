@@ -1,0 +1,167 @@
+//! udev add/remove, turned into objects on the bus.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::Context as _;
+use libmouser::ManagedDevice;
+use libmouser::enumerate::{HidrawNode, HotplugEvent, Monitor};
+use tokio::io::Interest;
+use tokio::io::unix::AsyncFd;
+use zbus::ObjectServer;
+use zbus::object_server::InterfaceRef;
+
+use crate::dbus::manager::Manager;
+use crate::dbus::tree;
+use crate::names;
+use crate::state::SharedState;
+
+pub(crate) struct Hotplug {
+    conn: zbus::Connection,
+    state: SharedState,
+    manager: InterfaceRef<Manager>,
+    // `Option` so it can move into spawn_blocking and come back.
+    ctx: Option<libmouser::Context>,
+    next_virtual: usize,
+}
+
+impl Hotplug {
+    pub(crate) async fn new(
+        conn: zbus::Connection,
+        state: SharedState,
+        ctx: libmouser::Context,
+        next_virtual: usize,
+    ) -> zbus::Result<Self> {
+        let manager = conn
+            .object_server()
+            .interface::<_, Manager>(names::MANAGER_PATH)
+            .await?;
+        Ok(Self {
+            conn,
+            state,
+            manager,
+            ctx: Some(ctx),
+            next_virtual,
+        })
+    }
+
+    async fn handle(&mut self, kind: HotplugEvent, node: HidrawNode) -> anyhow::Result<()> {
+        let changed = match kind {
+            HotplugEvent::Removed => self.removed(&node.devnode).await,
+            HotplugEvent::Added => self.added(node.devnode).await?,
+        };
+        if changed {
+            self.devices_changed().await;
+        }
+        Ok(())
+    }
+
+    /// Whether anything went.
+    async fn removed(&self, devnode: &Path) -> bool {
+        let gone = self.state.write().await.remove_devnode(devnode);
+        for reg in &gone {
+            if let Err(e) = tree::unexport(self.conn.object_server(), reg).await {
+                tracing::warn!(id = %reg.id, error = %e, "couldn't take down");
+            }
+        }
+        !gone.is_empty()
+    }
+
+    /// Whether anything came up. Err only if the probe panicked.
+    async fn added(&mut self, devnode: PathBuf) -> anyhow::Result<bool> {
+        // Enumeration may already have it.
+        let known = self
+            .state
+            .read()
+            .await
+            .iter()
+            .any(|r| r.devnode.as_deref() == Some(devnode.as_path()));
+        if known {
+            return Ok(false);
+        }
+
+        let mut ctx = self.ctx.take().expect("ctx is put back after every probe");
+        let (mut ctx, result, path) = tokio::task::spawn_blocking(move || {
+            let result = ctx.add_node(&devnode);
+            (ctx, result, devnode)
+        })
+        .await
+        .context("probe panicked")?;
+        libmouser::Context::log_probe(&path, result);
+        let devices = ctx.take_devices();
+        self.ctx = Some(ctx);
+
+        Ok(add_devices(
+            self.conn.object_server(),
+            &self.state,
+            devices,
+            &mut self.next_virtual,
+        )
+        .await
+            > 0)
+    }
+
+    async fn devices_changed(&self) {
+        let manager = self.manager.get().await;
+        if let Err(e) = manager.devices_changed(self.manager.signal_emitter()).await {
+            tracing::warn!(error = %e, "couldn't send PropertiesChanged for Devices");
+        }
+    }
+
+    pub(crate) async fn run(mut self, monitor: Monitor) -> anyhow::Result<()> {
+        // SAFETY: Monitor owns its udev socket, so the fd stays open and the same
+        // until the AsyncFd drops it
+        let mut fd = unsafe { AsyncFd::register_with_interest(monitor, Interest::READABLE) }
+            .map_err(|e| e.into_parts().1)
+            .context("registering the udev monitor")?;
+        loop {
+            let mut guard = fd
+                .readable_mut()
+                .await
+                .context("waiting on the udev monitor")?;
+
+            // Drain everything queued: AsyncFd is edge-triggered.
+            let mut events = Vec::new();
+            while let Some(event) = guard.get_inner_mut().poll_event() {
+                events.push(event);
+            }
+            guard.clear_ready();
+            drop(guard);
+
+            for (kind, node) in events {
+                self.handle(kind, node).await?;
+            }
+        }
+    }
+}
+
+/// Export each device and register it. Returns how many made it onto the bus.
+pub(crate) async fn add_devices(
+    server: &ObjectServer,
+    state: &SharedState,
+    devices: Vec<ManagedDevice>,
+    next_virtual: &mut usize,
+) -> usize {
+    let mut added = 0;
+    for device in devices {
+        let id = names::device_id(
+            device.device().devnode.as_deref(),
+            device.slot(),
+            *next_virtual,
+        );
+        *next_virtual += 1;
+        match tree::export(server, &id, device).await {
+            Ok(reg) => {
+                // Own statement, so the state lock is gone before unexport waits.
+                let old = state.write().await.insert(reg);
+                if let Some(old) = old
+                    && let Err(e) = tree::unexport(server, &old).await
+                {
+                    tracing::warn!(id = %old.id, error = %e, "couldn't take down the replaced device");
+                }
+                added += 1;
+            }
+            Err(e) => tracing::warn!(%id, error = %e, "couldn't export"),
+        }
+    }
+    added
+}
