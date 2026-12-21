@@ -152,11 +152,8 @@ pub(crate) async fn add_devices(
         match tree::export(server, &id, device).await {
             Ok(reg) => {
                 // Own statement, so the state lock is gone before unexport waits.
-                let old = state.write().await.insert(reg);
-                if let Some(old) = old
-                    && let Err(e) = tree::unexport(server, &old).await
-                {
-                    tracing::warn!(id = %old.id, error = %e, "couldn't take down the replaced device");
+                if let Some(old) = state.write().await.insert(reg) {
+                  tracing::warn!(id = %old.id, "replaced a stale registration");
                 }
                 added += 1;
             }
@@ -165,3 +162,7 @@ pub(crate) async fn add_devices(
     }
     added
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/hotplug.rs"]
+mod tests;

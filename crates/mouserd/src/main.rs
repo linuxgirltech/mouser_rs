@@ -94,7 +94,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
         ctx.probe_all()?;
     } else {
         for path in &args.device {
-            libmouser::Context::log_probe(path, ctx.add_node(path));
+            Context::log_probe(path, ctx.add_node(path));
         }
     }
     let devices = ctx.take_devices();

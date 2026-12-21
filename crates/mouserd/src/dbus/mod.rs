@@ -19,6 +19,10 @@ pub mod tree;
 #[path = "../../tests/unit/fixture.rs"]
 pub(crate) mod fixture;
 
+#[cfg(test)]
+#[path = "../../tests/unit/wire.rs"]
+mod wire;
+
 use zbus::fdo;
 
 /// libmouser's errors as D-Bus errors. A bad value or index is the
