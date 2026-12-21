@@ -55,6 +55,8 @@ pub const FEATURE_REPROG_CONTROLS_V4: u16 = 0x1b04;
 
 /// The HID++ collection's usage page. Compare exactly.
 const CONFIG_USAGE_PAGE: u16 = 0xff00;
+/// Bluetooth LE nodes carry HID++ here, long reports only.
+const BLE_CONFIG_USAGE_PAGE: u16 = 0xff43;
 
 // --------------------------------------------------- 0x0005 DeviceName ---
 //
@@ -1438,6 +1440,10 @@ impl HostState {
 pub struct Hidpp20<'a> {
     pub hidraw: &'a mut HidrawDevice,
     pub device_index: u8,
+    /// The node has no short report (0x10), only long (0x11): Bluetooth LE.
+    /// Short requests then go out long, same header and params, zero-padded.
+    /// A short report written there is dropped without an error.
+    pub long_only: bool,
 }
 
 impl<'a> Hidpp20<'a> {
@@ -1445,6 +1451,7 @@ impl<'a> Hidpp20<'a> {
         Self {
             hidraw,
             device_index,
+            long_only: false,
         }
     }
 
@@ -1456,6 +1463,7 @@ impl<'a> Hidpp20<'a> {
     /// back to ~15 ms. Three tries cover 1.5 s. A device error (CONNECT_FAIL
     /// from a receiver whose mouse is out of range) is an answer, not retried.
     pub fn wake(&mut self) -> Result<(u8, u8)> {
+        let learn = self.device_index == DEVICE_INDEX_WIRED;
         let ping = Message::short(
             self.device_index,
             PING_GET,
@@ -1463,12 +1471,16 @@ impl<'a> Hidpp20<'a> {
             &[0, 0, PING_DATA],
         )?;
         for _ in 0..3 {
-            match self.request(&ping) {
+            match self.exchange(&ping, learn) {
                 Ok(reply) if reply.params[2] == PING_DATA => {
+                    self.device_index = reply.device_index;
                     return Ok((reply.params[0], reply.params[1]));
                 }
                 Ok(_) => continue,
                 Err(Error::Timeout { .. }) => continue,
+                Err(Error::Hidpp10 { code: 0x09, .. }) => {
+                    todo!()
+                }
                 Err(err) => return Err(err),
             }
         }
@@ -1480,8 +1492,20 @@ impl<'a> Hidpp20<'a> {
 
     /// Skips notifications (wrong device index or function), up to a limit.
     pub fn request(&mut self, message: &Message) -> Result<Message> {
+        self.exchange(message, false)
+    }
+
+    fn exchange(&mut self, message: &Message, any_index: bool) -> Result<Message> {
         // Send the request
         let mut request = message.clone();
+        if self.long_only && request.report_id == REPORT_ID_SHORT {
+            request = Message::long(
+                request.device_index,
+                request.feature_index,
+                request.function >> 4,
+                &request.params,
+            )?;
+        }
         request.function =
             (request.function & Message::FUNCTION_MASK) | next_software_id(&NEXT_SOFTWARE_ID);
         self.hidraw.write_output_report(&request.to_bytes())?;
@@ -1497,11 +1521,24 @@ impl<'a> Hidpp20<'a> {
             let Ok(reply) = Message::from_bytes(&buf[..n]) else {
                 continue;
             };
-            // HID++, but not the answer to *our* request (a notification): skip it
-            if !Self::is_reply_to(&reply, &request) {
+            let matches = if any_index {
+                let mut seen = reply.clone();
+                seen.device_index = request.device_index;
+                Self::is_reply_to(&seen, &request)
+            } else {
+                Self::is_reply_to(&reply, &request)
+            };
+            if !matches {
                 continue;
             }
-            // Our answer. The device either said "error" or gave us a result
+            // 8f is the receiver answering for the mouse, not the mouse
+            if reply.feature_index == super::receiver::HIDPP10_ERROR {
+                return Err(Error::Hidpp10 {
+                    sub_id: request.feature_index,
+                    register: request.function & Message::FUNCTION_MASK,
+                    code: reply.params.get(1).copied().unwrap_or(0),
+                });
+            }
             if reply.is_error() {
                 return Err(Error::Hidpp {
                     feature_index: request.feature_index,
@@ -1534,17 +1571,18 @@ impl<'a> Hidpp20<'a> {
         }
     }
 
-    /// The G502 has two nodes with one vid/pid; only one has page `0xff00`
-    /// with report `0x10`.
-    pub fn speaks_hidpp(hidraw: &HidrawDevice) -> Result<bool> {
-        let descriptor = ReportDescriptor::parse(&hidraw.report_descriptor()?)?;
-        Ok(Self::is_hidpp_descriptor(&descriptor))
-    }
-
     /// The decision half of [`Hidpp20::speaks_hidpp`], apart from the ioctl
     /// so tests can feed it captured descriptors.
     pub fn is_hidpp_descriptor(descriptor: &ReportDescriptor) -> bool {
         descriptor.has_usage_page(CONFIG_USAGE_PAGE) && descriptor.has_report(REPORT_ID_SHORT)
+            || descriptor.has_usage_page(BLE_CONFIG_USAGE_PAGE)
+                && descriptor.has_report(REPORT_ID_LONG)
+    }
+
+    /// Whether a HID++ node declares the short report, 0x10. Where it
+    /// doesn't, set [`Hidpp20::long_only`].
+    pub fn has_short_reports(descriptor: &ReportDescriptor) -> bool {
+        descriptor.has_report(REPORT_ID_SHORT)
     }
 
     /// One `feature_index` lookup per field.
@@ -2052,11 +2090,13 @@ impl Hidpp20Driver {
     /// [`Hidpp20::describe`], claimed only if [`device_type_for_kind`] says
     /// it points. Errors, a timeout included, are the caller's to judge.
     pub fn claim(hidraw: &mut HidrawDevice, slot: Option<u8>) -> Result<Option<Unlisted>> {
-        if !Hidpp20::speaks_hidpp(hidraw)? {
+        let descriptor = ReportDescriptor::parse(&hidraw.report_descriptor()?)?;
+        if !Hidpp20::is_hidpp_descriptor(&descriptor) {
             return Ok(None);
-        };
+        }
         let device_index = slot.unwrap_or(DEVICE_INDEX_WIRED);
         let mut mouse = Hidpp20::new(hidraw, device_index);
+        mouse.long_only = !Hidpp20::has_short_reports(&descriptor);
         mouse.wake()?;
         Ok(mouse
             .describe()?
@@ -2081,7 +2121,8 @@ impl Driver for Hidpp20Driver {
     /// A mouse running from onboard memory gets its stored profiles; anything
     /// else gets the one synthetic profile from [`HostState::to_profile`].
     fn probe(&self, ctx: ProbeContext<'_>) -> Result<ProbeResult> {
-        if !Hidpp20::speaks_hidpp(ctx.hidraw)? {
+        let descriptor = ReportDescriptor::parse(&ctx.hidraw.report_descriptor()?)?;
+        if !Hidpp20::is_hidpp_descriptor(&descriptor) {
             return Err(Error::ProbeFailed {
                 driver: self.id().to_owned(),
                 message: "not the configuration interface".to_owned(),
@@ -2089,7 +2130,10 @@ impl Driver for Hidpp20Driver {
         }
         let device_index = ctx.slot.unwrap_or(DEVICE_INDEX_WIRED);
         let mut mouse = Hidpp20::new(ctx.hidraw, device_index);
+        mouse.long_only = !Hidpp20::has_short_reports(&descriptor);
         mouse.wake()?;
+        let device_index = mouse.device_index;
+        let long_only = mouse.long_only;
         let features = mouse.features()?;
         let state = mouse.read_state(&features)?;
         let (profiles, onboard) = match running_onboard(&mut mouse, &features)? {
@@ -2114,6 +2158,7 @@ impl Driver for Hidpp20Driver {
             features,
             state,
             onboard,
+            long_only,
         };
         Ok(ProbeResult {
             device,
@@ -2132,6 +2177,7 @@ pub struct Hidpp20Backend {
     /// them back to flash, never through 0x2201/0x8060: a live write there
     /// would be undone by the next DPI button press or profile switch.
     pub onboard: Option<OnboardState>,
+    pub long_only: bool,
 }
 
 /// One directory entry as last read or written.
@@ -2290,6 +2336,7 @@ impl DeviceBackend for Hidpp20Backend {
             let plan = onboard.plan(device)?;
             if plan != CommitPlan::default() {
                 let mut mouse = Hidpp20::new(hidraw, self.device_index);
+                mouse.long_only = self.long_only;
                 mouse.wake()?;
                 onboard.apply(&mut mouse, plan)?;
             }
@@ -2308,6 +2355,7 @@ impl DeviceBackend for Hidpp20Backend {
             return Err(Error::Unsupported("remapping buttons"));
         }
         let mut mouse = Hidpp20::new(hidraw, self.device_index);
+        mouse.long_only = self.long_only;
         mouse.wake()?;
         let active_profile = device
             .active_profile()
@@ -2342,6 +2390,7 @@ impl DeviceBackend for Hidpp20Backend {
     fn reload(&mut self, device: &mut Device, hidraw: &mut HidrawDevice) -> Result<()> {
         let device_index = self.device_index;
         let mut mouse = Hidpp20::new(hidraw, device_index);
+        mouse.long_only = self.long_only;
         mouse.wake()?;
         let state = mouse.read_state(&self.features)?;
         let (profiles, onboard) = match running_onboard(&mut mouse, &self.features)? {

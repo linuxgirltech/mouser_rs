@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use libmouser::descriptor::ReportDescriptor;
 use libmouser::driver::ProbeContext;
@@ -47,10 +47,14 @@ fn report_descriptor(syspath: &Path) -> Option<Vec<u8>> {
     std::fs::read(syspath.join("device/report_descriptor")).ok()
 }
 
-/// `06 00 ff` (vendor page 0xFF00) and `85 10` (report 0x10). The boot-mouse node has neither.
+/// By the bytes, not through the parser: the tests asserting with this are
+/// checking `is_hidpp_descriptor`, so it can't be the oracle. `06 00 ff`
+/// (page 0xff00) with `85 10` (report 0x10), or Bluetooth LE's `06 43 ff`
+/// with `85 11`. The boot-mouse node has neither.
 fn speaks_hidpp(descriptor: &[u8]) -> bool {
     let has = |needle: &[u8]| descriptor.windows(needle.len()).any(|w| w == needle);
-    has(&[0x06, 0x00, 0xff]) && has(&[0x85, 0x10])
+    (has(&[0x06, 0x00, 0xff]) && has(&[0x85, 0x10]))
+        || (has(&[0x06, 0x43, 0xff]) && has(&[0x85, 0x11]))
 }
 
 /// Every USB node belonging to `vendor:product`, from sysfs, so the ones the
@@ -623,6 +627,25 @@ fn hidpp_targets() -> Vec<Target> {
     targets
 }
 
+/// Whether the node's descriptor has `85 10`, the short HID++ report. By the
+/// bytes, as `speaks_hidpp` is. A Bluetooth LE mouse has only `85 11`, and
+/// drops a short report without an error. A descriptor that can't be read
+/// counts as having it, as every node did before Bluetooth.
+fn has_short_report(dev: &HidrawDevice) -> bool {
+    match dev.report_descriptor() {
+        Ok(d) => d.windows(2).any(|w| w == [0x85, 0x10]),
+        Err(_) => true,
+    }
+}
+
+/// `Hidpp20` on a node, long-only where the node has no short report.
+fn hidpp_on(dev: &mut HidrawDevice, index: u8) -> Hidpp20<'_> {
+    let long_only = !has_short_report(dev);
+    let mut hidpp = Hidpp20::new(dev, index);
+    hidpp.long_only = long_only;
+    hidpp
+}
+
 /// Ping `index` until it answers. A Bolt mouse dozes after about 2 s idle
 /// and then takes 520-570 ms over its first request (measured on the MX
 /// Master 3S), past `REQUEST_TIMEOUT`; the ping after that takes ~15 ms.
@@ -630,7 +653,7 @@ fn hidpp_targets() -> Vec<Target> {
 /// long enough to drop it) gets HID++ 1.0 error 4, CONNECT_FAIL, at once;
 /// give it a moment and retry.
 fn wake(dev: &mut HidrawDevice, index: u8, path: &Path) -> libmouser::Result<Message> {
-    let mut hidpp = Hidpp20::new(dev, index);
+    let mut hidpp = hidpp_on(dev, index);
     let ping = Message::short(index, 0x00, 1, &[0x00, 0x00, 0x5a]).unwrap();
     let mut result = hidpp.request(&ping);
     for _ in 0..2 {
@@ -638,7 +661,7 @@ fn wake(dev: &mut HidrawDevice, index: u8, path: &Path) -> libmouser::Result<Mes
             Err(Error::Timeout { .. }) => {
                 println!("// {} index {index}: timed out, retrying", path.display());
             }
-            Err(Error::Hidpp { code: 4, .. }) => {
+            Err(Error::Hidpp10 { code: 4, .. }) => {
                 println!(
                     "// {} index {index}: not linked yet, retrying",
                     path.display()
@@ -716,8 +739,12 @@ fn literal(name: &str, bytes: &[u8]) -> String {
 /// drops a reply whose index differs from the one it sent.
 fn reply_device_index(dev: &mut HidrawDevice) -> Option<u8> {
     const PING: u8 = 0x5a;
-    dev.write_output_report(&[0x10, DEVICE_INDEX_WIRED, 0x00, 0x1a, 0x00, 0x00, PING])
-        .expect("write the ping");
+    let mut ping = vec![0x10, DEVICE_INDEX_WIRED, 0x00, 0x1a, 0x00, 0x00, PING];
+    if !has_short_report(dev) {
+        ping[0] = 0x11;
+        ping.resize(20, 0);
+    }
+    dev.write_output_report(&ping).expect("write the ping");
     let mut buf = [0u8; 20];
     for _ in 0..1024 {
         let n = match dev.read_input_report_timeout(&mut buf, Duration::from_secs(2)) {
@@ -760,7 +787,7 @@ fn capture_dpi_and_report_rate_from_every_hidpp_mouse() {
             path.display()
         );
         let mut dev = open_awake(&path, index, &slug);
-        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let mut hidpp = hidpp_on(&mut dev, index);
 
         let dpi = hidpp.feature_index(FEATURE_ADJUSTABLE_DPI).unwrap();
         let rate = hidpp.feature_index(FEATURE_REPORT_RATE).unwrap();
@@ -807,7 +834,7 @@ fn capture_device_name_and_kind_from_every_hidpp_mouse() {
             path.display()
         );
         let mut dev = open_awake(&path, index, &slug);
-        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let mut hidpp = hidpp_on(&mut dev, index);
         let Some(f) = hidpp.feature_index(0x0005).unwrap() else {
             println!("// no DeviceName");
             continue;
@@ -912,7 +939,7 @@ fn capture_what_identifies_the_mouse_in_each_receiver_slot() {
             continue;
         }
         let mut dev = open_awake(&path, index, &slug);
-        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let mut hidpp = hidpp_on(&mut dev, index);
         let Some(f) = hidpp.feature_index(FEATURE_DEVICE_FW_VERSION).unwrap() else {
             println!("// {slug}: no 0x0003");
             continue;
@@ -930,7 +957,7 @@ fn report_the_onboard_mode_of_every_hidpp_mouse() {
     let _guard = hidpp_lock();
     for Target { slug, path, index } in hidpp_targets() {
         let mut dev = open_awake(&path, index, &slug);
-        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let mut hidpp = hidpp_on(&mut dev, index);
         let Some(f) = hidpp.feature_index(FEATURE_ONBOARD_PROFILES).unwrap() else {
             println!("{slug}: no OnboardProfiles, so 0x2201/0x8060 own the settings");
             continue;
@@ -953,7 +980,7 @@ fn set_sensor_dpi_takes_effect_and_restores() {
     let _guard = hidpp_lock();
     for Target { slug, path, index } in hidpp_targets() {
         let mut dev = open_awake(&path, index, &slug);
-        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let mut hidpp = hidpp_on(&mut dev, index);
         let Some(f) = hidpp.feature_index(FEATURE_ADJUSTABLE_DPI).unwrap() else {
             println!("{slug}: no AdjustableDpi");
             continue;
@@ -1009,7 +1036,7 @@ fn set_report_rate_in_the_current_mode() {
     let _guard = hidpp_lock();
     for Target { slug, path, index } in hidpp_targets() {
         let mut dev = open_awake(&path, index, &slug);
-        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let mut hidpp = hidpp_on(&mut dev, index);
         let Some(f) = hidpp.feature_index(FEATURE_REPORT_RATE).unwrap() else {
             println!("{slug}: no ReportRate");
             continue;
@@ -3350,7 +3377,7 @@ fn list_every_feature_each_hidpp_mouse_implements() {
             path.display()
         );
         let mut dev = open_awake(&path, index, &slug);
-        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let mut hidpp = hidpp_on(&mut dev, index);
         let set = hidpp
             .feature_index(0x0001)
             .unwrap()
@@ -3387,7 +3414,7 @@ fn capture_onboard_profiles_description_from_every_hidpp_mouse() {
             path.display()
         );
         let mut dev = open_awake(&path, index, &slug);
-        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let mut hidpp = hidpp_on(&mut dev, index);
         let Some(f) = hidpp.feature_index(0x8100).unwrap() else {
             println!("// no OnboardProfiles");
             continue;
@@ -3499,7 +3526,7 @@ fn capture_onboard_sectors_from_every_hidpp_mouse() {
             path.display()
         );
         let mut dev = open_awake(&path, index, &slug);
-        let mut hidpp = Hidpp20::new(&mut dev, index);
+        let mut hidpp = hidpp_on(&mut dev, index);
         let Some(f) = hidpp.feature_index(FEATURE_ONBOARD_PROFILES).unwrap() else {
             println!("// no OnboardProfiles");
             continue;
@@ -4490,4 +4517,422 @@ fn restore_g903_sector_1() {
         .set_current_profile(f, G903_RUNNING_SECTOR)
         .expect("reselect it");
     println!("sector 1 restored, read back and reselected");
+}
+
+// ============================================ host-mode commit, any HID++ ==
+//
+// Everything plugged in, by cable, receiver slot or dj child, through the
+// path mouserd uses: probe_all, stage, commit, reload. Host mode only: there
+// commit writes RAM through 0x2201 and 0x8060, so the worst a failure leaves
+// is a mouse at the wrong DPI until the next commit or power cycle. A mouse
+// in onboard mode would have commit write its flash, so it's left out.
+
+/// Every HID++ mouse plugged in whose commit takes the host path, as
+/// indices into `ctx.devices()`, after a `probe_all`. Decided the way
+/// `running_onboard` decides: no 0x8100, or 0x8100 in host mode. A device
+/// that can't be matched to a mouse that answered is left out too.
+fn host_mode_hidpp_mice(ctx: &mut Context) -> Vec<usize> {
+    let mut host = Vec::new();
+    for Target { slug, path, index } in hidpp_targets() {
+        let mut dev = open_awake(&path, index, &slug);
+        let mut hidpp = hidpp_on(&mut dev, index);
+        let mode = match hidpp.feature_index(FEATURE_ONBOARD_PROFILES) {
+            Ok(None) => "no 0x8100",
+            Ok(Some(f)) => match hidpp.onboard_mode(f) {
+                Ok(OnboardMode::Host) => "0x8100 in host mode",
+                Ok(other) => {
+                    println!("// {slug}: {other:?}, left out");
+                    continue;
+                }
+                Err(err) => {
+                    println!("// {slug}: can't read 0x8100's mode ({err}), left out");
+                    continue;
+                }
+            },
+            Err(err) => {
+                println!("// {slug}: can't ask for 0x8100 ({err}), left out");
+                continue;
+            }
+        };
+        println!("// {slug}: {mode}");
+        host.push((path, index));
+    }
+
+    ctx.probe_all().expect("probe_all");
+    ctx.devices()
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.device().driver == "hidpp20")
+        .filter(|(_, d)| {
+            // A receiver slot has to match its slot; a node of its own has
+            // one mouse on it, whatever index reaches it.
+            let found = host.iter().any(|(path, index)| {
+                d.device().devnode.as_deref() == Some(path.as_path())
+                    && d.slot().is_none_or(|slot| slot == *index)
+            });
+            if !found {
+                println!(
+                    "// {}: not a host-mode mouse that answered, left out",
+                    d.device().name
+                );
+            }
+            found
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// The active profile's index and its active slot's.
+fn active_slot(mouse: &libmouser::ManagedDevice) -> Result<(u32, u32), String> {
+    let profile = mouse.device().active_profile().ok_or("no active profile")?;
+    let slot = profile
+        .resolutions
+        .iter()
+        .find(|r| r.is_active)
+        .ok_or("no active resolution")?;
+    Ok((profile.index, slot.index))
+}
+
+fn stage_dpi(mouse: &mut libmouser::ManagedDevice, dpi: u32) -> Result<(), String> {
+    let (profile, slot) = active_slot(mouse)?;
+    mouse
+        .device_mut()
+        .profile_mut(profile)
+        .and_then(|p| p.resolution_mut(slot))
+        .and_then(|r| r.set_dpi(Dpi::Single(dpi)))
+        .map_err(|err| format!("staging {dpi} DPI: {err}"))
+}
+
+/// The active slot's DPI as the mouse reports it: reloaded first, so it's
+/// the mouse's word and not what was staged.
+fn reloaded_dpi(mouse: &mut libmouser::ManagedDevice) -> Result<Dpi, String> {
+    mouse.reload().map_err(|err| format!("reload: {err}"))?;
+    let (profile, slot) = active_slot(mouse)?;
+    Ok(mouse.device().profiles[profile as usize].resolutions[slot as usize].dpi)
+}
+
+/// One mouse's DPI round trip: stage, commit, reload, then the same back.
+/// Puts the original back even when the change fails partway.
+fn dpi_round_trip(mouse: &mut libmouser::ManagedDevice) -> Result<String, String> {
+    let (profile, slot) = active_slot(mouse)?;
+    let resolution = &mouse.device().profiles[profile as usize].resolutions[slot as usize];
+    let Dpi::Single(original) = resolution.dpi else {
+        return Err("per-axis DPI; the host path sets one value".into());
+    };
+    let Some(target) = [800, 1600, 1000, 1200]
+        .into_iter()
+        .find(|&d| d != original && (resolution.dpis.is_empty() || resolution.dpis.contains(&d)))
+    else {
+        return Err(format!("no DPI to move to from {original}"));
+    };
+
+    let change = (|| {
+        stage_dpi(mouse, target)?;
+        mouse.commit().map_err(|err| format!("commit: {err}"))?;
+        if mouse.device().is_dirty() {
+            return Err("still dirty after commit".to_string());
+        }
+        match reloaded_dpi(mouse)? {
+            Dpi::Single(seen) if seen == target => Ok(()),
+            seen => Err(format!("committed {target}, reload saw {seen:?}")),
+        }
+    })();
+
+    // Back regardless, from a clean reload, so a failed change can't leave a
+    // staged value behind for this commit to trip on.
+    let restore = (|| {
+        mouse
+            .reload()
+            .map_err(|err| format!("reload before restoring: {err}"))?;
+        stage_dpi(mouse, original)?;
+        mouse.commit().map_err(|err| format!("commit: {err}"))?;
+        match reloaded_dpi(mouse)? {
+            Dpi::Single(seen) if seen == original => Ok(()),
+            seen => Err(format!("restored {original}, reload saw {seen:?}")),
+        }
+    })();
+
+    match (change, restore) {
+        (Ok(()), Ok(())) => Ok(format!("{original} -> {target} -> {original}")),
+        (Err(err), Ok(())) => Err(format!("{err} (put back at {original})")),
+        (change, Err(err)) => Err(format!(
+            "{}RESTORE FAILED, left off {original}: {err}",
+            change.err().map(|e| format!("{e}; ")).unwrap_or_default()
+        )),
+    }
+}
+
+#[test]
+#[ignore = "writes DPI to every host-mode HID++ mouse through commit, then puts it back"]
+fn every_host_mode_hidpp_mouse_commits_and_reloads_a_dpi_change() {
+    // Wakes everything first; a Bolt mouse that dozes off again is commit's
+    // and reload's to wake, as a_dozing_receiver_device_still_commits_and_reloads
+    // checks for the MX Master 3S.
+    let _guard = hidpp_lock();
+    let mut ctx =
+        Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices")).unwrap();
+    let mice = host_mode_hidpp_mice(&mut ctx);
+    assert!(!mice.is_empty(), "no host-mode HID++ mouse found");
+
+    let mut failed = Vec::new();
+    for i in mice {
+        let mouse = &mut ctx.devices_mut()[i];
+        let name = format!("{} (slot {:?})", mouse.device().name, mouse.slot());
+        let rates = mouse
+            .device()
+            .active_profile()
+            .map(|p| p.report_rates.clone())
+            .unwrap_or_default();
+        match dpi_round_trip(mouse) {
+            Ok(trip) => println!("{name}: {trip}; report rates {rates:?}"),
+            Err(err) => {
+                println!("{name}: FAILED: {err}");
+                failed.push(name);
+            }
+        }
+    }
+    assert!(failed.is_empty(), "failed on {failed:?}; reasons above");
+}
+
+#[test]
+#[ignore = "requires a host-mode HID++ mouse; stages a remap and a DPI change, commits neither"]
+fn a_host_mode_remap_is_refused_before_anything_is_sent() {
+    // The host path refuses a remap before it wakes the mouse. Staged with
+    // a DPI change: if the refusal came after the DPI write, the reload
+    // would show it.
+    let _guard = hidpp_lock();
+    let mut ctx =
+        Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices")).unwrap();
+    let mice = host_mode_hidpp_mice(&mut ctx);
+    assert!(!mice.is_empty(), "no host-mode HID++ mouse found");
+
+    let mut checked = 0;
+    let mut failed = Vec::new();
+    for i in mice {
+        let mouse = &mut ctx.devices_mut()[i];
+        let name = format!("{} (slot {:?})", mouse.device().name, mouse.slot());
+        let Ok((profile, slot)) = active_slot(mouse) else {
+            println!("{name}: no active slot, skipped");
+            continue;
+        };
+        let Dpi::Single(original) =
+            mouse.device().profiles[profile as usize].resolutions[slot as usize].dpi
+        else {
+            println!("{name}: per-axis DPI, skipped");
+            continue;
+        };
+
+        // The first button that takes some other plain button.
+        let p = mouse.device_mut().profile_mut(profile).unwrap();
+        let remapped = p.buttons.iter_mut().find_map(|b| {
+            let other = (1..=5)
+                .map(ButtonAction::Button)
+                .find(|a| *a != b.action && b.set_action(a.clone()).is_ok())?;
+            Some((b.index, other))
+        });
+        let Some((button, action)) = remapped else {
+            println!("{name}: no remappable button (no 0x1b04?), skipped");
+            continue;
+        };
+        let target = if original == 800 { 1600 } else { 800 };
+        if let Err(err) = stage_dpi(mouse, target) {
+            println!("{name}: {err}, skipped");
+            mouse.reload().expect("reload to drop the staged remap");
+            continue;
+        }
+        checked += 1;
+
+        let result = mouse.commit();
+        let seen = reloaded_dpi(mouse);
+        let outcome = match (&result, &seen) {
+            (Err(Error::Unsupported(_)), Ok(Dpi::Single(d))) if *d == original => Ok(()),
+            (Err(Error::Unsupported(_)), seen) => Err(format!("refused, but DPI now {seen:?}")),
+            (other, _) => Err(format!("commit gave {other:?}, not Unsupported")),
+        };
+        match outcome {
+            Ok(()) => println!(
+                "{name}: button {button} -> {action:?} with {target} DPI refused; still {original}"
+            ),
+            Err(err) => {
+                println!("{name}: FAILED: {err}");
+                failed.push(name);
+                // In case the DPI went through after all. Reloaded first: a
+                // remap still staged would get this commit refused too.
+                let _ = mouse
+                    .reload()
+                    .map_err(|err| err.to_string())
+                    .and_then(|()| stage_dpi(mouse, original))
+                    .and_then(|()| mouse.commit().map_err(|err| err.to_string()));
+            }
+        }
+    }
+    assert!(checked > 0, "no mouse had a remappable button to check");
+    assert!(failed.is_empty(), "failed on {failed:?}; reasons above");
+}
+
+#[test]
+#[ignore = "requires a Logitech device; only reads"]
+fn report_what_add_node_makes_of_every_logitech_node() {
+    // Read-only: probing asks, it doesn't set. A fresh Context per node, so
+    // each answer is that node's alone.
+    let _guard = hidpp_lock();
+    for node in enumerate().expect("enumerate") {
+        let Ok(dev) = HidrawDevice::open(&node.devnode) else {
+            continue;
+        };
+        let info = dev.info().clone();
+        drop(dev);
+        if info.vendor != 0x046d {
+            continue;
+        }
+        let hidpp = report_descriptor(&node.syspath).is_some_and(|d| speaks_hidpp(&d));
+        println!(
+            "{} {:?} {:04x}:{:04x} {:?}, HID++ collection: {hidpp}",
+            node.devnode.display(),
+            info.bus,
+            info.vendor,
+            info.product,
+            info.name
+        );
+        let mut ctx =
+            Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices")).unwrap();
+        match ctx.add_node(&node.devnode) {
+            Ok(indices) if indices.is_empty() => println!("  add_node: nothing usable"),
+            Ok(indices) => {
+                for i in indices {
+                    let d = &ctx.devices()[i];
+                    println!(
+                        "  add_node: {:?}, driver {}, slot {:?}",
+                        d.device().name,
+                        d.device().driver,
+                        d.slot()
+                    );
+                }
+            }
+            Err(err) => println!("  add_node: {err}"),
+        }
+    }
+}
+
+// ======================================= a sleeping Unifying mouse, timed ==
+//
+// Each time the MX Vertical and MX Master had dozed off, a ping got HID++ 1.0
+// error 9 at once and they had to be moved before they'd answer. Whether wake
+// should retry 9 depends on whether one ever turns into an answer on its own.
+
+/// What one raw ping got back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PingOutcome {
+    Answer { major: u8, minor: u8 },
+    Hidpp10Error(u8),
+    Nothing,
+}
+
+/// One mouse being pinged: its node, and what its pings have got so far.
+struct Pinged {
+    label: &'static str,
+    dev: HidrawDevice,
+    swid: u8,
+    last: Option<PingOutcome>,
+    tally: Vec<(PingOutcome, usize)>,
+    first_answer: Option<Duration>,
+}
+
+impl Pinged {
+    /// One raw ping at 0xff, waiting up to `wait` for its answer. Prints
+    /// the outcome when it differs from the last one.
+    fn ping(&mut self, since: Instant, wait: Duration) {
+        self.swid = self.swid % 15 + 1;
+        let function = 0x10 | self.swid;
+        let sent = since.elapsed();
+        self.dev
+            .write_output_report(&[0x10, DEVICE_INDEX_WIRED, 0x00, function, 0x00, 0x00, 0x5a])
+            .unwrap_or_else(|err| panic!("{}: write the ping: {err}", self.label));
+        let deadline = Instant::now() + wait;
+        let mut buf = [0u8; 20];
+        let mut outcome = PingOutcome::Nothing;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            let n = match self.dev.read_input_report_timeout(&mut buf, left) {
+                Ok(n) => n,
+                Err(Error::Timeout { .. }) => break,
+                Err(err) => panic!("{}: reading: {err}", self.label),
+            };
+            let r = &buf[..n];
+            if n < 7 || !matches!(r[0], 0x10 | 0x11) {
+                continue;
+            }
+            if r[2] == 0x00 && r[3] == function && r[6] == 0x5a {
+                outcome = PingOutcome::Answer {
+                    major: r[4],
+                    minor: r[5],
+                };
+                break;
+            }
+            if r[2] == 0x8f && r[3] == 0x00 && r[4] == function {
+                outcome = PingOutcome::Hidpp10Error(r[5]);
+                break;
+            }
+        }
+        if self.last.as_ref() != Some(&outcome) {
+            println!("{} +{:>5} ms: {outcome:?}", self.label, sent.as_millis());
+        }
+        if matches!(outcome, PingOutcome::Answer { .. }) && self.first_answer.is_none() {
+            self.first_answer = Some(sent);
+        }
+        match self.tally.iter_mut().find(|(o, _)| *o == outcome) {
+            Some((_, n)) => *n += 1,
+            None => self.tally.push((outcome.clone(), 1)),
+        }
+        self.last = Some(outcome);
+    }
+}
+
+#[test]
+#[ignore = "requires the Unifying mice asleep and left untouched; only reads"]
+fn measure_how_a_sleeping_unifying_mouse_answers_pings() {
+    // Measures, asserts nothing. An answer at +0 ms means it wasn't asleep.
+    // Both mice in turn from one thread, each pinged every 250 ms, so "+5 s"
+    // is the same moment for both. Not from two threads: two dj children of
+    // one receiver written at once, one write got EPIPE.
+    const ROUND: Duration = Duration::from_millis(250);
+    let _guard = hidpp_lock();
+    let mut mice: Vec<Pinged> = [("MX Vertical", 0x407b), ("MX Master", 0x4041)]
+        .into_iter()
+        .filter_map(|(label, product)| match hidpp_node(0x046d, product) {
+            Some(path) => Some(Pinged {
+                label,
+                dev: HidrawDevice::open(&path).expect("open"),
+                swid: 0,
+                last: None,
+                tally: Vec::new(),
+                first_answer: None,
+            }),
+            None => {
+                println!("{label}: no HID++ node for 046d:{product:04x}");
+                None
+            }
+        })
+        .collect();
+    assert!(!mice.is_empty(), "no Unifying mouse to measure");
+    let wait = ROUND / mice.len() as u32;
+    let since = Instant::now();
+    while since.elapsed() < Duration::from_secs(10) {
+        let round = Instant::now();
+        for mouse in &mut mice {
+            let turn = Instant::now();
+            mouse.ping(since, wait);
+            std::thread::sleep(wait.saturating_sub(turn.elapsed()));
+        }
+        std::thread::sleep(ROUND.saturating_sub(round.elapsed()));
+    }
+    for m in &mice {
+        println!(
+            "{}: {:?}; first answer {:?}",
+            m.label, m.tally, m.first_answer
+        );
+    }
 }

@@ -714,7 +714,14 @@ fn a_receiver_error_is_an_answer_and_not_retried() {
     let pings = device.join().unwrap();
 
     assert!(
-        matches!(result, Err(Error::Hidpp { code: 0x04, .. })),
+        matches!(
+            result,
+            Err(Error::Hidpp10 {
+                sub_id: 0x00,
+                register: 0x10,
+                code: 0x04
+            })
+        ),
         "{result:?}"
     );
     assert_eq!(pings, 1);
@@ -734,6 +741,486 @@ fn the_wired_index_is_pinged_too() {
 
     assert_eq!(device.join().unwrap(), 0xff);
     assert_eq!(version, (4, 2), "the G502's HID++ 4.2");
+}
+
+// ---------------------------------------------------- dj child nodes ---
+//
+// hid-logitech-dj gives each Unifying mouse a node of its own. Whatever
+// device index goes out on it, the reply carries the mouse's receiver slot.
+// So a node with no slot is pinged at 0xff and wake keeps the index the
+// reply came back with: 0xff on a wired mouse, the slot on a dj child.
+// Requests after that go out at the learned index, which the MX Vertical
+// answered on hardware too. A slot given by add_receiver is never relearned.
+
+/// The MX Vertical's own node, `046d:407b` under a Unifying receiver,
+/// answering `10 ff 00 1a 00 00 5a`: slot 1, HID++ 4.5, the ping byte back.
+const MX_VERTICAL_PING_REPLY: [u8; 20] = [
+    0x11, 0x01, 0x00, 0x1a, 0x04, 0x05, 0x5a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+];
+
+/// `report` as dj hands it back on a child's node: from `slot`.
+fn from_slot(slot: u8, mut report: Vec<u8>) -> Vec<u8> {
+    report[1] = slot;
+    report
+}
+
+/// The captured reply, answering `ping`: its software ID, nothing else changed.
+fn mx_vertical_ping_reply(ping: &[u8]) -> Vec<u8> {
+    let mut r = MX_VERTICAL_PING_REPLY.to_vec();
+    r[3] = ping[3];
+    r
+}
+
+#[test]
+fn a_dj_child_answers_the_wired_ping_from_its_slot_and_wake_keeps_it() {
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let ping = recv(&mouse);
+        mouse.send(&mx_vertical_ping_reply(&ping)).unwrap();
+        (ping, 1 + all_requests(&mouse, QUIET).len())
+    });
+    let mut hidpp = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED);
+    let version = hidpp.wake();
+    let (ping, pings) = device.join().unwrap();
+
+    assert_eq!(ping[..3], [0x10, 0xff, 0x00], "out at the wired index");
+    assert_eq!(ping[4..], [0x00, 0x00, 0x5a]);
+    assert_eq!(pings, 1, "the first reply answered it");
+    assert_eq!(version.unwrap(), (4, 5), "the MX Vertical's HID++ 4.5");
+    assert_eq!(hidpp.device_index, 0x01, "the slot the reply came from");
+}
+
+#[test]
+fn after_wake_a_dj_childs_requests_go_out_at_its_slot() {
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let ping = recv(&mouse);
+        mouse.send(&mx_vertical_ping_reply(&ping)).unwrap();
+        let get = recv(&mouse);
+        mouse
+            .send(&from_slot(0x01, reply(&get, &[0x0d, 0x00, 0x02])))
+            .unwrap();
+        get
+    });
+    let mut hidpp = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED);
+    hidpp.wake().unwrap();
+    let index = hidpp.feature_index(0x2201);
+    let get = device.join().unwrap();
+
+    assert_eq!(get[..3], [0x10, 0x01, 0x00], "getFeature, at slot 1");
+    assert_eq!(get[4..6], [0x22, 0x01]);
+    assert_eq!(index.unwrap(), Some(0x0d), "and its reply taken");
+}
+
+#[test]
+fn a_wired_mouse_stays_at_0xff_after_wake() {
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let ping = recv(&mouse);
+        mouse.send(&reply(&ping, &[0x04, 0x02, PING_DATA])).unwrap();
+    });
+    let mut hidpp = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED);
+    hidpp.wake().unwrap();
+    device.join().unwrap();
+
+    assert_eq!(hidpp.device_index, 0xff);
+}
+
+#[test]
+fn a_reply_from_another_slot_never_answers_a_slot_ping() {
+    // A Bolt node carries every paired mouse. Slot 2 answering someone
+    // else's ping isn't slot 1 waking up.
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        // Every ping answered from slot 2, until none comes for QUIET: a
+        // wake that takes one of these returns early, and this still ends.
+        mouse.set_read_timeout(Some(QUIET)).unwrap();
+        let mut buf = [0u8; 64];
+        let mut pings = 0;
+        while let Ok(n) = mouse.recv(&mut buf) {
+            pings += 1;
+            mouse
+                .send(&from_slot(0x02, reply(&buf[..n], &VERSION)))
+                .unwrap();
+        }
+        pings
+    });
+    let mut hidpp = Hidpp20::new(&mut node, SLOT);
+    let result = hidpp.wake();
+    let pings = device.join().unwrap();
+
+    assert!(matches!(result, Err(Error::Timeout { .. })), "{result:?}");
+    assert_eq!(pings, 3, "slot 2's replies were all passed over");
+    assert_eq!(hidpp.device_index, SLOT, "a given slot isn't relearned");
+}
+
+#[test]
+fn only_the_ping_reply_says_which_slot_a_dj_child_is() {
+    // A notification from the mouse can land first. It carries a device
+    // index too, but it isn't the answer to the ping.
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let ping = recv(&mouse);
+        mouse
+            .send(&from_slot(0x02, notification(0x04, 0x00).to_bytes()))
+            .unwrap();
+        mouse.send(&mx_vertical_ping_reply(&ping)).unwrap();
+        1 + all_requests(&mouse, QUIET).len()
+    });
+    let mut hidpp = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED);
+    let version = hidpp.wake();
+    let pings = device.join().unwrap();
+
+    assert_eq!(pings, 1, "the notification was taken for the ping's answer");
+    assert_eq!(version.unwrap(), (4, 5));
+    assert_eq!(hidpp.device_index, 0x01);
+}
+
+#[test]
+fn a_late_error_on_a_wired_node_is_not_the_pings_answer() {
+    // Learning the index lets any index through for the ping, nothing else:
+    // feature, function and software ID still have to match. Here a
+    // request that timed out gets its error after the ping has gone out.
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let ping = recv(&mouse);
+        // getFeature at 0xff, a software ID no request here went out with.
+        let earlier = [0x10, 0xff, 0x00, 0x00, 0x22, 0x01, 0x00];
+        mouse.send(&error_reply(&earlier, 0x05)).unwrap();
+        mouse.send(&reply(&ping, &[0x04, 0x02, PING_DATA])).unwrap();
+        1 + all_requests(&mouse, QUIET).len()
+    });
+    let mut hidpp = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED);
+    let version = hidpp.wake();
+    let pings = device.join().unwrap();
+
+    assert_eq!(
+        version.unwrap(),
+        (4, 2),
+        "the G502's ping answer, not the error"
+    );
+    assert_eq!(pings, 1);
+    assert_eq!(hidpp.device_index, 0xff);
+}
+
+#[test]
+fn a_dj_childs_receiver_error_is_an_answer_too() {
+    // Paired but out of reach: the receiver says so from the slot, as it
+    // does for add_receiver's slots. One ping, not three timeouts.
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let ping = recv(&mouse);
+        mouse
+            .send(&from_slot(0x01, receiver_error(&ping, 0x04)))
+            .unwrap();
+        1 + all_requests(&mouse, QUIET).len()
+    });
+    let result = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED).wake();
+    let pings = device.join().unwrap();
+
+    assert!(
+        matches!(result, Err(Error::Hidpp10 { code: 0x04, .. })),
+        "{result:?}"
+    );
+    assert_eq!(pings, 1);
+}
+
+// ------------------------------------------- Unifying error 9 (asleep) ---
+//
+// A Unifying receiver answers for a paired mouse whose radio is off with a
+// HID++ 1.0 error 9 (RESOURCE_ERROR), straight away. Measured on hardware,
+// pinging every 250 ms:
+//
+// - original MX Master (`4041`, slot 2): error 9 for four pings, then
+//   answering from 1125 ms on, untouched. Seen twice. Nothing in between.
+// - MX Vertical (`407b`, slot 1): error 9 for 40 pings over 10 s. Only
+//   moving it ends that.
+//
+// So error 9 is retried every 250 ms, eight pings in all, then given up.
+// Only the receiver's 1.0 error 9: in a 2.0 error, 9 is UNSUPPORTED, from the
+// mouse itself. Bolt's CONNECT_FAIL (4) stays unretried, as above.
+
+use std::time::Instant;
+
+/// The original MX Master's dj slot, from sysfs `HID_PHYS ...input2:2`.
+const MX_MASTER_SLOT: u8 = 0x02;
+
+const ERR_RESOURCE_ERROR: u8 = 0x09;
+
+/// Each ping until none comes for `quiet`, with when it arrived, answering
+/// the `n`th (from 0) with `answer(n, ping)`.
+fn pings_answered(
+    mouse: &UnixDatagram,
+    quiet: Duration,
+    answer: impl Fn(usize, &[u8]) -> Vec<u8>,
+) -> Vec<Instant> {
+    mouse.set_read_timeout(Some(quiet)).unwrap();
+    let mut seen = Vec::new();
+    let mut buf = [0u8; 64];
+    while let Ok(n) = mouse.recv(&mut buf) {
+        seen.push(Instant::now());
+        mouse.send(&answer(seen.len() - 1, &buf[..n])).unwrap();
+    }
+    seen
+}
+
+fn is_error_9<T: std::fmt::Debug>(result: &Result<T>) -> bool {
+    // The receiver answered, so 1.0, whatever the request was.
+    matches!(result, Err(Error::Hidpp10 { code: 0x09, .. }))
+}
+
+#[test]
+fn a_unifying_mouse_that_wakes_itself_answers_after_four_error_9s() {
+    // The MX Master's own numbers: four errors, the fifth ping answered.
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        pings_answered(&mouse, QUIET, |n, ping| match n {
+            0..=3 => from_slot(MX_MASTER_SLOT, receiver_error(ping, ERR_RESOURCE_ERROR)),
+            _ => from_slot(MX_MASTER_SLOT, reply(ping, &VERSION)),
+        })
+        .len()
+    });
+    let mut hidpp = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED);
+    let version = hidpp.wake();
+    let pings = device.join().unwrap();
+
+    assert_eq!(version.unwrap(), (4, 5), "the MX Master's HID++ 4.5");
+    assert_eq!(pings, 5, "four error 9s, then the answer, then nothing");
+    assert_eq!(hidpp.device_index, 0x02, "learned from the answer");
+}
+
+#[test]
+fn a_unifying_mouse_in_deep_sleep_is_given_up_on_after_eight_pings() {
+    // The MX Vertical: error 9 however long you wait.
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        pings_answered(&mouse, QUIET, |_, ping| {
+            from_slot(0x01, receiver_error(ping, ERR_RESOURCE_ERROR))
+        })
+    });
+    let result = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED).wake();
+    let pings = device.join().unwrap();
+
+    assert!(is_error_9(&result), "{result:?}");
+    assert_eq!(pings.len(), 8, "the first ping and seven retries");
+}
+
+#[test]
+fn error_9_retries_wait_a_quarter_second_each() {
+    // The error is back in about a millisecond, so without a pause eight
+    // pings would all be spent before the mouse could wake.
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        pings_answered(&mouse, QUIET, |_, ping| {
+            from_slot(0x01, receiver_error(ping, ERR_RESOURCE_ERROR))
+        })
+    });
+    let _ = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED).wake();
+    let pings = device.join().unwrap();
+
+    assert!(pings.len() > 1, "never retried, so no gaps to measure");
+    for (n, pair) in pings.windows(2).enumerate() {
+        let gap = pair[1] - pair[0];
+        assert!(
+            gap >= Duration::from_millis(240),
+            "ping {} came {gap:?} after the one before",
+            n + 1
+        );
+    }
+    let span = *pings.last().unwrap() - pings[0];
+    assert!(
+        span < Duration::from_millis(2500),
+        "eight pings took {span:?}, not about 1.75 s"
+    );
+}
+
+#[test]
+fn an_error_9_from_a_given_slot_is_retried_too() {
+    // add_receiver's case: slot known up front, not learned. Same receiver
+    // error, so the same retries.
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        pings_answered(&mouse, QUIET, |n, ping| match n {
+            0 => receiver_error(ping, ERR_RESOURCE_ERROR),
+            _ => reply(ping, &VERSION),
+        })
+        .len()
+    });
+    let version = Hidpp20::new(&mut node, SLOT).wake();
+    let pings = device.join().unwrap();
+
+    assert_eq!(version.unwrap(), (4, 5));
+    assert_eq!(pings, 2);
+}
+
+#[test]
+fn a_hidpp20_error_9_is_the_mouses_unsupported_and_not_retried() {
+    // ff, not 8f: the mouse itself answered, and 9 there is UNSUPPORTED.
+    // Asking again gets the same answer.
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        pings_answered(&mouse, QUIET, |_, ping| error_reply(ping, 0x09)).len()
+    });
+    let result = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED).wake();
+    let pings = device.join().unwrap();
+
+    assert!(
+        matches!(result, Err(Error::Hidpp { code: 0x09, .. })),
+        "{result:?}"
+    );
+    assert_eq!(pings, 1);
+}
+
+#[test]
+fn other_receiver_errors_are_still_not_retried() {
+    // Only 9 was measured as something that clears. INVALID_PARAM (0x0b)
+    // won't.
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        pings_answered(&mouse, QUIET, |_, ping| {
+            from_slot(0x01, receiver_error(ping, 0x0b))
+        })
+        .len()
+    });
+    let result = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED).wake();
+    let pings = device.join().unwrap();
+
+    assert!(
+        matches!(result, Err(Error::Hidpp10 { code: 0x0b, .. })),
+        "{result:?}"
+    );
+    assert_eq!(pings, 1);
+}
+
+// --------------------------------------------- long-only (Bluetooth LE) ---
+//
+// The MX Master 3 for Mac over Bluetooth declares report 0x11 only. Its
+// node took a long ping and answered it; a short one was accepted by the
+// write and never answered. So on a long_only node every request goes out
+// long: same header, same params, zero-padded to 20 bytes.
+
+/// The long ping as sent to the MX Master 3 for Mac's Bluetooth node (swid 0xa).
+const MX_MASTER_3_BLUETOOTH_PING: [u8; 20] = [
+    0x11, 0xff, 0x00, 0x1a, 0x00, 0x00, 0x5a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+];
+
+/// Its answer: from 0xff, HID++ 4.5, the ping byte back.
+const MX_MASTER_3_BLUETOOTH_PING_REPLY: [u8; 20] = [
+    0x11, 0xff, 0x00, 0x1a, 0x04, 0x05, 0x5a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+];
+
+/// The captured reply, answering `ping`: its software ID, nothing else changed.
+fn bluetooth_ping_reply(ping: &[u8]) -> Vec<u8> {
+    let mut r = MX_MASTER_3_BLUETOOTH_PING_REPLY.to_vec();
+    r[3] = ping[3];
+    r
+}
+
+#[test]
+fn a_long_only_node_is_pinged_with_a_long_report() {
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let ping = recv(&mouse);
+        mouse.send(&bluetooth_ping_reply(&ping)).unwrap();
+        (ping, 1 + all_requests(&mouse, QUIET).len())
+    });
+    let mut hidpp = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED);
+    hidpp.long_only = true;
+    let version = hidpp.wake();
+    let (ping, pings) = device.join().unwrap();
+
+    assert_eq!(ping.len(), 20, "long, not short: {ping:02x?}");
+    assert_eq!(ping[..3], MX_MASTER_3_BLUETOOTH_PING[..3]);
+    assert_eq!(ping[3] >> 4, 0x01, "getProtocolVersion");
+    assert_eq!(ping[4..], MX_MASTER_3_BLUETOOTH_PING[4..]);
+    assert_eq!(pings, 1, "the first ping was answered");
+    assert_eq!(version.unwrap(), (4, 5), "the MX Master 3's HID++ 4.5");
+    assert_eq!(hidpp.device_index, 0xff, "Bluetooth answers from 0xff");
+}
+
+#[test]
+fn a_long_only_node_gets_a_short_request_long_with_the_same_params() {
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let get = recv(&mouse);
+        mouse.send(&reply(&get, &[0x0d, 0x00, 0x02])).unwrap();
+        get
+    });
+    let mut hidpp = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED);
+    hidpp.long_only = true;
+    let index = hidpp.feature_index(0x2201);
+    let get = device.join().unwrap();
+
+    // getFeature(0x2201): 10 ff 00 0s 22 01 00 when short.
+    assert_eq!(get.len(), 20, "{get:02x?}");
+    assert_eq!(get[..3], [0x11, 0xff, 0x00]);
+    assert_eq!(get[3] >> 4, 0x00, "getFeature");
+    assert_eq!(
+        get[4..],
+        [0x22, 0x01, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    );
+    assert_eq!(index.unwrap(), Some(0x0d));
+}
+
+#[test]
+fn a_long_request_goes_out_unchanged_on_a_long_only_node() {
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let req = recv(&mouse);
+        mouse.send(&reply(&req, &[])).unwrap();
+        req
+    });
+    let mut hidpp = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED);
+    hidpp.long_only = true;
+    // memoryRead, sector 1 at offset 0x10: already long.
+    let read = Message::long(DEVICE_INDEX_WIRED, 0x0c, 0x05, &[0x00, 0x01, 0x00, 0x10]).unwrap();
+    hidpp.request(&read).unwrap();
+    let sent = device.join().unwrap();
+
+    let expected = read.to_bytes();
+    assert_eq!(sent.len(), 20);
+    assert_eq!(sent[..3], expected[..3]);
+    assert_eq!(sent[3] >> 4, 0x05);
+    assert_eq!(sent[4..], expected[4..]);
+}
+
+#[test]
+fn a_node_with_short_reports_still_gets_them_short() {
+    // The default: what every wired and receiver node has had all along.
+    let _serial = serial();
+    let (mut node, mouse) = fake_node();
+    let device = thread::spawn(move || {
+        let get = recv(&mouse);
+        mouse.send(&reply(&get, &[0x0d, 0x00, 0x02])).unwrap();
+        get
+    });
+    let mut hidpp = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED);
+    assert!(!hidpp.long_only, "off unless the descriptor says so");
+    hidpp.feature_index(0x2201).unwrap();
+    let get = device.join().unwrap();
+
+    assert_eq!(get.len(), 7, "{get:02x?}");
+    assert_eq!(get[..3], [0x10, 0xff, 0x00]);
+    assert_eq!(get[4..], [0x22, 0x01, 0x00]);
 }
 
 // ------------------------------------------------- 0x0005 DeviceName ---
@@ -2687,6 +3174,7 @@ mod onboard {
                 ..HostState::default()
             },
             onboard,
+            long_only: false,
         }
     }
 
