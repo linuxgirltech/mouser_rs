@@ -13,7 +13,7 @@
 //!
 //! ```text
 //! 0      status          00 in a request
-//! 1      transaction id  ignored by both mice we have; send TRANSACTION_ID
+//! 1      transaction id   wired mice ignore it; receivers need bit 7 clear
 //! 2..3   remaining packets, BE, 0
 //! 4      protocol type, 0
 //! 5      data size       args used
@@ -59,7 +59,7 @@ pub const VENDOR_RAZER: u16 = 0x1532;
 pub const REPORT_LEN: usize = 90;
 pub const ARGS_LEN: usize = 80;
 
-/// Both mice ignore it, on reads and writes. openrazer's fallback.
+/// Wired mice ignore it, the Pro Click receiver refuses bit 7 set.
 pub const TRANSACTION_ID: u8 = 0x1f;
 
 pub const NOSTORE: u8 = 0x00;

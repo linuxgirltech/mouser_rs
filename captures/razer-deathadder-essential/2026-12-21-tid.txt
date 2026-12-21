@@ -1,0 +1,43 @@
+# 2026-12-21T21:31:34Z /dev/hidraw4 (iface 0), wired (1532:0098), serial masked, reads only
+# run 1: razer_probe.py --tid 1f
+firmware                 ok             tid=1f cmd=00/81 crc=ok len= 2 [01 00]
+serial                   ok             tid=1f cmd=00/82 crc=ok len=22 [58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 00 00 00 00 00 00 00]
+device mode              ok             tid=1f cmd=00/84 crc=ok len= 2 [00 00]
+poll rate                ok             tid=1f cmd=00/85 crc=ok len= 1 [01]
+dpi xy (live)            ok             tid=1f cmd=04/85 crc=ok len= 7 [00 06 a4 06 a4 00 00]
+dpi xy (stored)          ok             tid=1f cmd=04/85 crc=ok len= 7 [01 06 a4 06 a4 00 00]
+dpi stages               ok             tid=1f cmd=04/86 crc=ok len=38 [01 01 01 01 06 a4 06 a4 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00]
+logo brightness (ext)    ok             tid=1f cmd=0f/84 crc=ok len= 3 [01 04 ff]
+logo effect (ext)        ok             tid=1f cmd=0f/82 crc=ok len=12 [00 04 01 00 28 01 00 ff 00 00 00 00]
+logo brightness (std)    not supported  tid=1f cmd=03/83 crc=ok len= 3 [01 04 00]
+profile count            ok             tid=1f cmd=05/8a crc=ok len= 0 []
+wheel brightness (ext)   failure        tid=1f cmd=0f/84 crc=ok len= 3 [01 01 00]
+wheel effect (ext)       failure        tid=1f cmd=0f/82 crc=ok len=12 [01 01 00 00 00 00 00 00 00 00 00 00]
+matrix brightness (ext)  failure        tid=1f cmd=0f/84 crc=ok len= 3 [01 00 00]
+matrix effect (ext)      ok             tid=1f cmd=0f/82 crc=ok len=12 [00 04 01 00 28 01 00 ff 00 00 00 00]
+scroll mode              not supported  tid=1f cmd=02/94 crc=ok len= 2 [01 00]
+scroll acceleration      not supported  tid=1f cmd=02/96 crc=ok len= 2 [01 00]
+scroll smart reel        not supported  tid=1f cmd=02/97 crc=ok len= 2 [01 00]
+# run 2: razer_probe.py, each row's own tid (ff, 3f for class 0f), for comparison
+firmware                 ok             tid=ff cmd=00/81 crc=ok len= 2 [01 00]
+serial                   ok             tid=ff cmd=00/82 crc=ok len=22 [58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 00 00 00 00 00 00 00]
+device mode              ok             tid=ff cmd=00/84 crc=ok len= 2 [00 00]
+poll rate                ok             tid=ff cmd=00/85 crc=ok len= 1 [01]
+dpi xy (live)            ok             tid=ff cmd=04/85 crc=ok len= 7 [00 06 a4 06 a4 00 00]
+dpi xy (stored)          ok             tid=ff cmd=04/85 crc=ok len= 7 [01 06 a4 06 a4 00 00]
+dpi stages               ok             tid=ff cmd=04/86 crc=ok len=38 [01 01 01 01 06 a4 06 a4 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00]
+logo brightness (ext)    ok             tid=3f cmd=0f/84 crc=ok len= 3 [01 04 ff]
+logo effect (ext)        ok             tid=3f cmd=0f/82 crc=ok len=12 [00 04 01 00 28 01 00 ff 00 00 00 00]
+logo brightness (std)    not supported  tid=ff cmd=03/83 crc=ok len= 3 [01 04 00]
+profile count            ok             tid=ff cmd=05/8a crc=ok len= 0 []
+wheel brightness (ext)   failure        tid=3f cmd=0f/84 crc=ok len= 3 [01 01 00]
+wheel effect (ext)       failure        tid=3f cmd=0f/82 crc=ok len=12 [01 01 00 00 00 00 00 00 00 00 00 00]
+matrix brightness (ext)  failure        tid=3f cmd=0f/84 crc=ok len= 3 [01 00 00]
+matrix effect (ext)      ok             tid=3f cmd=0f/82 crc=ok len=12 [00 04 01 00 28 01 00 ff 00 00 00 00]
+scroll mode              not supported  tid=ff cmd=02/94 crc=ok len= 2 [01 00]
+scroll acceleration      not supported  tid=ff cmd=02/96 crc=ok len= 2 [01 00]
+scroll smart reel        not supported  tid=ff cmd=02/97 crc=ok len= 2 [01 00]
+# tid_sweep.py: 00/81 under every tid 00..ff
+ok       fw=[01 00]  256 tids  echo=same  polls max 1  ms max 1.8
+    00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 1e 1f 20 21 22 23 24 25 26 27 28 29 2a 2b 2c 2d 2e 2f 30 31 32 33 34 35 36 37 38 39 3a 3b 3c 3d 3e 3f 40 41 42 43 44 45 46 47 48 49 4a 4b 4c 4d 4e 4f 50 51 52 53 54 55 56 57 58 59 5a 5b 5c 5d 5e 5f 60 61 62 63 64 65 66 67 68 69 6a 6b 6c 6d 6e 6f 70 71 72 73 74 75 76 77 78 79 7a 7b 7c 7d 7e 7f 80 81 82 83 84 85 86 87 88 89 8a 8b 8c 8d 8e 8f 90 91 92 93 94 95 96 97 98 99 9a 9b 9c 9d 9e 9f a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 ba bb bc bd be bf c0 c1 c2 c3 c4 c5 c6 c7 c8 c9 ca cb cc cd ce cf d0 d1 d2 d3 d4 d5 d6 d7 d8 d9 da db dc dd de df e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 ea eb ec ed ee ef f0 f1 f2 f3 f4 f5 f6 f7 f8 f9 fa fb fc fd fe ff
+# run 2 matches 2026-12-17-probe.txt row for row; the rows after 'profile count' are new to the probe since then
