@@ -15,6 +15,7 @@ use libmouser::{Device, ManagedDevice};
 use zbus::OwnedObjectPath;
 use zbus::object_server::ObjectServer;
 
+use crate::names;
 use crate::state::Registration;
 
 /// Every path one device exports. Worked out from its id and shape alone,
@@ -38,12 +39,48 @@ impl Tree {
     /// Paths come from [`crate::names`]. Fails only if `id` isn't a valid
     /// path element, which [`crate::names::device_id`] rules out.
     pub fn new(id: &str, device: &Device) -> zbus::Result<Self> {
-        todo!()
+        let profiles = device
+            .profiles
+            .iter()
+            .map(|profile| {
+                let p = profile.index;
+                let path = Self::object_path(names::profile_path(id, p))?;
+                let resolutions = profile
+                    .resolutions
+                    .iter()
+                    .map(|r| Self::object_path(names::resolution_path(id, p, r.index)))
+                    .collect::<zbus::Result<Vec<_>>>()?;
+                let buttons = profile
+                    .buttons
+                    .iter()
+                    .map(|b| Self::object_path(names::button_path(id, p, b.index)))
+                    .collect::<zbus::Result<Vec<_>>>()?;
+                let leds = profile
+                    .leds
+                    .iter()
+                    .map(|l| Self::object_path(names::led_path(id, p, l.index)))
+                    .collect::<zbus::Result<Vec<_>>>()?;
+                Ok(ProfileTree {
+                    index: p,
+                    path,
+                    resolutions,
+                    buttons,
+                    leds,
+                })
+            })
+            .collect::<zbus::Result<Vec<_>>>()?;
+        let device = Self::object_path(names::device_path(id))?;
+
+        Ok(Tree { device, profiles })
+    }
+
+    fn object_path(s: String) -> zbus::Result<OwnedObjectPath> {
+        OwnedObjectPath::try_from(s)
     }
 
     /// The `ao` for `Device.Profiles`, in profile order.
     pub fn profile_paths(&self) -> Vec<OwnedObjectPath> {
-        todo!()
+        self.profiles.iter().map(|p| p.path.clone()).collect()
     }
 }
 
