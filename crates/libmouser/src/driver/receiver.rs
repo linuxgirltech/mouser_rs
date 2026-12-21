@@ -65,7 +65,10 @@ pub const ERR_INVALID_PARAM: u8 = 0x0b;
 /// Paired, but no radio link right now (asleep, or not reconnected yet).
 /// Comes back when talking to the device in the slot, not from registers.
 pub const ERR_CONNECT_FAIL: u8 = 0x04;
-/// Nothing paired at that index. The 2.0 ping to an empty slot gets this.
+/// Nothing paired at that index: a 2.0 ping to an empty slot gets this.
+/// Unifying also gives it, at once, for a paired mouse whose radio is off,
+/// where a Bolt says [`ERR_CONNECT_FAIL`]. Some wake by themselves (the
+/// original MX Master, after about 1 s), so [`Hidpp20::wake`] retries it.
 pub const ERR_RESOURCE_ERROR: u8 = 0x09;
 
 pub const FIRST_SLOT: u8 = 1;

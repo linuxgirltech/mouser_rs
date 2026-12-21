@@ -1,11 +1,16 @@
 //! Logitech HID++ 2.0. Reference: <https://lekensteyn.nl/files/logitech/>
 //!
 //! `[report_id, device_index, feature_index, function|swid, ..params]`, padded.
-//! Short is report `0x10` (7 bytes), long is `0x11` (20 bytes).
+//! Short is report `0x10` (7 bytes), long is `0x11` (20 bytes). Bluetooth LE
+//! nodes have only the long one; see [`Hidpp20::long_only`].
 //!
 //! The software ID must be non-zero; zero marks unsolicited notifications.
-//! `feature_index` `0x8f` (1.0) or `0xff` (2.0) in a reply means error.
-//! `device_index` is `0xff` wired, `0x01`..`0x06` behind a receiver.
+//! `feature_index` `0xff` in a reply is the device's own error
+//! ([`Error::Hidpp`]); `0x8f` is a HID++ 1.0 error from a receiver answering
+//! for it ([`Error::Hidpp10`]).
+//! `device_index` is `0xff` wired or Bluetooth, `0x01`..`0x06` behind a
+//! receiver. A Unifying mouse's own node (hid-logitech-dj) answers from its
+//! slot whatever index went out.
 //!
 //! Features are addressed by per-device index. Ask the root feature (index 0,
 //! function 0) for an ID's index; 0 back means unsupported.
@@ -31,7 +36,9 @@ pub const REPORT_ID_LONG: u8 = 0x11;
 pub const SHORT_LEN: usize = 7;
 pub const LONG_LEN: usize = 20;
 
-/// Directly wired over USB; receivers use 0x01 to 0x06.
+/// Wired USB and Bluetooth; receivers use 0x01 to 0x06. Also what a node
+/// with no known slot is pinged at: a dj child answers from its slot, and
+/// [`Hidpp20::wake`] keeps that.
 pub const DEVICE_INDEX_WIRED: u8 = 0xff;
 
 /// Feature IDs a mouse driver needs first.
@@ -133,8 +140,10 @@ pub const RATE_GET: u8 = 0x01;
 /// `INVALID_ARGUMENT`; it only works in host mode (0x8100).
 pub const RATE_SET: u8 = 0x02;
 
-/// Wired answers in about 1 ms, but a sleeping receiver device can take
-/// hundreds. Sized for the slow case; it only matters when no reply is coming.
+/// Wired answers in about 1 ms. A dozing wireless mouse takes 0.5-1 s over
+/// its first request (MX Master 3S on Bolt, MX Vertical on Unifying), which
+/// can run past this; [`Hidpp20::wake`] retries rather than this waiting it
+/// out. Only matters when no reply is coming.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Root feature function 1, getProtocolVersion: `[0, 0, ping] -> [major,
@@ -154,6 +163,18 @@ const MAX_SKIPPED_REPORTS: usize = 1024;
 /// process: a `Hidpp20` is built per call, so a per-instance counter would
 /// restart at the same ID and meet its own late replies.
 static NEXT_SOFTWARE_ID: AtomicU8 = AtomicU8::new(0);
+
+/// Unanswered pings before [`Hidpp20::wake`] gives up. Three cover a doze of
+/// up to 1.5 s.
+pub const WAKE_TIMEOUTS: u32 = 3;
+/// Receiver error 9s before [`Hidpp20::wake`] gives up on a sleeping mouse.
+/// The original MX Master gave four, then woke by itself; this is about
+/// double. The MX Vertical in deep sleep gives them until it's moved.
+pub const WAKE_UNREACHABLE_PINGS: u32 = 8;
+
+/// Pause after an error 9. It comes back in about 1 ms, so without one every
+/// ping is spent before the mouse can wake. The spacing it was measured at.
+pub const UNREACHABLE_RETRY_INTERVAL: Duration = Duration::from_millis(250);
 
 /// The next software ID from `counter`, rotating through `1..=15` so each
 /// value comes round once per 15 calls. A reply that arrives after its
@@ -176,7 +197,8 @@ pub struct Message {
 }
 
 impl Message {
-    /// Identifies our traffic in replies. Must be non-zero.
+    /// Stands in until [`Hidpp20::request`] swaps in one from the rotation.
+    /// Must be non-zero.
     pub const SOFTWARE_ID: u8 = 0x0a;
     /// The function half of `function`; the low nibble is the software ID
     pub const FUNCTION_MASK: u8 = 0xf0;
@@ -311,7 +333,7 @@ impl Message {
 // G-series mice keep their settings in flash, one profile per sector:
 // resolutions, report rate, buttons, LEDs. The mouse runs from those unless
 // switched to host mode. Profile N lives at sector N; 0x0000 is the profile
-// directory, 0x01xx are the read-only factory copies. Only the reads here.
+// directory, 0x01xx are the read-only factory copies.
 
 /// `[] -> [memory model, profile format, macro format, profile count,
 /// factory profile count, button count, sector count, sector size (BE 2),
@@ -325,19 +347,21 @@ pub const ONBOARD_GET_CURRENT_PROFILE: u8 = 0x04;
 /// the DPI buttons; the profile's stored default doesn't.
 pub const ONBOARD_GET_CURRENT_DPI_INDEX: u8 = 0x0b;
 
-// Writes. From libratbag's hidpp20.c; none captured yet, since a capture
-// would mean writing. The fake-mouse tests pin what we send; stage 3 (an
-// unchanged rewrite of a disabled G903 profile) checks the mouse agrees.
+// Writes. From libratbag's hidpp20.c, checked on the G903 and G502: a
+// rewritten sector reads back byte for byte, and a write to the running
+// sector reaches the sensor without a reselect.
 
 /// `[sector (BE 2)] -> []`: run that profile now. RAM only, like the
-/// profile button.
+/// profile button. Reselecting the running sector leaves its DPI slot alone
+/// (G502, G903).
 pub const ONBOARD_SET_CURRENT_PROFILE: u8 = 0x03;
 /// `[sector (BE 2), offset (BE 2), length (BE 2)] -> []`: start a write.
 /// Six params, so a long request.
 pub const ONBOARD_MEMORY_ADDR_WRITE: u8 = 0x06;
 /// `[16 bytes] -> []`: the next chunk of the write started above.
 pub const ONBOARD_MEMORY_WRITE: u8 = 0x07;
-/// `[] -> []`: end the write; the mouse commits it to flash.
+/// `[] -> []`: end the write; the mouse commits it to flash, and runs it
+/// straight away if it's the running sector.
 pub const ONBOARD_MEMORY_WRITE_END: u8 = 0x08;
 /// `[index] -> []`: move the running profile to that DPI slot. RAM only,
 /// like the DPI buttons.
@@ -1439,6 +1463,9 @@ impl HostState {
 /// A HID++ conversation with one device.
 pub struct Hidpp20<'a> {
     pub hidraw: &'a mut HidrawDevice,
+    /// 0xff wired or Bluetooth, the slot behind a Bolt. [`Hidpp20::wake`]
+    /// replaces 0xff with the index the reply came from: the slot, on a dj
+    /// child.
     pub device_index: u8,
     /// The node has no short report (0x10), only long (0x11): Bluetooth LE.
     /// Short requests then go out long, same header and params, zero-padded.
@@ -1455,13 +1482,21 @@ impl<'a> Hidpp20<'a> {
         }
     }
 
-    /// Ping until it answers, three tries at most. Returns the HID++ version
-    /// as `(major, minor)`.
+    /// Ping until it answers. Returns the HID++ version as `(major, minor)`.
+    /// Pinged at 0xff, it learns the device index from the reply.
     ///
-    /// A Bolt mouse idle for about 2 s dozes, and its next request takes
-    /// 520-1040 ms (MX Master 3S), past [`REQUEST_TIMEOUT`]; once awake it's
-    /// back to ~15 ms. Three tries cover 1.5 s. A device error (CONNECT_FAIL
-    /// from a receiver whose mouse is out of range) is an answer, not retried.
+    /// A wireless mouse idle for a few seconds dozes: silence for 0.5-1 s,
+    /// then answers, ~15 ms after that (MX Master 3S on Bolt, MX Vertical on
+    /// Unifying). Up to [`WAKE_TIMEOUTS`] unanswered pings cover it.
+    ///
+    /// Asleep longer, a Unifying receiver answers for the mouse at once with
+    /// error 9. The original MX Master woke by itself after four of those;
+    /// the MX Vertical didn't in 10 s. So error 9 is retried
+    /// [`UNREACHABLE_RETRY_INTERVAL`] apart, [`WAKE_UNREACHABLE_PINGS`] in
+    /// all, then returned as is: the mouse is paired, just not there.
+    ///
+    /// Any other error is an answer, not retried. That includes Bolt's
+    /// CONNECT_FAIL (4) for a mouse without a link, unmeasured as yet.
     pub fn wake(&mut self) -> Result<(u8, u8)> {
         let learn = self.device_index == DEVICE_INDEX_WIRED;
         let ping = Message::short(
@@ -1470,31 +1505,45 @@ impl<'a> Hidpp20<'a> {
             ROOT_GET_PROTOCOL_VERSION,
             &[0, 0, PING_DATA],
         )?;
-        for _ in 0..3 {
+        let mut timeouts = 0;
+        let mut unreachable = 0;
+        loop {
             match self.exchange(&ping, learn) {
                 Ok(reply) if reply.params[2] == PING_DATA => {
                     self.device_index = reply.device_index;
                     return Ok((reply.params[0], reply.params[1]));
                 }
-                Ok(_) => continue,
-                Err(Error::Timeout { .. }) => continue,
-                Err(Error::Hidpp10 { code: 0x09, .. }) => {
-                    todo!()
+                Ok(_) | Err(Error::Timeout { .. }) => {
+                    timeouts += 1;
+                    if timeouts == WAKE_TIMEOUTS {
+                        return Err(Error::Timeout {
+                            path: self.hidraw.path().to_path_buf(),
+                            waited: REQUEST_TIMEOUT * WAKE_TIMEOUTS,
+                        });
+                    }
+                }
+                Err(err @ Error::Hidpp10 { code: 0x09, .. }) => {
+                    unreachable += 1;
+                    if unreachable == WAKE_UNREACHABLE_PINGS {
+                        return Err(err);
+                    }
+                    std::thread::sleep(UNREACHABLE_RETRY_INTERVAL);
                 }
                 Err(err) => return Err(err),
             }
         }
-        Err(Error::Timeout {
-            path: self.hidraw.path().to_path_buf(),
-            waited: REQUEST_TIMEOUT * 3,
-        })
     }
 
     /// Skips notifications (wrong device index or function), up to a limit.
+    /// Goes out long on a [`Hidpp20::long_only`] node, with a fresh software
+    /// ID either way. An `ff` error reply is [`Error::Hidpp`], an `8f` one
+    /// [`Error::Hidpp10`].
     pub fn request(&mut self, message: &Message) -> Result<Message> {
         self.exchange(message, false)
     }
 
+    /// [`Hidpp20::request`], but with `any_index` a reply from any device
+    /// index will do: for the ping that learns it.
     fn exchange(&mut self, message: &Message, any_index: bool) -> Result<Message> {
         // Send the request
         let mut request = message.clone();
@@ -1571,8 +1620,9 @@ impl<'a> Hidpp20<'a> {
         }
     }
 
-    /// The decision half of [`Hidpp20::speaks_hidpp`], apart from the ioctl
-    /// so tests can feed it captured descriptors.
+    /// Whether a report descriptor declares HID++: usage page 0xff00 with
+    /// report 0x10 (USB, receivers), or 0xff43 with 0x11 (Bluetooth LE). Of a
+    /// mouse's nodes only one does; the G502's other is its boot mouse.
     pub fn is_hidpp_descriptor(descriptor: &ReportDescriptor) -> bool {
         descriptor.has_usage_page(CONFIG_USAGE_PAGE) && descriptor.has_report(REPORT_ID_SHORT)
             || descriptor.has_usage_page(BLE_CONFIG_USAGE_PAGE)
@@ -1862,8 +1912,8 @@ impl<'a> Hidpp20<'a> {
     /// padded with zeros, as libratbag does.
     /// Fewer than 16 bytes is an error before anything is sent. A refused
     /// chunk stops the write without sending the end. Whether the mouse then
-    /// drops what it had is a stage 3 question; either way the read-back of
-    /// a later write, or a reload, says what's really there.
+    /// drops what it had is unmeasured; either way the read-back of a later
+    /// write, or a reload, says what's really there.
     pub fn write_sector(&mut self, feature: u8, sector: u16, bytes: &[u8]) -> Result<()> {
         let length = match u16::try_from(bytes.len()) {
             Ok(length) if usize::from(length) >= MEMORY_CHUNK_LEN => length,
@@ -2088,7 +2138,8 @@ pub struct Hidpp20Driver;
 impl Hidpp20Driver {
     /// The body for `claims_unlisted`: the HID++ node only, woken, then
     /// [`Hidpp20::describe`], claimed only if [`device_type_for_kind`] says
-    /// it points. Errors, a timeout included, are the caller's to judge.
+    /// it points. Errors, a timeout or a sleeping mouse's receiver error
+    /// included, are the caller's to judge.
     pub fn claim(hidraw: &mut HidrawDevice, slot: Option<u8>) -> Result<Option<Unlisted>> {
         let descriptor = ReportDescriptor::parse(&hidraw.report_descriptor()?)?;
         if !Hidpp20::is_hidpp_descriptor(&descriptor) {
@@ -2170,6 +2221,7 @@ impl Driver for Hidpp20Driver {
 /// Remembers what the device held at the last probe, reload or commit, so
 /// `commit` writes only what changed.
 pub struct Hidpp20Backend {
+    /// As [`Hidpp20::wake`] left it at probe: a dj child's is its slot.
     pub device_index: u8,
     pub features: Features,
     pub state: HostState,
@@ -2177,6 +2229,7 @@ pub struct Hidpp20Backend {
     /// them back to flash, never through 0x2201/0x8060: a live write there
     /// would be undone by the next DPI button press or profile switch.
     pub onboard: Option<OnboardState>,
+    /// [`Hidpp20::long_only`], from the descriptor at probe.
     pub long_only: bool,
 }
 
@@ -2225,8 +2278,9 @@ impl OnboardState {
     ///   Profiles without changes aren't patched, so one that won't encode
     ///   can't block saving another.
     /// - `select`: the active profile's sector if it isn't `running`, or if
-    ///   it's among `writes` (re-selected so the mouse reloads it, as
-    ///   libratbag does). `None` with no active profile.
+    ///   it's among `writes` (reselected as libratbag does; the G502 and G903
+    ///   run a write to their running sector without it, and keep their DPI
+    ///   slot through it, so it's harmless). `None` with no active profile.
     /// - `dpi_index`: the active profile's active slot, if `select` is set or
     ///   it differs from `dpi_index`. Selecting a profile puts the mouse on a
     ///   slot of its choosing, so after a select it's always sent.
