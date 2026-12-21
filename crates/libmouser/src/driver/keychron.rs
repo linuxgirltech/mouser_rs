@@ -1,13 +1,15 @@
-//! Keychron mice. `3434:d048` is the M5 8K.
+//! Keychron mice. `3434:d048` is the M5 8K, `3434:d028` its Ultra-Link 8K
+//! dongle, `3434:d03f` the M6.
 //!
-//! No prior art. Every value here was captured from real hardware (M5 8K,
-//! firmware 1.0.4, wired, 2026-11-29) by changing one setting in Keychron's
-//! web configurator and diffing the reply. Their JavaScript is proprietary:
-//! extend this from captures, never by translating their code.
+//! No prior art. Every value here was captured from real hardware by changing
+//! one setting in Keychron's web configurator and diffing the reply: M5 8K fw
+//! 1.0.4 wired (2026-11-29, 12-05), M6 (12-07), Ultra-Link fw 1.0.6 (12-09).
+//! Their JavaScript is proprietary: extend this from captures, never by
+//! translating their code.
 //!
-//! Five hidraw nodes share one vid/pid. The config node has usage page
+//! Five hidraw nodes share one vid/pid. The 8K config node has usage page
 //! `0xffc1` and report `0xb3`. Compare the page exactly: other collections sit
-//! at `0xff0b`, `0xff02` and `0x8c`.
+//! at `0xff0b`, `0xff02`, `0xff60` (Ultra-Link) and `0x8c`.
 //!
 //! ```text
 //! long    out 0xB3 / in 0xB4    63-byte payload    queries, button maps
@@ -26,8 +28,9 @@
 //! Unlike the C18 this device can be read back, so probe reads real state and
 //! `reload` works. The configurator re-reads base info after every write.
 //!
-//! Only the 8K dialect is implemented. The 4K and Nordic ones use a different
-//! transport (report 0, 64-byte buffers, a checksum).
+//! Only the 8K dialect is implemented. The M6's 1K node is recognised, but
+//! every request refuses it until its feature-report transport exists. The 4K
+//! and Nordic ones use report 0, 64-byte buffers and a checksum.
 
 use std::time::{Duration, Instant};
 
@@ -41,7 +44,7 @@ use crate::{ActionType, Button, Device, Dpi, ModelId, Resolution, hid_usage};
 
 // ------------------------------------------------------------- identifying ---
 
-/// Exact match only; neighbours sit at `0xff0b` and `0xff02`.
+/// Exact match only; neighbours sit at `0xff0b`, `0xff02` and `0xff60`.
 pub const CONFIG_USAGE_PAGE: u16 = 0xffc1;
 
 // ------------------------------------------------------------------ channel ---
@@ -100,7 +103,8 @@ impl Channel {
 /// Firmware version and product name, ASCII: `04 06 "1.0.4" .. <len> "Keychron M5"`.
 pub const OP_GET_VERSION: u8 = 0x04;
 
-/// Get the active profile's whole configuration. See [`BaseInfo`].
+/// Get the active profile's whole configuration. See [`BaseInfo`]. `06 <n>`
+/// gave the same reply for every n (2026-12-08), so other profiles can't be read.
 pub const OP_GET_BASE_INFO: u8 = 0x06;
 
 /// Get one button: `62 <index>`. Reply: `62 <index> 00 <kind> <data, up to 3>`.
@@ -192,7 +196,8 @@ pub const SENSOR_FLAGS_SHIFT: u32 = 2;
 /// Bytes 17-18, `03 78` in every capture. Not decoded. `0a 02` answers
 /// `0a 00 78`, which may be the same `78`.
 pub const INFO_UNDECODED: [u8; 2] = [0x03, 0x78];
-// Byte 19 was `e3` on 2026-11-29 and `e4` on 2026-12-05. Not decoded.
+// Byte 19 was `e3` on 2026-11-29, `e4` on 2026-12-05, `64` through the
+// Ultra-Link. Battery? Not decoded.
 
 // -------------------------------------------------- descriptor field offsets ---
 //
@@ -231,7 +236,7 @@ pub const BUTTON_KIND_DEFAULT: u8 = 0x00;
 /// Data byte 0 is a HID button bitmask (`02` right, `04` middle, `08` back,
 /// `10` forward); bytes 1 and 2 look like wheel and tilt, `02`/`fe`.
 pub const BUTTON_KIND_MOUSE: u8 = 0x01;
-/// `<modifier> <keycode>`: "keyboard key g" wrote `02 00 0a`.
+/// `<modifier> <keyboard usage>`: "keyboard key g" wrote `02 00 0a`.
 pub const BUTTON_KIND_KEY: u8 = 0x02;
 /// `<usage page> <usage..>`: brightness up wrote `08 0c 6f`. Seen with page
 /// `07` as `07 08 19`, which reads as Super+V.
@@ -248,7 +253,8 @@ pub const BUTTON_DATA_LEN: usize = 3;
 
 pub const NUM_BUTTON_SLOTS: u8 = 16;
 
-/// Indexed by wire value. Goes to 8000 Hz, so nothing shared should assume 1000 is the max.
+/// Indexed by wire value. Goes to 8000 Hz, so nothing shared should assume 1000
+/// is the max. A dialect takes the first [`DialectSpec::rate_count`].
 pub const REPORT_RATES: [u32; 6] = [125, 500, 1000, 2000, 4000, 8000];
 
 /// Indexed by wire value, one entry per value [`LIFT_OFF_MASK`] can hold, so
@@ -271,8 +277,8 @@ pub const DPI_MIN: u32 = 50;
 pub const DPI_MAX: u32 = 26_000;
 pub const DPI_STEP: u32 = 50;
 
-/// Wired replies take a few ms, but a setter may write flash first. Only paid
-/// when no reply is coming, so err long.
+/// Wired replies take a few ms, 2.4G up to ~200 ms after idle, and a setter may
+/// write flash first. Only paid when no reply is coming, so err long.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Runaway guard; the deadline is the real bound. The config node carries only
@@ -287,9 +293,11 @@ const MAX_SKIPPED_REPORTS: usize = 64;
 /// they aren't near misses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dialect {
-    /// Report `0xB3`/`0xB5`, no checksum. The M5 8K. The only one supported.
+    /// Report `0xB3`/`0xB5`, no checksum. The M5 8K, wired or through the
+    /// Ultra-Link. The only one supported.
     EightK,
     /// Feature reports `0x51`/`0x52`. The M6 (`3434:d03f`), captured 2026-12-07.
+    /// Recognised, not spoken yet.
     OneK,
     FourK,
     EightKNordic,
@@ -394,7 +402,7 @@ impl DialectSpec {
     }
 }
 
-/// M5 8K, 2026-11-29 and 2026-12-05.
+/// M5 8K, 2026-11-29 and 2026-12-05. The Ultra-Link's config node is identical.
 pub const EIGHT_K: DialectSpec = DialectSpec {
     transport: Transport::Reports {
         ack_report: REPORT_SHORT_IN,
@@ -506,7 +514,8 @@ pub fn is_ack_for(reply: &[u8], opcode: u8) -> bool {
 
 // ---------------------------------------------------------------- base info ---
 
-/// What [`OP_GET_BASE_INFO`] reports about the active profile.
+/// What [`OP_GET_BASE_INFO`] reports about the active profile. The stage count
+/// at [`INFO_DPI_COUNT`] isn't kept; [`Keychron::read_profiles`] reads it raw.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BaseInfo {
     pub active_profile: u8,
@@ -596,6 +605,7 @@ impl Descriptor {
 
 // ------------------------------------------------------------ conversation ---
 
+/// One button's code, as `62` returns it and `52` takes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RawButton {
     pub kind: u8,
@@ -637,6 +647,8 @@ pub fn decode_button(raw: RawButton) -> ButtonAction {
 }
 
 /// The wire form of `action`. `Err` when the device has no code we know for it.
+/// Keys: keyboard usages up to `0x65` first, then a one-byte consumer usage,
+/// then any keyboard usage.
 pub fn encode_button(action: &ButtonAction) -> Result<RawButton> {
     match action {
         ButtonAction::Button(n @ 1..=8) => Ok(RawButton {
@@ -680,10 +692,10 @@ pub fn encode_button(action: &ButtonAction) -> Result<RawButton> {
     }
 }
 
-/// The five profiles probe exposes. Only the active one can be read, so it
-/// alone is filled; the other four are disabled and empty until a switch and
-/// reload. `buttons` is in [`OBSERVED_BUTTON_INDICES`] order. Pure, so tests
-/// can feed captured replies.
+/// The five profiles probe and reload expose. Only the active one can be read,
+/// so it alone is filled; the other four are disabled and empty until switched
+/// to. `buttons` is in [`OBSERVED_BUTTON_INDICES`] order. Pure, so tests can
+/// feed captured replies.
 pub fn profiles(info: &BaseInfo, dpi_count: usize, buttons: &[RawButton]) -> Result<Vec<Profile>> {
     if usize::from(info.active_profile) >= NUM_PROFILES {
         return Err(Error::invalid(
@@ -768,14 +780,14 @@ impl<'a> Keychron<'a> {
         Self { hidraw, dialect }
     }
 
-    /// Five nodes share the vid/pid, so this picks: exact page plus report `0xB3`.
+    /// The dialect this node's config collection speaks, `None` for the other
+    /// nodes. See [`Keychron::config_dialect`].
     pub fn speaks_keychron(hidraw: &HidrawDevice) -> Result<Option<Dialect>> {
         let descriptor = ReportDescriptor::parse(&hidraw.report_descriptor()?)?;
         Ok(Self::config_dialect(&descriptor))
     }
 
-    /// The decision half of [`Keychron::speaks_keychron`], apart from the ioctl
-    /// so tests can feed it captured descriptors.
+    /// 8K only. Probe uses [`Keychron::config_dialect`] now; only tests call this.
     pub fn is_config_descriptor(descriptor: &ReportDescriptor) -> bool {
         descriptor.has_usage_page(CONFIG_USAGE_PAGE) && descriptor.has_report(REPORT_LONG_OUT)
     }
@@ -798,7 +810,6 @@ impl<'a> Keychron<'a> {
 
     /// Skips replies to other requests, with a bound and a deadline: four of the
     /// five nodes accept writes and never answer.
-    /// Needs [`HidrawDevice::read_input_report_timeout`].
     pub fn request(&mut self, request: &Request) -> Result<Vec<u8>> {
         self.dialect.check_supported()?;
         let mut frame = vec![request.channel.out_report()];
@@ -886,7 +897,7 @@ impl<'a> Keychron<'a> {
         Descriptor::parse(&payload)
     }
 
-    // Using a reference to a vector for request. Capture shows `00`
+    /// Sent bare, as the configurator does.
     pub fn base_info(&mut self) -> Result<BaseInfo> {
         let request = Request::new(Channel::Long, OP_GET_BASE_INFO, &[])?;
         let payload = self.request(&request)?;
@@ -938,7 +949,8 @@ impl<'a> Keychron<'a> {
         self.send(&request)
     }
 
-    /// `index` is into [`REPORT_RATES`], not a rate in Hz.
+    /// `index` is into [`REPORT_RATES`], not a rate in Hz, and below the
+    /// dialect's [`DialectSpec::rate_count`].
     pub fn set_report_rate(&mut self, index: u8) -> Result<()> {
         let spec = self
             .dialect
@@ -971,13 +983,14 @@ impl<'a> Keychron<'a> {
         self.send(&request)
     }
 
-    /// Read one button code as a RawButton
+    /// One button's code: `62 <index>`.
     pub fn button(&mut self, index: u8) -> Result<RawButton> {
         let request = Request::new(Channel::Long, OP_GET_BUTTON, &[index])?;
         let payload = self.request(&request)?;
         RawButton::parse(&payload)
     }
 
+    /// `52 <index> 00 <kind> <data×3>`, any index below [`NUM_BUTTON_SLOTS`].
     pub fn set_button(&mut self, index: u8, raw: RawButton) -> Result<()> {
         if index >= NUM_BUTTON_SLOTS {
             return Err(Error::invalid(
@@ -994,6 +1007,8 @@ impl<'a> Keychron<'a> {
         self.send(&request)
     }
 
+    /// Base info, every observed button, and the profiles built from them.
+    /// Probe and reload both start here.
     pub fn read_profiles(&mut self) -> Result<(BaseInfo, Vec<Profile>)> {
         let request = Request::new(Channel::Long, OP_GET_BASE_INFO, &[])?;
         let raw = self.request(&request)?;
@@ -1017,9 +1032,8 @@ impl Driver for KeychronDriver {
         "keychron"
     }
 
-    /// Reads real state, unlike c18. Only the active profile can be read, so reading
-    /// all five means visibly switching the user's profile. Decide on purpose.
-    /// (The configurator sends `06` bare even on profile 2. `06 <n>` is untried.)
+    /// Reads real state, unlike c18. Only the active profile can be read, so the
+    /// other four come back disabled; see [`profiles`].
     fn probe(&self, ctx: ProbeContext<'_>) -> Result<ProbeResult> {
         let Some(dialect) = Keychron::speaks_keychron(ctx.hidraw)? else {
             return Err(Error::ProbeFailed {
@@ -1049,14 +1063,16 @@ impl Driver for KeychronDriver {
     }
 }
 
-/// Caches only what a full `OP_SET_DPI` packet needs; the rest can be re-read.
+/// Base info as last read or written. Commit diffs against it, and a full
+/// `OP_SET_DPI` packet needs every level.
 pub struct KeychronBackend {
     pub dialect: Dialect,
     pub base_info: BaseInfo,
 }
 
 impl DeviceBackend for KeychronBackend {
-    /// Buttons are written one at a time, but DPI is all or nothing.
+    /// Active profile only; changes staged on another are refused. DPI goes out
+    /// whole, then dirty buttons one at a time, then the rate.
     fn commit(
         &mut self,
         device: &mut crate::device::Device,
@@ -1141,6 +1157,7 @@ impl DeviceBackend for KeychronBackend {
     }
 
     /// Base info plus one `OP_GET_BUTTON` per button. Drops staged changes.
+    /// Reads everything first, so a failure leaves the device as it was.
     fn reload(
         &mut self,
         device: &mut crate::device::Device,
@@ -1153,7 +1170,8 @@ impl DeviceBackend for KeychronBackend {
         Ok(())
     }
 
-    /// Immediate; `OP_SET_PROFILE` needs no commit.
+    /// Immediate; `OP_SET_PROFILE` needs no commit. Then reloads, since only
+    /// the active profile can be read.
     fn set_active_profile(
         &mut self,
         device: &mut crate::device::Device,
