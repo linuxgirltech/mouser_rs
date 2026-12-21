@@ -2,8 +2,9 @@
 import fcntl, sys, time
 N = 90
 def ioc(d, t, nr, sz): return (d << 30) | (sz << 16) | (ord(t) << 8) | nr
+TID = int(sys.argv[2], 16) if len(sys.argv) > 2 else 0xff
 def build(cls, cmd, size, args):
-    r = bytearray(N); r[1] = 0xff; r[5] = size; r[6] = cls; r[7] = cmd
+    r = bytearray(N); r[1] = TID; r[5] = size; r[6] = cls; r[7] = cmd
     r[8:8 + len(args)] = args
     c = 0
     for b in r[2:88]: c ^= b

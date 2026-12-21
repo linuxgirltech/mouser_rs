@@ -60,7 +60,7 @@ pub const REPORT_LEN: usize = 90;
 pub const ARGS_LEN: usize = 80;
 
 /// Both mice ignore it, on reads and writes. openrazer's fallback.
-pub const TRANSACTION_ID: u8 = 0xff;
+pub const TRANSACTION_ID: u8 = 0x1f;
 
 pub const NOSTORE: u8 = 0x00;
 pub const VARSTORE: u8 = 0x01;
