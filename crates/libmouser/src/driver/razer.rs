@@ -40,6 +40,7 @@
 //! - LED 0x00, the whole matrix, can't be read. Read LEDs one by one.
 
 use std::ops::BitXor;
+use std::str::FromStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -66,7 +67,7 @@ pub const NOSTORE: u8 = 0x00;
 pub const VARSTORE: u8 = 0x01;
 
 /// Known from wire and receiver, wired answers on first GET,
-/// receiver every read is bust 3-5 times first (about 8ms)
+/// receiver every read is busy 3-5 times first (about 8ms)
 pub const REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
 pub const BUSY_POLL: Duration = Duration::from_millis(1);
 
@@ -544,7 +545,55 @@ impl Model {
     /// `Stages=`. No driver section is `Model::unlisted`; a bad key is
     /// `Error::ProbeFailed`, named.
     pub fn from_entry(entry: &DeviceEntry) -> Result<Self> {
-        todo!()
+        if entry.driver_section().is_none() {
+            return Ok(Self::unlisted());
+        }
+        let dpi_max = Self::key(entry, "DpiMax")?;
+        let stages = Self::key(entry, "Stages")?;
+        let color_depth = match Self::raw(entry, "ColorDepth") {
+            Ok("rgb") => ColorDepth::Rgb888,
+            Ok("monochrome") => ColorDepth::Monochrome,
+            other => return Err(Self::probe_failed(format!("ColorDepth={other:?}, expected rgb or monochrome"))),
+        };
+        let mut leds: Vec<LedSpec> = Vec::new();
+        for item in Self::raw(entry, "Leds")?.split(';') {
+            let item = item.trim();
+            if item.is_empty() {
+                continue;
+            }
+            let (id, name) = item
+                .split_once(':')
+                .ok_or_else(|| Self::probe_failed(format!("Leds: {item:?} has no id")))?;
+            let id = u8::from_str_radix(id.trim(), 16)
+                .map_err(|_| Self::probe_failed(format!("Leds: {id:?} isn't a hex id")))?;
+            let name = name.trim();
+            if name.is_empty() {
+                return Err(Self::probe_failed(format!("Leds: {id:02x} has no name")));
+            }
+            if leds.iter().any(|led| led.id == id) {
+                return Err(Self::probe_failed(format!("Leds: {id:02x} listed twice")));
+            }
+            leds.push(LedSpec { id, name: name.to_owned() });
+        }
+        Ok(Self { leds, color_depth, dpi_max, stages, writable: true })
+    }
+
+    fn probe_failed(message: impl Into<String>) -> Error {
+        Error::ProbeFailed { 
+            driver: "razer".to_owned(), 
+            message: message.into(), 
+        }
+    }
+
+    fn key<T: FromStr>(entry: &DeviceEntry, name: &'static str) -> Result<T> {
+        let raw = Self::raw(entry, name)?;
+        raw.trim()
+            .parse()
+            .map_err(|_| Self::probe_failed(format!("{name}={raw} isn't valid")))
+    }
+
+    fn raw<'a>(entry: &'a DeviceEntry, name: &'static str) -> Result<&'a str> {
+        entry.get(name).ok_or_else(|| Self::probe_failed(format!("{name} missing")))
     }
 
     /// No LEDs, no stage padding, read-only.
