@@ -516,7 +516,28 @@ impl<'a> Razer<'a> {
 
 impl Exchange for Razer<'_> {
     fn exchange(&mut self, request: &Report) -> Result<Report> {
-        todo!("set_feature_report with a leading 00, get_feature_report until not busy")
+        let mut report = [0u8; REPORT_LEN + 1];
+        report[1..].copy_from_slice(&request.to_bytes());
+        self.hidraw.set_feature_report(&report)?;
+        let path = self.hidraw.path().to_path_buf();
+        let get = || {
+            let mut buf = [0u8; REPORT_LEN + 1];
+            let n = self.hidraw.get_feature_report(&mut buf)?;
+            if buf[1] == Status::Busy.to_byte() {
+                return Ok(Report {
+                    status: Status::Busy,
+                    class: request.class,
+                    command: request.command,
+                    args: Vec::new(),
+                });
+            }
+            let bytes = buf
+                .get(1..n)
+                .ok_or_else(|| Error::invalid("feature report", format!("{n} bytes back")))?;
+            Report::parse(bytes)
+        };
+        let answer = wait_out_busy(&path, get, REQUEST_TIMEOUT, BUSY_POLL)?;
+        check_answer(request, answer)
     }
 }
 

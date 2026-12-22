@@ -25,6 +25,7 @@ use libmouser::driver::keychron::{
     BaseInfo, Channel, DPI_MAX, DPI_STEP, Dialect, INFO_DPI_COUNT, Keychron, KeychronDriver,
     OP_GET_BASE_INFO, OP_GET_BUTTON, REPORT_RATES, Request, decode_button,
 };
+use libmouser::driver::razer::{self, Exchange, Razer};
 use libmouser::driver::receiver::{
     BOLT_PAIRING_INFO, BOLT_RECEIVERS, DEVICE_KIND_MOUSE, Pairing, REG_RECEIVER_INFO,
     paired_devices, read_long_register,
@@ -4935,4 +4936,119 @@ fn measure_how_a_sleeping_unifying_mouse_answers_pings() {
             m.label, m.tally, m.first_answer
         );
     }
+}
+
+// ============================================================ Razer ======
+//
+// Reads only: every request has bit 7 set. Runs on whichever Razer mice are
+// plugged in, on the cable or through the Pro Click's receiver.
+
+/// The Razer PIDs with a `.device` file.
+const RAZER_MICE: [(u16, &str); 4] = [
+    (0x0098, "DeathAdder Essential"),
+    (0x0099, "Basilisk V3"),
+    (0x00c7, "Pro Click V2 Vertical"),
+    (0x00c8, "Pro Click V2 Vertical receiver"),
+];
+
+/// Every Razer config node present, picked by descriptor from sysfs.
+fn razer_config_nodes() -> Vec<(PathBuf, &'static str)> {
+    enumerate()
+        .expect("enumerate should work on a live system")
+        .into_iter()
+        .filter_map(|node| {
+            let (vendor, product) = usb_ids(&node.syspath)?;
+            if vendor != razer::VENDOR_RAZER {
+                return None;
+            }
+            let (_, name) = RAZER_MICE.iter().find(|(pid, _)| *pid == product)?;
+            let descriptor = ReportDescriptor::parse(&report_descriptor(&node.syspath)?).ok()?;
+            Razer::is_config_node(&descriptor).then_some((node.devnode, *name))
+        })
+        .collect()
+}
+
+/// `f` on every Razer config node present; at least one must be.
+fn each_razer(f: impl Fn(&mut Razer<'_>, &str)) {
+    let nodes = razer_config_nodes();
+    assert!(
+        !nodes.is_empty(),
+        "no Razer config node; is one plugged in?"
+    );
+    for (path, name) in nodes {
+        println!("{name}: {}", path.display());
+        let mut dev = HidrawDevice::open(&path).unwrap_or_else(|err| panic!("{name}: {err}"));
+        f(&mut Razer::new(&mut dev), name);
+    }
+}
+
+#[test]
+#[ignore = "requires a Razer mouse"]
+fn razer_exchange_reads_the_firmware() {
+    each_razer(|io, name| {
+        let answer = io
+            .exchange(&razer::get_firmware().unwrap())
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        assert_eq!(answer.args.len(), 2, "{name}: {answer:02x?}");
+        println!("  firmware {}.{}", answer.args[0], answer.args[1]);
+    });
+}
+
+#[test]
+#[ignore = "requires a Razer mouse"]
+fn razer_exchange_reads_a_stage_table_that_decodes() {
+    each_razer(|io, name| {
+        let answer = io
+            .exchange(&razer::get_stages(razer::VARSTORE).unwrap())
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        let stages =
+            razer::decode_stages(&answer.args).unwrap_or_else(|err| panic!("{name}: {err}"));
+        println!("  stage {} of {:?}", stages.active, stages.dpis);
+    });
+}
+
+#[test]
+#[ignore = "requires a Razer mouse"]
+fn razer_exchange_maps_not_supported_to_unsupported() {
+    // Standard-family LED brightness (03/83): not supported on every Razer so far.
+    let request = razer::Report::request((0x03, 0x83), 0x03, &[razer::VARSTORE, 0x04]).unwrap();
+    each_razer(|io, name| {
+        let result = io.exchange(&request);
+        assert!(
+            matches!(result, Err(Error::Unsupported(_))),
+            "{name}: {result:?}"
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires a Razer mouse"]
+fn razer_exchange_maps_failure_to_a_commit_error() {
+    // LED 00's brightness answers failure on every Razer so far.
+    let request = razer::get_brightness(0x00).unwrap();
+    each_razer(|io, name| {
+        let result = io.exchange(&request);
+        assert!(
+            matches!(result, Err(Error::Commit(_))),
+            "{name}: {result:?}"
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires a Razer mouse"]
+fn razer_exchange_keeps_up_over_many_requests() {
+    // Alternating commands, so an answer left over from the one before would
+    // fail check_answer's echo.
+    each_razer(|io, name| {
+        for i in 0..50 {
+            let request = if i % 2 == 0 {
+                razer::get_firmware().unwrap()
+            } else {
+                razer::get_poll_rate().unwrap()
+            };
+            io.exchange(&request)
+                .unwrap_or_else(|err| panic!("{name}: request {i}: {err}"));
+        }
+    });
 }
