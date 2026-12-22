@@ -1,0 +1,40 @@
+# Written by tools/import-libratbag-devices.py from
+# https://github.com/libratbag/libratbag. Don't edit by hand: a re-run
+# for a driver replaces that driver's files. Licence: LICENSE-libratbag.
+commit hidpp20 b8d4d3ca1f4d6b23c664ffee2888b8eb669bee21 2026-08-18
+file hidpp20 logitech-g-pro-x-wireless-superlight.device
+file hidpp20 logitech-g-pro.device
+file hidpp20 logitech-g102-g203.device
+file hidpp20 logitech-g302.device
+file hidpp20 logitech-g303-shroud.device
+file hidpp20 logitech-g303.device
+file hidpp20 logitech-g402.device
+file hidpp20 logitech-g403-hero.device
+file hidpp20 logitech-g403-wireless.device
+file hidpp20 logitech-g403.device
+file hidpp20 logitech-g502-proteus-core.device
+file hidpp20 logitech-g603.device
+file hidpp20 logitech-g635.device
+file hidpp20 logitech-g703-hero.device
+file hidpp20 logitech-g703.device
+file hidpp20 logitech-g733.device
+file hidpp20 logitech-g900.device
+file hidpp20 logitech-g903-hero.device
+file hidpp20 logitech-g903.device
+file hidpp20 logitech-M325.device
+file hidpp20 logitech-M500s.device
+file hidpp20 logitech-M545.device
+file hidpp20 logitech-M585-M590.device
+file hidpp20 logitech-M720.device
+file hidpp20 logitech-Marathon-M705.device
+file hidpp20 logitech-MX-Anywhere-3.device
+file hidpp20 logitech-MX-Anywhere-3S.device
+file hidpp20 logitech-MX-Anywhere2.device
+file hidpp20 logitech-MX-Anywhere2S.device
+file hidpp20 logitech-MX-Anywhere3B.device
+file hidpp20 logitech-MX-Ergo.device
+file hidpp20 logitech-MX-Master-3S-for-Business.device
+file hidpp20 logitech-MX-Master-4.device
+file hidpp20 logitech-MX518.device
+file hidpp20 logitech-T650.device
+file hidpp20 logitech-Wireless-Touchpad.device
