@@ -37,7 +37,7 @@
 //!   write (04/05) leaves the table alone, so write stages only.
 //! - Stage ids on the wire are ignored and read back 1-based. Write 1-based.
 //! - RAM (NOSTORE) and flash (VARSTORE) are separate copies.
-//! - LED 0x00, the whole matrix, can't be read. Read LEDs one by one.
+//! - LED 0x00, the whole matrix, can't be read. Read LEDs one by one
 
 use std::ops::BitXor;
 use std::path::{Path, PathBuf};
@@ -750,7 +750,41 @@ pub fn read_device(
 /// Dirty state to requests, in commit order: poll rate, stages, then per
 /// LED effect and brightness. Built in full before anything is sent.
 pub fn commit_requests(profile: &Profile, model: &Model) -> Result<Vec<Report>> {
-    todo!()
+    let mut packets = Vec::new();
+    if profile.is_dirty && REPORT_RATES.contains(&profile.report_rate) {
+        packets.push(set_poll_rate(profile.report_rate)?);
+    }
+    if profile.is_dirty || profile.resolutions.iter().any(|r| r.is_dirty) {
+        packets.push(set_stages(VARSTORE, &stages_from(&profile.resolutions)?)?);
+    }
+    for (led, spec) in profile.leds.iter().zip(&model.leds) {
+        if led.is_dirty {
+            packets.push(set_effect(spec.id, led.mode, led.color)?);
+            packets.push(set_brightness(spec.id, u8::try_from(led.brightness).map_err(|_| Error::invalid("Brightness", format!("{} past 255", led.brightness)))?)?)
+        }
+    }
+    Ok(packets)
+}
+
+fn stages_from(resolutions: &[Resolution]) -> Result<Stages> {
+    let enabled: Vec<&Resolution> = resolutions.iter().filter(|r| !r.is_disabled).collect();
+    if enabled.is_empty() {
+        return Err(Error::invalid("Resolutions", "at least one must stay active"));
+    }
+    let selected = enabled
+        .iter()
+        .position(|r| r.is_active)
+        .ok_or_else(|| Error::invalid("Resolution", "the resolution must be active"))?;
+    let dpis = enabled
+        .iter()
+        .map(|r| {
+            let wire = |v: u32| {
+                u16::try_from(v).map_err(|_| Error::invalid("Resolution", format!("{v} DPI won't fit")))
+            };
+            Ok((wire(r.dpi.x())?, wire(r.dpi.y())?))
+        })
+        .collect::<Result<Vec<(u16, u16)>>>()?;
+    Ok(Stages { active: selected as u8 + 1, dpis })
 }
 
 // --------------------------------------------------------- unlisted claim ---
