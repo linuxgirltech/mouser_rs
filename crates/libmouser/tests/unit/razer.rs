@@ -8,7 +8,8 @@
 //! the bodies are filled in.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use super::*;
 use crate::db::DeviceDb;
@@ -436,6 +437,127 @@ fn an_answer_for_another_command_is_an_error() {
     let mut reply = answer(&request, Status::Ok, &BASILISK_FIRMWARE);
     reply.command = 0x85;
     assert!(check_answer(&request, reply).is_err());
+}
+
+// --------------------------------------------------------- wait_out_busy ---
+
+const TEST_NODE: &str = "/dev/hidraw-test";
+const SHORT: Duration = Duration::from_millis(20);
+
+fn firmware(status: Status) -> Report {
+    answer(&req(GET_FIRMWARE, 0x02, &[]), status, &DEATHADDER_FIRMWARE)
+}
+
+#[test]
+fn busy_three_times_then_ok_is_the_ok_answer_after_four_gets() {
+    // What every read through the Pro Click's receiver looks like.
+    let mut calls = 0;
+    let got = wait_out_busy(
+        Path::new(TEST_NODE),
+        || {
+            calls += 1;
+            Ok(firmware(if calls <= 3 { Status::Busy } else { Status::Ok }))
+        },
+        REQUEST_TIMEOUT,
+        BUSY_POLL,
+    )
+    .unwrap();
+    assert_eq!(got, firmware(Status::Ok));
+    assert_eq!(calls, 4);
+}
+
+#[test]
+fn an_answer_on_the_first_get_is_one_call() {
+    // Wired.
+    let mut calls = 0;
+    let got = wait_out_busy(
+        Path::new(TEST_NODE),
+        || {
+            calls += 1;
+            Ok(firmware(Status::Ok))
+        },
+        REQUEST_TIMEOUT,
+        BUSY_POLL,
+    )
+    .unwrap();
+    assert_eq!(got.status, Status::Ok);
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn it_sleeps_before_the_first_get() {
+    let start = Instant::now();
+    let mut first = None;
+    wait_out_busy(
+        Path::new(TEST_NODE),
+        || {
+            first.get_or_insert_with(|| start.elapsed());
+            Ok(firmware(Status::Ok))
+        },
+        REQUEST_TIMEOUT,
+        SHORT,
+    )
+    .unwrap();
+    let first = first.unwrap();
+    assert!(first >= SHORT, "first GET after {first:?}");
+}
+
+#[test]
+fn busy_forever_times_out_on_the_node() {
+    let start = Instant::now();
+    let result = wait_out_busy(
+        Path::new(TEST_NODE),
+        || Ok(firmware(Status::Busy)),
+        SHORT,
+        BUSY_POLL,
+    );
+    let took = start.elapsed();
+    assert!(
+        matches!(&result, Err(Error::Timeout { path, .. }) if path == Path::new(TEST_NODE)),
+        "{result:?}"
+    );
+    assert!(took >= SHORT, "gave up after {took:?}");
+    // The timeout passed in, not REQUEST_TIMEOUT.
+    assert!(took < REQUEST_TIMEOUT, "took {took:?}");
+}
+
+#[test]
+fn an_answer_is_taken_even_with_no_time_left() {
+    // The deadline is checked after each GET, so one always happens.
+    let got = wait_out_busy(
+        Path::new(TEST_NODE),
+        || Ok(firmware(Status::Ok)),
+        Duration::ZERO,
+        BUSY_POLL,
+    );
+    assert_eq!(got.unwrap().status, Status::Ok);
+}
+
+#[test]
+fn a_get_error_is_returned_without_retrying() {
+    let mut calls = 0;
+    let result = wait_out_busy(
+        Path::new(TEST_NODE),
+        || {
+            calls += 1;
+            Err(Error::Other("ioctl failed".to_string()))
+        },
+        REQUEST_TIMEOUT,
+        BUSY_POLL,
+    );
+    assert!(matches!(result, Err(Error::Other(_))), "{result:?}");
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn a_failure_comes_back_as_is_for_check_answer() {
+    let got = wait_out_busy(
+        Path::new(TEST_NODE),
+        || Ok(firmware(Status::Failure)),
+        REQUEST_TIMEOUT,
+        BUSY_POLL,
+    );
+    assert_eq!(got.unwrap().status, Status::Failure);
 }
 
 // ---------------------------------------------------------- poll rate ---

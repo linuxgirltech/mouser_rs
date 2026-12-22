@@ -41,7 +41,7 @@
 
 use std::ops::BitXor;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::db::DeviceEntry;
 use crate::descriptor::ReportDescriptor;
@@ -65,9 +65,10 @@ pub const TRANSACTION_ID: u8 = 0x1f;
 pub const NOSTORE: u8 = 0x00;
 pub const VARSTORE: u8 = 0x01;
 
-/// Never seen busy; bounded anyway.
-pub const BUSY_RETRIES: usize = 10;
-pub const BUSY_DELAY: Duration = Duration::from_millis(1);
+/// Known from wire and receiver, wired answers on first GET,
+/// receiver every read is bust 3-5 times first (about 8ms)
+pub const REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
+pub const BUSY_POLL: Duration = Duration::from_millis(1);
 
 const CONFIG_USAGE_PAGE: u16 = 0xff00;
 
@@ -465,6 +466,30 @@ pub fn check_answer(request: &Report, answer: Report) -> Result<Report> {
             "{} answered {status:?}",
             name(request)
         ))),
+    }
+}
+
+/// GET until the answer isn't busy, or `timeout` passes.
+pub fn wait_out_busy(
+    path: &Path,
+    mut get: impl FnMut() -> Result<Report>,
+    timeout: Duration,
+    poll: Duration,
+) -> Result<Report> {
+    let start = Instant::now();
+    let deadline = start + timeout;
+    loop {
+        std::thread::sleep(poll);
+        let answer = get()?;
+        if answer.status != Status::Busy {
+            return Ok(answer);
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::Timeout {
+                path: path.to_path_buf(),
+                waited: start.elapsed(),
+            });
+        }
     }
 }
 
