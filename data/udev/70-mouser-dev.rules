@@ -56,3 +56,15 @@ KERNEL=="hidraw*", SUBSYSTEM=="hidraw", IMPORT{builtin}="usb_id", ENV{ID_USB_VEN
 # 90-byte feature report sits there, not on 0 as on the DeathAdder. 1 and 2
 # are keyboard collections.
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", IMPORT{builtin}="usb_id", ENV{ID_USB_VENDOR_ID}=="1532", ENV{ID_USB_MODEL_ID}=="0099", ENV{ID_USB_INTERFACE_NUM}=="03", TAG+="uaccess"
+
+# Razer Pro Click V2 Vertical (1532:00c7), wired. Scoped to
+# interface 0: the boot mouse, which also carries the 90-byte config Feature
+# (page 0xFF00, no report ID), as on the DeathAdder. 1 and 2 are keyboard
+# collections; 3 is a HID LampArray.
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", IMPORT{builtin}="usb_id", ENV{ID_USB_VENDOR_ID}=="1532", ENV{ID_USB_MODEL_ID}=="00c7", ENV{ID_USB_INTERFACE_NUM}=="00", TAG+="uaccess"
+
+# Razer Pro Click V2 Vertical receiver (1532:00c8). Scoped to interface 0:
+# boot mouse plus the 90-byte config Feature (page 0xFF00, no report ID), as
+# on the wired 00c7. 1 is keyboard plus a numbered vendor mouse report, 2 a
+# boot keyboard, 3 and 4 identical HID LampArrays.
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", IMPORT{builtin}="usb_id", ENV{ID_USB_VENDOR_ID}=="1532", ENV{ID_USB_MODEL_ID}=="00c8", ENV{ID_USB_INTERFACE_NUM}=="00", TAG+="uaccess"

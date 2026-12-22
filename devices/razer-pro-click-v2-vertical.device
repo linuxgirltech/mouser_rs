@@ -1,0 +1,11 @@
+[Device]
+Name=Razer Pro Click V2 Vertical Edition
+DeviceMatch=usb:1532:00c7;usb:1532:00c8
+DeviceType=mouse
+Driver=razer
+
+[Driver/razer]
+Leds=0a:underglow
+ColorDepth=rgb
+DpiMax=30000
+Stages=5

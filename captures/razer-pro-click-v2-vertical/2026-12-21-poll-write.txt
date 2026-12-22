@@ -1,0 +1,20 @@
+# 2026-12-21T21:22:44Z /dev/hidraw4 (iface 0), poll_write.py + poll_measure.py, wired, tid ff
+# 00/05 written, 00/85 read back, then input-report interval measured while moving
+# step 1: write 01
+before     ok             cmd=00/85 len=1 [04]
+set 01     ok             cmd=00/05 len=1 [01]
+after      ok             cmd=00/85 len=1 [01]
+# step 2: measure
+reports 10963, gaps while moving 10962
+interval median 1.000 ms, p10 0.996, p90 1.034
+=> about 1000 Hz
+gap histogram (ms: count): {1: 9985, 2: 932, 3: 37, 4: 3, 5: 3, 6: 1, 7: 1}
+# step 3: restore 04
+before     ok             cmd=00/85 len=1 [01]
+set 04     ok             cmd=00/05 len=1 [04]
+after      ok             cmd=00/85 len=1 [04]
+# step 4: measure
+reports 2990, gaps while moving 2988
+interval median 4.000 ms, p10 3.977, p90 4.026
+=> about 250 Hz
+gap histogram (ms: count): {4: 2987, 8: 1}

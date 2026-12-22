@@ -153,7 +153,7 @@ pub(crate) async fn add_devices(
             Ok(reg) => {
                 // Own statement, so the state lock is gone before unexport waits.
                 if let Some(old) = state.write().await.insert(reg) {
-                  tracing::warn!(id = %old.id, "replaced a stale registration");
+                    tracing::warn!(id = %old.id, "replaced a stale registration");
                 }
                 added += 1;
             }

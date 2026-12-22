@@ -13,7 +13,7 @@
 //!
 //! ```text
 //! 0      status          00 in a request
-//! 1      transaction id  ignored by both mice we have; send TRANSACTION_ID
+//! 1      transaction id  wired mice ignore it; receivers need bit 7 clear
 //! 2..3   remaining packets, BE, 0
 //! 4      protocol type, 0
 //! 5      data size       args used
@@ -41,12 +41,15 @@
 
 use std::ops::BitXor;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::str::FromStr;
+use std::time::{Duration, Instant};
 
 use crate::db::DeviceEntry;
 use crate::descriptor::ReportDescriptor;
 use crate::device::{Device, Profile};
 use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult, Unlisted};
+use crate::{Dpi, Led};
+use crate::{ModelId, Resolution};
 
 use crate::error::{Error, Result};
 use crate::hid::{HidInfo, HidrawDevice};
@@ -59,15 +62,16 @@ pub const VENDOR_RAZER: u16 = 0x1532;
 pub const REPORT_LEN: usize = 90;
 pub const ARGS_LEN: usize = 80;
 
-/// Both mice ignore it, on reads and writes. openrazer's fallback.
-pub const TRANSACTION_ID: u8 = 0xff;
+/// Wired mice ignore it, the Pro Click receiver refuses bit 7 set.
+pub const TRANSACTION_ID: u8 = 0x1f;
 
 pub const NOSTORE: u8 = 0x00;
 pub const VARSTORE: u8 = 0x01;
 
-/// Never seen busy; bounded anyway.
-pub const BUSY_RETRIES: usize = 10;
-pub const BUSY_DELAY: Duration = Duration::from_millis(1);
+/// Known from wire and receiver, wired answers on first GET,
+/// receiver every read is busy 3-5 times first (about 8ms)
+pub const REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
+pub const BUSY_POLL: Duration = Duration::from_millis(1);
 
 const CONFIG_USAGE_PAGE: u16 = 0xff00;
 
@@ -98,8 +102,7 @@ pub const EFFECT_SPECTRUM: u8 = 0x03;
 
 // ------------------------------------------------------------ capabilities ---
 
-/// openrazer maps these three; 250 untested.
-pub const REPORT_RATES: [u32; 3] = [125, 500, 1000];
+pub const REPORT_RATES: [u32; 4] = [125, 250, 500, 1000];
 
 pub const DPI_MIN: u32 = 100;
 /// Synapse steps by 50 on some mice. 100 until one is checked.
@@ -346,6 +349,7 @@ pub fn poll_byte(hz: u32) -> Result<u8> {
     match hz {
         1000 => Ok(0x01),
         500 => Ok(0x02),
+        250 => Ok(0x04),
         125 => Ok(0x08),
         _ => Err(Error::invalid(
             "ReportRate",
@@ -358,6 +362,7 @@ pub fn poll_hz(byte: u8) -> Option<u32> {
     match byte {
         0x01 => Some(1000),
         0x02 => Some(500),
+        0x04 => Some(250),
         0x08 => Some(125),
         _ => None,
     }
@@ -467,6 +472,30 @@ pub fn check_answer(request: &Report, answer: Report) -> Result<Report> {
     }
 }
 
+/// GET until the answer isn't busy, or `timeout` passes.
+pub fn wait_out_busy(
+    path: &Path,
+    mut get: impl FnMut() -> Result<Report>,
+    timeout: Duration,
+    poll: Duration,
+) -> Result<Report> {
+    let start = Instant::now();
+    let deadline = start + timeout;
+    loop {
+        std::thread::sleep(poll);
+        let answer = get()?;
+        if answer.status != Status::Busy {
+            return Ok(answer);
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::Timeout {
+                path: path.to_path_buf(),
+                waited: start.elapsed(),
+            });
+        }
+    }
+}
+
 fn name(report: &Report) -> String {
     format!("{:02x}/{:02x}", report.class, report.command)
 }
@@ -481,15 +510,36 @@ impl<'a> Razer<'a> {
     }
 
     pub fn is_config_node(descriptor: &ReportDescriptor) -> bool {
-        // TODO: the Feature's size isn't in ReportDescriptor yet; check 90 here
-        // once it is.
-        todo!("has_usage_page(CONFIG_USAGE_PAGE) && is_unnumbered()")
+        descriptor.has_usage_page(CONFIG_USAGE_PAGE)
+            && descriptor.is_unnumbered()
+            && descriptor.feature_len(0) == Some(REPORT_LEN)
     }
 }
 
 impl Exchange for Razer<'_> {
     fn exchange(&mut self, request: &Report) -> Result<Report> {
-        todo!("set_feature_report with a leading 00, get_feature_report until not busy")
+        let mut report = [0u8; REPORT_LEN + 1];
+        report[1..].copy_from_slice(&request.to_bytes());
+        self.hidraw.set_feature_report(&report)?;
+        let path = self.hidraw.path().to_path_buf();
+        let get = || {
+            let mut buf = [0u8; REPORT_LEN + 1];
+            let n = self.hidraw.get_feature_report(&mut buf)?;
+            if buf[1] == Status::Busy.to_byte() {
+                return Ok(Report {
+                    status: Status::Busy,
+                    class: request.class,
+                    command: request.command,
+                    args: Vec::new(),
+                });
+            }
+            let bytes = buf
+                .get(1..n)
+                .ok_or_else(|| Error::invalid("feature report", format!("{n} bytes back")))?;
+            Report::parse(bytes)
+        };
+        let answer = wait_out_busy(&path, get, REQUEST_TIMEOUT, BUSY_POLL)?;
+        check_answer(request, answer)
     }
 }
 
@@ -518,12 +568,92 @@ impl Model {
     /// `Stages=`. No driver section is `Model::unlisted`; a bad key is
     /// `Error::ProbeFailed`, named.
     pub fn from_entry(entry: &DeviceEntry) -> Result<Self> {
-        todo!()
+        if entry.driver_section().is_none() {
+            return Ok(Self::unlisted());
+        }
+        let dpi_max = Self::key(entry, "DpiMax")?;
+        if !(DPI_MIN..=u32::from(u16::MAX)).contains(&dpi_max) {
+            return Err(Self::probe_failed(format!(
+                "DpiMax={dpi_max}, not {DPI_MIN}..={}",
+                u16::MAX
+            )));
+        }
+        let stages = Self::key(entry, "Stages")?;
+        if !(1..=MAX_STAGES).contains(&stages) {
+            return Err(Self::probe_failed(format!(
+                "Stages={stages} is not within 1..={MAX_STAGES}"
+            )));
+        }
+        let color_depth = match Self::raw(entry, "ColorDepth")?.trim() {
+            "rgb" => ColorDepth::Rgb888,
+            "monochrome" => ColorDepth::Monochrome,
+            other => {
+                return Err(Self::probe_failed(format!(
+                    "ColorDepth={other:?}, expected rgb or monochrome"
+                )));
+            }
+        };
+        let mut leds: Vec<LedSpec> = Vec::new();
+        for item in Self::raw(entry, "Leds")?.split(';') {
+            let item = item.trim();
+            if item.is_empty() {
+                continue;
+            }
+            let (id, name) = item
+                .split_once(':')
+                .ok_or_else(|| Self::probe_failed(format!("Leds: {item:?} isn't id:namegit apply -v /tmp/claude-1000/s/467515076476/scratchpad/from-entry-tests.patchrct")))?;
+            let id = u8::from_str_radix(id.trim(), 16)
+                .map_err(|_| Self::probe_failed(format!("Leds: {id:?} isn't a hex id")))?;
+            let name = name.trim();
+            if name.is_empty() {
+                return Err(Self::probe_failed(format!("Leds: {id:02x} has no name")));
+            }
+            if leds.iter().any(|led| led.id == id) {
+                return Err(Self::probe_failed(format!("Leds: {id:02x} listed twice")));
+            }
+            leds.push(LedSpec {
+                id,
+                name: name.to_owned(),
+            });
+        }
+        Ok(Self {
+            leds,
+            color_depth,
+            dpi_max,
+            stages,
+            writable: true,
+        })
+    }
+
+    fn probe_failed(message: impl Into<String>) -> Error {
+        Error::ProbeFailed {
+            driver: "razer".to_owned(),
+            message: message.into(),
+        }
+    }
+
+    fn key<T: FromStr>(entry: &DeviceEntry, name: &'static str) -> Result<T> {
+        let raw = Self::raw(entry, name)?;
+        raw.trim()
+            .parse()
+            .map_err(|_| Self::probe_failed(format!("{name}={raw} isn't valid")))
+    }
+
+    fn raw<'a>(entry: &'a DeviceEntry, name: &'static str) -> Result<&'a str> {
+        entry
+            .get(name)
+            .ok_or_else(|| Self::probe_failed(format!("{name} missing")))
     }
 
     /// No LEDs, no stage padding, read-only.
     pub fn unlisted() -> Self {
-        todo!()
+        Self {
+            leds: vec![],
+            color_depth: ColorDepth::Rgb888,
+            dpi_max: 0, // 0 for an unlisted mouse: pad to what it reports
+            stages: 0,  // 0 for an unlisted mouse: pad to what it reports
+            writable: false,
+        }
     }
 }
 
@@ -535,7 +665,86 @@ pub fn read_device(
     info: &HidInfo,
     devnode: PathBuf,
 ) -> Result<Device> {
-    todo!("firmware, poll rate, stages (VARSTORE), then per LED brightness and effect")
+    let mut device = Device::new(
+        ModelId::new(info.bus, info.vendor, info.product),
+        name,
+        "razer",
+    );
+    device.devnode = Some(devnode);
+    let mut profile = Profile::new(0);
+    profile.is_active = true;
+    let answer = io.exchange(&get_firmware()?)?;
+    let &[major, minor, ..] = answer.args.as_slice() else {
+        return Err(Error::invalid(
+            "firmware",
+            format!("{answer:?} answer is incorrect"),
+        ));
+    };
+    device.firmware_version = format!("{major}.{minor}");
+    let answer = io.exchange(&get_poll_rate()?)?;
+    let &[byte, ..] = answer.args.as_slice() else {
+        return Err(Error::invalid("report rate", "empty answer"));
+    };
+    let hz = poll_hz(byte);
+    profile.report_rate = hz.unwrap_or(0);
+    profile.report_rates = match (model.writable, hz) {
+        (true, _) => REPORT_RATES.to_vec(),
+        (false, Some(hz)) => vec![hz],
+        (false, None) => Vec::new(),
+    };
+    let stages = decode_stages(&io.exchange(&get_stages(VARSTORE)?)?.args)?;
+    let reported = stages.dpis.len();
+    let slots = reported.max(model.stages);
+    let range: Vec<u32> = (DPI_MIN..=model.dpi_max)
+        .step_by(DPI_STEP as usize)
+        .collect();
+    let current = usize::from(stages.active) - 1;
+    for i in 0..slots {
+        let dpi = match stages.dpis.get(i) {
+            Some(&(x, y)) if x == y => Dpi::Single(u32::from(x)),
+            Some(&(x, y)) => Dpi::Separate {
+                x: u32::from(x),
+                y: u32::from(y),
+            },
+            None => Dpi::Single(DPI_MIN),
+        };
+        let dpis = if model.writable {
+            range.clone()
+        } else {
+            vec![dpi.x()]
+        };
+        let mut res = Resolution::new(i as u32, dpi, dpis);
+        res.caps.disable = model.writable;
+        res.is_disabled = i >= reported;
+        res.is_active = i == current;
+        res.is_default = res.is_active;
+        profile.resolutions.push(res);
+    }
+    let modes: Vec<u32> = [
+        LedMode::Off,
+        LedMode::On,
+        LedMode::Cycle,
+        LedMode::Breathing,
+    ]
+    .map(|m| m as u32)
+    .to_vec();
+    for (i, spec) in model.leds.iter().enumerate() {
+        let answer = io.exchange(&get_brightness(spec.id)?)?;
+        let &[_, _, value, ..] = answer.args.as_slice() else {
+            return Err(Error::invalid(
+                "brightness",
+                format!("{} bytes", answer.args.len()),
+            ));
+        };
+        let (mode, color) = decode_effect(&io.exchange(&get_effect(spec.id)?)?.args)?;
+        let mut led = Led::new(i as u32, modes.clone(), model.color_depth);
+        led.mode = mode;
+        led.color = color;
+        led.brightness = u32::from(value);
+        profile.leds.push(led);
+    }
+    device.profiles.push(profile);
+    Ok(device)
 }
 
 /// Dirty state to requests, in commit order: poll rate, stages, then per
@@ -572,9 +781,6 @@ pub fn unlisted_name(hid_name: &str) -> String {
 
 // ------------------------------------------------------------------ driver ---
 
-// TODO: register in DriverRegistry::with_builtin once probe and
-// claims_unlisted stop being todo!(): claims_unlisted runs on every unlisted
-// node, so registering early panics the daemon.
 pub struct RazerDriver;
 
 impl Driver for RazerDriver {
@@ -584,7 +790,23 @@ impl Driver for RazerDriver {
 
     /// Config node, then `Model::from_entry`, then `read_device`.
     fn probe(&self, ctx: ProbeContext<'_>) -> Result<ProbeResult> {
-        todo!()
+        let descriptor = ReportDescriptor::parse(&ctx.hidraw.report_descriptor()?)?;
+        if !Razer::is_config_node(&descriptor) {
+            return Err(Error::ProbeFailed {
+                driver: self.id().to_owned(),
+                message: "not the configuration interface".to_owned(),
+            });
+        }
+        let model = Model::from_entry(ctx.entry)?;
+        let info = ctx.hidraw.info().clone();
+        let devnode = ctx.hidraw.path().to_path_buf();
+        let mut io = Razer::new(ctx.hidraw);
+        let mut device = read_device(&mut io, &model, &ctx.entry.name, &info, devnode)?;
+        device.device_type = ctx.entry.device_type;
+        Ok(ProbeResult {
+            device,
+            backend: Box::new(RazerBackend { model }),
+        })
     }
 
     fn claims_unlisted(
@@ -593,7 +815,7 @@ impl Driver for RazerDriver {
         slot: Option<u8>,
     ) -> Result<Option<Unlisted>> {
         // No receivers yet, so a slot means it isn't ours.
-        todo!("None for Some(slot), else claim(hidraw)")
+        Ok(None)
     }
 }
 
@@ -609,7 +831,14 @@ impl DeviceBackend for RazerBackend {
 
     /// `read_device` again; staged changes go.
     fn reload(&mut self, device: &mut Device, hidraw: &mut HidrawDevice) -> Result<()> {
-        todo!()
+        let name = &device.name;
+        let info = hidraw.info().clone();
+        let devnode = hidraw.path().to_path_buf();
+        let mut io = Razer::new(hidraw);
+        let fresh = read_device(&mut io, &self.model, name, &info, devnode)?;
+        device.profiles = fresh.profiles;
+        device.firmware_version = fresh.firmware_version;
+        Ok(())
     }
 }
 

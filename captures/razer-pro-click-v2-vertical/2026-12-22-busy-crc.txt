@@ -1,0 +1,14 @@
+# 2026-12-22T17:02:02Z /dev/hidraw8 (iface 0), receiver (1532:00c8), busy_crc.py: 04/86 x200 under tid 1f, reads only
+busy answers 760: bad CRC 12, wrong echo 0; ioctl returned [91]
+  busy: 01 1f 00 00 00 26 04 86 01 00 … crc a5 (calc a5)
+  busy: 01 1f 00 00 00 26 04 86 01 00 … crc a5 (calc a5)
+# busy_crc_bad.py: 04/86 x400 under tid 1f; bad-CRC busy answers shown, final answers checked too
+  bad busy (poll 4): crc a2 calc a5; non-zero bytes [(0, '01'), (1, '1f'), (5, '26'), (6, '04'), (7, '86'), (8, '01'), (88, 'a2')]
+  bad busy (poll 4): crc a2 calc a5; non-zero bytes [(0, '01'), (1, '1f'), (5, '26'), (6, '04'), (7, '86'), (8, '01'), (88, 'a2')]
+  bad busy (poll 4): crc a2 calc a5; non-zero bytes [(0, '01'), (1, '1f'), (5, '26'), (6, '04'), (7, '86'), (8, '01'), (88, 'a2')]
+  bad busy (poll 4): crc a2 calc a5; non-zero bytes [(0, '01'), (1, '1f'), (5, '26'), (6, '04'), (7, '86'), (8, '01'), (88, 'a2')]
+busy 1448, bad CRC 18; final answers 400, bad CRC 0
+# Every bad busy answer is the last poll before the real one, with the request
+# still in the args but the CRC already the final answer's (a2, worked out
+# from the stages answer). A torn read: the receiver writes the CRC first.
+# Final answers: 400 of 400 good. Parsing a busy answer would fail ~1 read in 22.

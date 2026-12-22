@@ -23,6 +23,8 @@
 //!
 //! Then `bSize` data bytes, little-endian. Misread one length and the rest is garbage.
 
+use std::collections::BTreeMap;
+
 use crate::error::{Error, Result};
 
 /// `bSize` 3 means four bytes. The easiest way to desync a walk.
@@ -32,12 +34,18 @@ const SIZE_OF_LONG_FORM: usize = 4;
 const LONG_ITEM_PREFIX: u8 = 0xFE;
 
 /// `bType` values.
+const TYPE_MAIN: u8 = 0;
 const TYPE_GLOBAL: u8 = 1;
 
 /// Global `bTag` for Usage Page.
 const TAG_USAGE_PAGE: u8 = 0x0;
 /// Global `bTag` for Report ID.
 const TAG_REPORT_ID: u8 = 0x8;
+const TAG_FEATURE: u8 = 0xB;
+const TAG_REPORT_SIZE: u8 = 0x7;
+const TAG_REPORT_COUNT: u8 = 0x9;
+const TAG_PUSH: u8 = 0xA;
+const TAG_POP: u8 = 0xB;
 
 /// One item from a report descriptor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,15 +138,19 @@ pub struct ReportDescriptor {
     usage_pages: Vec<u16>,
     /// Ascending, deduplicated. Empty means unnumbered, which is what marks the C-18's config node.
     report_ids: Vec<u8>,
+    feature: BTreeMap<u8, u64>,
 }
 
 impl ReportDescriptor {
-    /// Collects Usage Page and Report ID items. A page can be 1, 2 or 4 bytes, so
-    /// narrow to `u16`. Reject a Report ID over a byte; truncating could invent one.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let items = walk(bytes)?;
         let mut usage_pages = Vec::new();
         let mut report_ids = Vec::new();
+        let mut feature_bits: BTreeMap<u8, u64> = BTreeMap::new();
+        let mut size: u32 = 0;
+        let mut count: u32 = 0;
+        let mut id: u8 = 0;
+        let mut stack: Vec<(u32, u32, u8)> = Vec::new();
         for item in &items {
             if item.item_type == TYPE_GLOBAL && item.tag == TAG_USAGE_PAGE {
                 let page = item.value as u16;
@@ -154,6 +166,21 @@ impl ReportDescriptor {
                     )
                 })?;
                 report_ids.push(report);
+                id = report;
+            }
+            match (item.item_type, item.tag) {
+                (TYPE_GLOBAL, TAG_REPORT_SIZE) => size = item.value,
+                (TYPE_GLOBAL, TAG_REPORT_COUNT) => count = item.value,
+                (TYPE_GLOBAL, TAG_PUSH) => stack.push((size, count, id)),
+                (TYPE_GLOBAL, TAG_POP) => {
+                    (size, count, id) = stack.pop().ok_or_else(|| {
+                        Error::invalid("report descriptor", "pop with nothing pushed")
+                    })?;
+                }
+                (TYPE_MAIN, TAG_FEATURE) => {
+                    *feature_bits.entry(id).or_insert(0) += u64::from(size) * u64::from(count);
+                }
+                _ => {}
             }
         }
         report_ids.sort_unstable();
@@ -161,7 +188,14 @@ impl ReportDescriptor {
         Ok(Self {
             usage_pages,
             report_ids,
+            feature: feature_bits,
         })
+    }
+
+    pub fn feature_len(&self, report_id: u8) -> Option<usize> {
+        self.feature
+            .get(&report_id)
+            .map(|bits| bits.div_ceil(8) as usize)
     }
 
     pub fn usage_pages(&self) -> &[u16] {

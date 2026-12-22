@@ -8,7 +8,8 @@
 //! the bodies are filled in.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use super::*;
 use crate::db::DeviceDb;
@@ -229,6 +230,52 @@ const C18_IFACE2: [u8; 32] = [
     0x08, 0x95, 0x40, 0x81, 0x02, 0x09, 0x21, 0x91, 0x02, 0x09, 0x22, 0x95, 0x08, 0xb1, 0x02, 0xc0,
 ];
 
+/// Pro Click V2 Vertical on the cable (00c7): boot mouse, then the config Feature.
+const PRO_CLICK_IFACE0: [u8; 94] = [
+    0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x05,
+    0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x05, 0x81, 0x02, 0x75, 0x01, 0x95, 0x0b, 0x81, 0x03,
+    0x05, 0x0c, 0x0a, 0x38, 0x02, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0x05,
+    0x01, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0x09, 0x30, 0x09,
+    0x31, 0x16, 0x01, 0x80, 0x26, 0xff, 0x7f, 0x75, 0x10, 0x95, 0x02, 0x81, 0x06, 0xc0, 0x06, 0x00,
+    0xff, 0x09, 0x02, 0x15, 0x00, 0x25, 0x01, 0x75, 0x08, 0x95, 0x5a, 0xb1, 0x01, 0xc0,
+];
+
+/// Its receiver (00c8): the same shape. The config node.
+const PRO_CLICK_RECEIVER_IFACE0: [u8; 100] = [
+    0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x05,
+    0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x05, 0x81, 0x02, 0x75, 0x01, 0x95, 0x03, 0x81, 0x03,
+    0x75, 0x01, 0x95, 0x08, 0x81, 0x03, 0x05, 0x0c, 0x0a, 0x38, 0x02, 0x15, 0x81, 0x25, 0x7f, 0x75,
+    0x08, 0x95, 0x01, 0x81, 0x06, 0x05, 0x01, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95,
+    0x01, 0x81, 0x06, 0x09, 0x30, 0x09, 0x31, 0x16, 0x01, 0x80, 0x26, 0xff, 0x7f, 0x75, 0x10, 0x95,
+    0x02, 0x81, 0x06, 0xc0, 0x06, 0x00, 0xff, 0x09, 0x02, 0x15, 0x00, 0x25, 0x01, 0x75, 0x08, 0x95,
+    0x5a, 0xb1, 0x01, 0xc0,
+];
+
+/// Receiver iface 1: keyboard and vendor reports, one of them on page
+/// 0xFF00, but numbered (report 0x0a).
+const PRO_CLICK_RECEIVER_IFACE1: [u8; 314] = [
+    0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0x00,
+    0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x19, 0x00, 0x2a, 0xff, 0x00, 0x15, 0x00, 0x26,
+    0xff, 0x00, 0x75, 0x08, 0x95, 0x0e, 0x81, 0x00, 0x05, 0x08, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00,
+    0x25, 0x01, 0x75, 0x01, 0x95, 0x03, 0x91, 0x02, 0x95, 0x05, 0x91, 0x01, 0xc0, 0x05, 0x01, 0x09,
+    0x02, 0xa1, 0x01, 0x85, 0x0a, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x06, 0x15,
+    0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x06, 0x81, 0x02, 0x75, 0x01, 0x95, 0x02, 0x81, 0x03, 0x06,
+    0x00, 0xff, 0x09, 0x40, 0x75, 0x08, 0x95, 0x02, 0x15, 0x81, 0x25, 0x7f, 0x81, 0x02, 0x05, 0x01,
+    0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0x09, 0x30, 0x09, 0x31,
+    0x16, 0x00, 0x80, 0x26, 0xff, 0x7f, 0x75, 0x10, 0x95, 0x02, 0x81, 0x06, 0xc0, 0xc0, 0x05, 0x0c,
+    0x09, 0x01, 0xa1, 0x01, 0x85, 0x02, 0x19, 0x00, 0x2a, 0x3c, 0x02, 0x15, 0x00, 0x26, 0x3c, 0x02,
+    0x95, 0x01, 0x75, 0x10, 0x81, 0x00, 0x75, 0x08, 0x95, 0x0d, 0x81, 0x01, 0xc0, 0x05, 0x01, 0x09,
+    0x80, 0xa1, 0x01, 0x85, 0x03, 0x19, 0x81, 0x29, 0x83, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95,
+    0x03, 0x81, 0x02, 0x95, 0x05, 0x81, 0x01, 0x75, 0x08, 0x95, 0x0e, 0x81, 0x01, 0xc0, 0x05, 0x01,
+    0x09, 0x00, 0xa1, 0x01, 0x85, 0x04, 0x09, 0x03, 0x15, 0x00, 0x26, 0xff, 0x00, 0x35, 0x00, 0x46,
+    0xff, 0x00, 0x75, 0x08, 0x95, 0x0f, 0x81, 0x00, 0xc0, 0x05, 0x01, 0x09, 0x00, 0xa1, 0x01, 0x85,
+    0x05, 0x09, 0x03, 0x15, 0x00, 0x26, 0xff, 0x00, 0x35, 0x00, 0x46, 0xff, 0x00, 0x75, 0x08, 0x95,
+    0x0f, 0x81, 0x00, 0xc0, 0x05, 0x01, 0x09, 0x00, 0xa1, 0x01, 0x85, 0x08, 0x09, 0x03, 0x15, 0x00,
+    0x26, 0xff, 0x00, 0x35, 0x00, 0x46, 0xff, 0x00, 0x75, 0x08, 0x95, 0x0f, 0x81, 0x00, 0xc0, 0x05,
+    0x01, 0x09, 0x00, 0xa1, 0x01, 0x85, 0x09, 0x09, 0x03, 0x15, 0x00, 0x26, 0xff, 0x00, 0x35, 0x00,
+    0x46, 0xff, 0x00, 0x75, 0x08, 0x95, 0x0f, 0x81, 0x00, 0xc0,
+];
+
 fn config_node(descriptor: &[u8]) -> bool {
     Razer::is_config_node(&ReportDescriptor::parse(descriptor).expect("parses"))
 }
@@ -273,22 +320,24 @@ fn a_request_over_eighty_args_is_an_error() {
 
 #[test]
 fn requests_encode_as_the_mice_accepted_them() {
+    // Captured with tid ff; all three mice answer 1f the same, and the
+    // receiver only takes 00..7f. The CRC doesn't cover byte 1.
     let cases: [(&str, Report, [u8; REPORT_LEN]); 6] = [
         (
             "firmware",
             get_firmware().unwrap(),
-            wire(&[0x00, 0xff, 0x00, 0x00, 0x00, 0x02, 0x00, 0x81], 0x83),
+            wire(&[0x00, 0x1f, 0x00, 0x00, 0x00, 0x02, 0x00, 0x81], 0x83),
         ),
         (
             "poll rate",
             get_poll_rate().unwrap(),
-            wire(&[0x00, 0xff, 0x00, 0x00, 0x00, 0x01, 0x00, 0x85], 0x84),
+            wire(&[0x00, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00, 0x85], 0x84),
         ),
         (
             "stages",
             get_stages(VARSTORE).unwrap(),
             wire(
-                &[0x00, 0xff, 0x00, 0x00, 0x00, 0x26, 0x04, 0x86, 0x01],
+                &[0x00, 0x1f, 0x00, 0x00, 0x00, 0x26, 0x04, 0x86, 0x01],
                 0xa5,
             ),
         ),
@@ -296,7 +345,7 @@ fn requests_encode_as_the_mice_accepted_them() {
             "logo brightness",
             get_brightness(0x04).unwrap(),
             wire(
-                &[0x00, 0xff, 0x00, 0x00, 0x00, 0x03, 0x0f, 0x84, 0x01, 0x04],
+                &[0x00, 0x1f, 0x00, 0x00, 0x00, 0x03, 0x0f, 0x84, 0x01, 0x04],
                 0x8d,
             ),
         ),
@@ -304,7 +353,7 @@ fn requests_encode_as_the_mice_accepted_them() {
             "logo effect",
             get_effect(0x04).unwrap(),
             wire(
-                &[0x00, 0xff, 0x00, 0x00, 0x00, 0x0c, 0x0f, 0x82, 0x01, 0x04],
+                &[0x00, 0x1f, 0x00, 0x00, 0x00, 0x0c, 0x0f, 0x82, 0x01, 0x04],
                 0x84,
             ),
         ),
@@ -312,7 +361,7 @@ fn requests_encode_as_the_mice_accepted_them() {
             "set 1000 Hz",
             set_poll_rate(1000).unwrap(),
             wire(
-                &[0x00, 0xff, 0x00, 0x00, 0x00, 0x01, 0x00, 0x05, 0x01],
+                &[0x00, 0x1f, 0x00, 0x00, 0x00, 0x01, 0x00, 0x05, 0x01],
                 0x05,
             ),
         ),
@@ -324,11 +373,19 @@ fn requests_encode_as_the_mice_accepted_them() {
 
 #[test]
 fn the_stage_write_the_basilisk_took_encodes_byte_for_byte() {
-    // Sent by razer_stage_write_test.py's restore, and stored.
-    let mut head = vec![0x00, 0xff, 0x00, 0x00, 0x00, 0x26, 0x04, 0x06];
+    // Sent by razer_stage_write_test.py's restore, and stored, with tid ff.
+    // The Basilisk ignores the tid on writes too (2026-12-18-tid-write.txt).
+    let mut head = vec![0x00, 0x1f, 0x00, 0x00, 0x00, 0x26, 0x04, 0x06];
     head.extend_from_slice(&BASILISK_STAGES);
     let request = set_stages(VARSTORE, &basilisk_stages()).unwrap();
     assert_eq!(request.to_bytes(), wire(&head, 0x24));
+}
+
+#[test]
+fn the_transaction_id_has_bit_7_clear() {
+    // The Pro Click's receiver times out any id from 80 up, at once; wired
+    // mice take all 256. captures/razer-pro-click-v2-vertical/2026-12-21-probe-receiver.txt
+    assert_eq!(TRANSACTION_ID & 0x80, 0, "{TRANSACTION_ID:#04x}");
 }
 
 #[test]
@@ -428,19 +485,165 @@ fn an_answer_for_another_command_is_an_error() {
     assert!(check_answer(&request, reply).is_err());
 }
 
+// --------------------------------------------------------- wait_out_busy ---
+
+const TEST_NODE: &str = "/dev/hidraw-test";
+const SHORT: Duration = Duration::from_millis(20);
+
+fn firmware(status: Status) -> Report {
+    answer(&req(GET_FIRMWARE, 0x02, &[]), status, &DEATHADDER_FIRMWARE)
+}
+
+#[test]
+fn busy_three_times_then_ok_is_the_ok_answer_after_four_gets() {
+    // What every read through the Pro Click's receiver looks like.
+    let mut calls = 0;
+    let got = wait_out_busy(
+        Path::new(TEST_NODE),
+        || {
+            calls += 1;
+            Ok(firmware(if calls <= 3 { Status::Busy } else { Status::Ok }))
+        },
+        REQUEST_TIMEOUT,
+        BUSY_POLL,
+    )
+    .unwrap();
+    assert_eq!(got, firmware(Status::Ok));
+    assert_eq!(calls, 4);
+}
+
+#[test]
+fn an_answer_on_the_first_get_is_one_call() {
+    // Wired.
+    let mut calls = 0;
+    let got = wait_out_busy(
+        Path::new(TEST_NODE),
+        || {
+            calls += 1;
+            Ok(firmware(Status::Ok))
+        },
+        REQUEST_TIMEOUT,
+        BUSY_POLL,
+    )
+    .unwrap();
+    assert_eq!(got.status, Status::Ok);
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn it_sleeps_before_the_first_get() {
+    let start = Instant::now();
+    let mut first = None;
+    wait_out_busy(
+        Path::new(TEST_NODE),
+        || {
+            first.get_or_insert_with(|| start.elapsed());
+            Ok(firmware(Status::Ok))
+        },
+        REQUEST_TIMEOUT,
+        SHORT,
+    )
+    .unwrap();
+    let first = first.unwrap();
+    assert!(first >= SHORT, "first GET after {first:?}");
+}
+
+#[test]
+fn busy_forever_times_out_on_the_node() {
+    let start = Instant::now();
+    let result = wait_out_busy(
+        Path::new(TEST_NODE),
+        || Ok(firmware(Status::Busy)),
+        SHORT,
+        BUSY_POLL,
+    );
+    let took = start.elapsed();
+    assert!(
+        matches!(&result, Err(Error::Timeout { path, .. }) if path == Path::new(TEST_NODE)),
+        "{result:?}"
+    );
+    assert!(took >= SHORT, "gave up after {took:?}");
+    // The timeout passed in, not REQUEST_TIMEOUT.
+    assert!(took < REQUEST_TIMEOUT, "took {took:?}");
+}
+
+#[test]
+fn an_answer_is_taken_even_with_no_time_left() {
+    // The deadline is checked after each GET, so one always happens.
+    let got = wait_out_busy(
+        Path::new(TEST_NODE),
+        || Ok(firmware(Status::Ok)),
+        Duration::ZERO,
+        BUSY_POLL,
+    );
+    assert_eq!(got.unwrap().status, Status::Ok);
+}
+
+#[test]
+fn a_get_error_is_returned_without_retrying() {
+    let mut calls = 0;
+    let result = wait_out_busy(
+        Path::new(TEST_NODE),
+        || {
+            calls += 1;
+            Err(Error::Other("ioctl failed".to_string()))
+        },
+        REQUEST_TIMEOUT,
+        BUSY_POLL,
+    );
+    assert!(matches!(result, Err(Error::Other(_))), "{result:?}");
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn a_failure_comes_back_as_is_for_check_answer() {
+    let got = wait_out_busy(
+        Path::new(TEST_NODE),
+        || Ok(firmware(Status::Failure)),
+        REQUEST_TIMEOUT,
+        BUSY_POLL,
+    );
+    assert_eq!(got.unwrap().status, Status::Failure);
+}
+
 // ---------------------------------------------------------- poll rate ---
 
 #[test]
-fn poll_bytes_are_openrazers() {
-    for (hz, byte) in [(1000, 0x01), (500, 0x02), (125, 0x08)] {
+fn poll_bytes_are_1000_over_hz() {
+    // 01 02 08 are openrazer's. 04 read, written and timed on the Pro Click:
+    // captures/razer-pro-click-v2-vertical/2026-12-21-poll-*.txt
+    for (hz, byte) in [(1000, 0x01), (500, 0x02), (250, 0x04), (125, 0x08)] {
         assert_eq!(poll_byte(hz).unwrap(), byte, "{hz} Hz");
         assert_eq!(poll_hz(byte), Some(hz), "{byte:#04x}");
     }
 }
 
 #[test]
-fn two_fifty_hz_is_refused_until_its_byte_is_checked() {
-    assert!(poll_byte(250).is_err());
+fn every_advertised_rate_has_a_byte() {
+    for hz in REPORT_RATES {
+        let byte = poll_byte(hz).unwrap();
+        assert_eq!(poll_hz(byte), Some(hz), "{hz} Hz");
+    }
+}
+
+#[test]
+fn every_rate_with_a_byte_is_advertised() {
+    // A mouse set to a rate Piper can't offer can't be set back to it.
+    for byte in 0..=u8::MAX {
+        if let Some(hz) = poll_hz(byte) {
+            assert!(
+                REPORT_RATES.contains(&hz),
+                "{hz} Hz ({byte:#04x}) not in {REPORT_RATES:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_rate_with_no_byte_is_refused() {
+    for hz in [0, 333, 2000] {
+        assert!(poll_byte(hz).is_err(), "{hz} Hz");
+    }
 }
 
 #[test]
@@ -701,6 +904,79 @@ fn an_led_without_an_id_is_a_probe_failure() {
     );
 }
 
+#[test]
+fn the_shipped_pro_click_file_covers_cable_and_receiver() {
+    // 00c7 on the cable, 00c8 the receiver: one mouse, one file.
+    for product in [0x00c7, 0x00c8] {
+        let model = Model::from_entry(&shipped(product)).unwrap();
+        let leds: Vec<(u8, &str)> = model.leds.iter().map(|l| (l.id, l.name.as_str())).collect();
+        assert_eq!(leds, [(0x0a, "underglow")], "{product:#06x}");
+        assert_eq!((model.dpi_max, model.stages), (30000, 5), "{product:#06x}");
+        assert!(model.writable, "{product:#06x}");
+    }
+}
+
+#[test]
+fn a_bad_color_depth_names_the_value() {
+    let result = entry_from(
+        "bad-depth",
+        "Leds=04:logo\nColorDepth=rgbw\nDpiMax=6400\nStages=5\n",
+    );
+    match result {
+        Err(Error::ProbeFailed { message, .. }) => {
+            assert!(
+                message.contains("rgbw") && !message.contains("Ok("),
+                "{message}"
+            )
+        }
+        other => panic!("expected ProbeFailed, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_missing_color_depth_says_missing() {
+    let result = entry_from("no-depth", "Leds=04:logo\nDpiMax=6400\nStages=5\n");
+    match result {
+        Err(Error::ProbeFailed { message, .. }) => {
+            assert!(
+                message.contains("ColorDepth") && !message.contains("Err("),
+                "{message}"
+            )
+        }
+        other => panic!("expected ProbeFailed, got {other:?}"),
+    }
+}
+
+#[test]
+fn stages_outside_one_to_the_table_size_are_a_probe_failure() {
+    // set_stages refuses more than MAX_STAGES, so a file can't promise them.
+    for stages in [0, MAX_STAGES + 1] {
+        let result = entry_from(
+            &format!("stages-{stages}"),
+            &format!("Leds=04:logo\nColorDepth=rgb\nDpiMax=6400\nStages={stages}\n"),
+        );
+        assert!(
+            matches!(result, Err(Error::ProbeFailed { .. })),
+            "Stages={stages}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn a_dpi_max_the_wire_cant_carry_is_a_probe_failure() {
+    // Below DPI_MIN, or past the u16 a stage holds.
+    for dpi_max in [0, DPI_MIN - 1, u32::from(u16::MAX) + 1] {
+        let result = entry_from(
+            &format!("dpi-{dpi_max}"),
+            &format!("Leds=04:logo\nColorDepth=rgb\nDpiMax={dpi_max}\nStages=5\n"),
+        );
+        assert!(
+            matches!(result, Err(Error::ProbeFailed { .. })),
+            "DpiMax={dpi_max}: {result:?}"
+        );
+    }
+}
+
 // --------------------------------------------------------- read_device ---
 
 fn deathadder() -> Fake {
@@ -894,6 +1170,56 @@ fn an_unlisted_basilisk_has_no_leds_and_only_its_own_dpis() {
     assert_eq!(profile.report_rates, [1000], "only the current rate");
 }
 
+/// The DeathAdder, but with this poll-rate answer.
+fn deathadder_answering_poll(args: &[u8]) -> Fake {
+    Fake::new()
+        .on(
+            req(GET_FIRMWARE, 0x02, &[]),
+            Reply::Args(DEATHADDER_FIRMWARE.to_vec()),
+        )
+        .on(req(GET_POLL_RATE, 0x01, &[]), Reply::Args(args.to_vec()))
+        .on(
+            req(GET_STAGES, 0x26, &[VARSTORE]),
+            Reply::Args(padded(&DEATHADDER_STAGES, 0x26)),
+        )
+        .on(
+            req(GET_BRIGHTNESS, 0x03, &[VARSTORE, 0x04]),
+            Reply::Args(DEATHADDER_LOGO_BRIGHTNESS.to_vec()),
+        )
+        .on(
+            req(GET_EFFECT, 0x0c, &[VARSTORE, 0x04]),
+            Reply::Args(DEATHADDER_LOGO_EFFECT.to_vec()),
+        )
+}
+
+fn read_deathadder_answering_poll(args: &[u8]) -> Result<Device> {
+    read_device(
+        &mut deathadder_answering_poll(args),
+        &Model::from_entry(&shipped(0x0098)).unwrap(),
+        "Razer DeathAdder Essential",
+        &info(0x0098, "Razer Razer DeathAdder Essential"),
+        PathBuf::from("/dev/hidraw-razer-fake"),
+    )
+}
+
+#[test]
+fn an_unknown_poll_byte_reads_as_rate_zero_not_an_error() {
+    // The Pro Click came set to 04 before 250 Hz was known; it must still probe.
+    let device = read_deathadder_answering_poll(&[0x10]).unwrap();
+    let profile = &device.profiles[0];
+    assert_eq!(profile.report_rate, 0);
+    assert_eq!(
+        profile.report_rates, REPORT_RATES,
+        "still settable to a known rate"
+    );
+}
+
+#[test]
+fn an_empty_poll_answer_is_an_error_not_a_panic() {
+    let result = read_deathadder_answering_poll(&[]);
+    assert!(result.is_err(), "{result:?}");
+}
+
 // ----------------------------------------------------- commit_requests ---
 
 fn deathadder_model() -> Model {
@@ -1007,6 +1333,11 @@ fn an_unlisted_mouse_refuses_to_commit_before_touching_the_node() {
 fn both_config_nodes_are_config_nodes() {
     assert!(config_node(&DEATHADDER_IFACE0), "DeathAdder iface 0");
     assert!(config_node(&BASILISK_IFACE3), "Basilisk iface 3");
+    assert!(config_node(&PRO_CLICK_IFACE0), "Pro Click iface 0");
+    assert!(
+        config_node(&PRO_CLICK_RECEIVER_IFACE0),
+        "Pro Click receiver iface 0"
+    );
 }
 
 #[test]
@@ -1016,9 +1347,17 @@ fn the_other_interfaces_are_not() {
 }
 
 #[test]
+fn a_numbered_vendor_page_is_not_the_config_node() {
+    // The receiver's iface 1 has 0xFF00 too; only the report IDs rule it out.
+    let descriptor = ReportDescriptor::parse(&PRO_CLICK_RECEIVER_IFACE1).unwrap();
+    assert!(descriptor.has_usage_page(0xff00));
+    assert!(!Razer::is_config_node(&descriptor));
+}
+
+#[test]
 fn the_c18s_config_node_is_not_a_razer_one() {
     // Page 0xFF00 and unnumbered like ours; only the 8-byte Feature tells it
-    // apart. Fails until is_config_node checks for 90 (the TODO there).
+    // apart.
     assert!(!config_node(&C18_IFACE2));
 }
 

@@ -11,6 +11,7 @@ use crate::driver::aerox::AeroxDriver;
 use crate::driver::c18::C18Driver;
 use crate::driver::hidpp20::Hidpp20Driver;
 use crate::driver::keychron::KeychronDriver;
+use crate::driver::razer::RazerDriver;
 use crate::error::{Error, Result};
 use crate::hid::HidrawDevice;
 use crate::types::DeviceType;
@@ -109,6 +110,7 @@ impl DriverRegistry {
         registry.register(Arc::new(C18Driver));
         registry.register(Arc::new(KeychronDriver));
         registry.register(Arc::new(Hidpp20Driver));
+        registry.register(Arc::new(RazerDriver));
         registry
     }
 
