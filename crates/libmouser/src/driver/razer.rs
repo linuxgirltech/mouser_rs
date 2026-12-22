@@ -40,8 +40,8 @@
 //! - LED 0x00, the whole matrix, can't be read. Read LEDs one by one.
 
 use std::ops::BitXor;
-use std::str::FromStr;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 use crate::db::DeviceEntry;
@@ -508,9 +508,9 @@ impl<'a> Razer<'a> {
     }
 
     pub fn is_config_node(descriptor: &ReportDescriptor) -> bool {
-        // TODO: the Feature's size isn't in ReportDescriptor yet; check 90 here
-        // once it is.
-        todo!("has_usage_page(CONFIG_USAGE_PAGE) && is_unnumbered()")
+        descriptor.has_usage_page(CONFIG_USAGE_PAGE)
+            && descriptor.is_unnumbered()
+            && descriptor.feature_len(0) == Some(REPORT_LEN)
     }
 }
 
@@ -549,11 +549,26 @@ impl Model {
             return Ok(Self::unlisted());
         }
         let dpi_max = Self::key(entry, "DpiMax")?;
+        if !(DPI_MIN..=u32::from(u16::MAX)).contains(&dpi_max) {
+            return Err(Self::probe_failed(format!(
+                "DpiMax={dpi_max}, not {DPI_MIN}..={}",
+                u16::MAX
+            )));
+        }
         let stages = Self::key(entry, "Stages")?;
-        let color_depth = match Self::raw(entry, "ColorDepth") {
-            Ok("rgb") => ColorDepth::Rgb888,
-            Ok("monochrome") => ColorDepth::Monochrome,
-            other => return Err(Self::probe_failed(format!("ColorDepth={other:?}, expected rgb or monochrome"))),
+        if !(1..=MAX_STAGES).contains(&stages) {
+            return Err(Self::probe_failed(format!(
+                "Stages={stages} is not within 1..={MAX_STAGES}"
+            )));
+        }
+        let color_depth = match Self::raw(entry, "ColorDepth")?.trim() {
+            "rgb" => ColorDepth::Rgb888,
+            "monochrome" => ColorDepth::Monochrome,
+            other => {
+                return Err(Self::probe_failed(format!(
+                    "ColorDepth={other:?}, expected rgb or monochrome"
+                )));
+            }
         };
         let mut leds: Vec<LedSpec> = Vec::new();
         for item in Self::raw(entry, "Leds")?.split(';') {
@@ -563,7 +578,7 @@ impl Model {
             }
             let (id, name) = item
                 .split_once(':')
-                .ok_or_else(|| Self::probe_failed(format!("Leds: {item:?} has no id")))?;
+                .ok_or_else(|| Self::probe_failed(format!("Leds: {item:?} isn't id:namegit apply -v /tmp/claude-1000/s/467515076476/scratchpad/from-entry-tests.patchrct")))?;
             let id = u8::from_str_radix(id.trim(), 16)
                 .map_err(|_| Self::probe_failed(format!("Leds: {id:?} isn't a hex id")))?;
             let name = name.trim();
@@ -573,15 +588,24 @@ impl Model {
             if leds.iter().any(|led| led.id == id) {
                 return Err(Self::probe_failed(format!("Leds: {id:02x} listed twice")));
             }
-            leds.push(LedSpec { id, name: name.to_owned() });
+            leds.push(LedSpec {
+                id,
+                name: name.to_owned(),
+            });
         }
-        Ok(Self { leds, color_depth, dpi_max, stages, writable: true })
+        Ok(Self {
+            leds,
+            color_depth,
+            dpi_max,
+            stages,
+            writable: true,
+        })
     }
 
     fn probe_failed(message: impl Into<String>) -> Error {
-        Error::ProbeFailed { 
-            driver: "razer".to_owned(), 
-            message: message.into(), 
+        Error::ProbeFailed {
+            driver: "razer".to_owned(),
+            message: message.into(),
         }
     }
 
@@ -593,12 +617,20 @@ impl Model {
     }
 
     fn raw<'a>(entry: &'a DeviceEntry, name: &'static str) -> Result<&'a str> {
-        entry.get(name).ok_or_else(|| Self::probe_failed(format!("{name} missing")))
+        entry
+            .get(name)
+            .ok_or_else(|| Self::probe_failed(format!("{name} missing")))
     }
 
     /// No LEDs, no stage padding, read-only.
     pub fn unlisted() -> Self {
-        todo!()
+        Self {
+            leds: vec![],
+            color_depth: ColorDepth::Rgb888,
+            dpi_max: 0, // 0 for an unlisted mouse: pad to what it reports
+            stages: 0,  // 0 for an unlisted mouse: pad to what it reports
+            writable: false,
+        }
     }
 }
 

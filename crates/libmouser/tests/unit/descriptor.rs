@@ -285,6 +285,102 @@ fn local_and_main_items_are_not_mistaken_for_global_ones() {
     assert!(parsed.report_ids().is_empty());
 }
 
+// --------------------------------------------------------- feature sizes ---
+
+#[test]
+fn only_the_c18_config_interface_declares_a_feature() {
+    // From the same Python walker: 8 bytes there, no Feature anywhere else.
+    for (name, bytes, _, _) in captured() {
+        let parsed = ReportDescriptor::parse(bytes).unwrap();
+        let expected = (name == "C-18 iface 2").then_some(8);
+        assert_eq!(parsed.feature_len(0), expected, "{name}");
+    }
+}
+
+#[test]
+fn a_feature_takes_size_and_count_from_earlier_items() {
+    // C-18 config: `75 08` and `95 40` come before an Input; the Feature only
+    // resets the count (`95 08`), so its size is the Input's 8 bits.
+    let parsed = ReportDescriptor::parse(&C18_CONFIG).unwrap();
+    assert_eq!(parsed.feature_len(0), Some(8));
+}
+
+#[test]
+fn the_razer_config_feature_is_ninety_bytes() {
+    // Basilisk V3 iface 3: `75 08 95 5a b1 01`.
+    let basilisk = [
+        0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x06, 0x00, 0xff, 0x09, 0x02, 0x15, 0x00, 0x25, 0x01,
+        0x75, 0x08, 0x95, 0x5a, 0xb1, 0x01, 0xc0,
+    ];
+    assert_eq!(
+        ReportDescriptor::parse(&basilisk).unwrap().feature_len(0),
+        Some(90)
+    );
+}
+
+#[test]
+fn input_and_output_items_are_not_features() {
+    // `81 02` Input, `91 02` Output: four bytes each, neither a Feature.
+    let parsed =
+        ReportDescriptor::parse(&[0x75, 0x08, 0x95, 0x04, 0x81, 0x02, 0x91, 0x02]).unwrap();
+    assert_eq!(parsed.feature_len(0), None);
+}
+
+#[test]
+fn features_are_counted_per_report_id() {
+    // Report 1 gets 2 bytes, report 2 gets 4. Nothing is unnumbered.
+    let parsed = ReportDescriptor::parse(&[
+        0x85, 0x01, 0x75, 0x08, 0x95, 0x02, 0xb1, 0x02, 0x85, 0x02, 0x95, 0x04, 0xb1, 0x02,
+    ])
+    .unwrap();
+    assert_eq!(parsed.feature_len(1), Some(2));
+    assert_eq!(parsed.feature_len(2), Some(4));
+    assert_eq!(parsed.feature_len(0), None);
+}
+
+#[test]
+fn two_feature_items_for_one_report_add_up() {
+    // Report 5: 2 bytes, then 3 more.
+    let parsed = ReportDescriptor::parse(&[
+        0x85, 0x05, 0x75, 0x08, 0x95, 0x02, 0xb1, 0x02, 0x95, 0x03, 0xb1, 0x02,
+    ])
+    .unwrap();
+    assert_eq!(parsed.feature_len(5), Some(5));
+}
+
+#[test]
+fn feature_bits_round_up_to_whole_bytes() {
+    // Three 1-bit fields are one byte on the wire.
+    let parsed = ReportDescriptor::parse(&[0x75, 0x01, 0x95, 0x03, 0xb1, 0x02]).unwrap();
+    assert_eq!(parsed.feature_len(0), Some(1));
+}
+
+#[test]
+fn push_and_pop_restore_the_globals() {
+    // Count 2, Push, count 16 and a Feature (16 bytes), Pop back to count 2
+    // and another Feature (2 bytes). `a4` is Push, `b4` Pop.
+    let parsed = ReportDescriptor::parse(&[
+        0x75, 0x08, 0x95, 0x02, 0xa4, 0x95, 0x10, 0xb1, 0x02, 0xb4, 0xb1, 0x02,
+    ])
+    .unwrap();
+    assert_eq!(parsed.feature_len(0), Some(18));
+}
+
+#[test]
+fn a_pop_with_nothing_pushed_is_an_error() {
+    // The kernel refuses the descriptor too (global stack underflow).
+    assert!(ReportDescriptor::parse(&[0xb4]).is_err());
+}
+
+#[test]
+fn a_huge_size_times_count_is_not_a_panic() {
+    // Four-byte Report Size and Count of 0xffffffff: an error or a value,
+    // never an overflow panic.
+    let _ = ReportDescriptor::parse(&[
+        0x77, 0xff, 0xff, 0xff, 0xff, 0x97, 0xff, 0xff, 0xff, 0xff, 0xb1, 0x02,
+    ]);
+}
+
 // ------------------------------------------------------------ predicates ---
 
 #[test]
