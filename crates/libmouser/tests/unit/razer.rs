@@ -820,6 +820,108 @@ fn brightness_writes_store_and_led() {
     );
 }
 
+/// One step of 2026-12-22-led-commit.txt, Pro Click LED 0a. Each looked
+/// right on the mouse.
+struct LedWrite {
+    mode: LedMode,
+    rgb: (u32, u32, u32),
+    size: usize,
+    written: &'static [u8],
+    read: [u8; 12],
+}
+
+const PRO_CLICK_LED_WRITES: [LedWrite; 5] = [
+    LedWrite {
+        mode: LedMode::On,
+        rgb: (0xff, 0x00, 0x00),
+        size: 0x09,
+        written: &[0x01, 0x0a, 0x01, 0x00, 0x00, 0x01, 0xff, 0x00, 0x00],
+        read: [
+            0x00, 0x0a, 0x01, 0x00, 0x00, 0x01, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ],
+    },
+    LedWrite {
+        mode: LedMode::On,
+        rgb: (0x00, 0x00, 0xff),
+        size: 0x09,
+        written: &[0x01, 0x0a, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0xff],
+        read: [
+            0x00, 0x0a, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0xff, 0x00, 0x00, 0x00,
+        ],
+    },
+    LedWrite {
+        mode: LedMode::Breathing,
+        rgb: (0x00, 0xff, 0x00),
+        size: 0x09,
+        written: &[0x01, 0x0a, 0x02, 0x01, 0x00, 0x01, 0x00, 0xff, 0x00],
+        read: [
+            0x00, 0x0a, 0x02, 0x01, 0x00, 0x01, 0x00, 0xff, 0x00, 0x00, 0x00, 0x00,
+        ],
+    },
+    // Plain effects go out as size 06, the last three bytes zero.
+    LedWrite {
+        mode: LedMode::Cycle,
+        rgb: (0x00, 0x00, 0x00),
+        size: 0x06,
+        written: &[0x01, 0x0a, 0x03],
+        read: [
+            0x00, 0x0a, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ],
+    },
+    LedWrite {
+        mode: LedMode::Off,
+        rgb: (0x00, 0x00, 0x00),
+        size: 0x06,
+        written: &[0x01, 0x0a, 0x00],
+        read: [
+            0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ],
+    },
+];
+
+#[test]
+fn set_effect_writes_what_the_pro_click_took() {
+    for step in PRO_CLICK_LED_WRITES {
+        let (r, g, b) = step.rgb;
+        assert_eq!(
+            set_effect(0x0a, step.mode, Color::new(r, g, b)).unwrap(),
+            req(SET_EFFECT, step.size, step.written),
+            "{:?}",
+            step.mode
+        );
+    }
+}
+
+#[test]
+fn the_pro_clicks_readbacks_decode_as_written() {
+    // So a reload after a commit shows what Piper sent.
+    for step in PRO_CLICK_LED_WRITES {
+        let (r, g, b) = step.rgb;
+        let colour = match step.mode {
+            LedMode::On | LedMode::Breathing => Color::new(r, g, b),
+            _ => Color::default(),
+        };
+        assert_eq!(
+            decode_effect(&step.read).unwrap(),
+            (step.mode, colour),
+            "{:?}",
+            step.mode
+        );
+    }
+}
+
+#[test]
+fn the_pro_clicks_factory_spectrum_decodes_as_cycle() {
+    // 11 00 37 37 00 37 after the effect byte; a spectrum write zeroes them.
+    let factory = [
+        0x00, 0x0a, 0x03, 0x00, 0x00, 0x00, 0x11, 0x00, 0x37, 0x37, 0x00, 0x37,
+    ];
+    assert_eq!(
+        decode_effect(&factory).unwrap(),
+        (LedMode::Cycle, Color::default())
+    );
+}
+
 // --------------------------------------------------------------- model ---
 
 #[test]
@@ -1237,12 +1339,38 @@ fn nothing_dirty_commits_nothing() {
 }
 
 #[test]
-fn a_report_rate_change_is_one_poll_write() {
+fn a_report_rate_change_writes_the_rate_then_the_table() {
+    // profile.is_dirty covers the rate and the active stage alike, so both
+    // go, as on the Aerox.
     let mut device = read_deathadder();
     device.profiles[0].set_report_rate(500).unwrap();
+    let table = set_stages(
+        VARSTORE,
+        &Stages {
+            active: 1,
+            dpis: vec![(1700, 1700)],
+        },
+    )
+    .unwrap();
     assert_eq!(
         commit_requests(&device.profiles[0], &deathadder_model()).unwrap(),
-        [req(SET_POLL_RATE, 0x01, &[0x02])]
+        [req(SET_POLL_RATE, 0x01, &[0x02]), table]
+    );
+}
+
+#[test]
+fn an_unknown_rate_is_not_written_back() {
+    // Read as 0 (byte not known), so nobody set it: moving a stage mustn't
+    // try to write 0 Hz.
+    let model = Model::from_entry(&shipped(0x0099)).unwrap();
+    let mut device = read_basilisk(&model);
+    device.profiles[0].report_rate = 0;
+    device.profiles[0].set_active_resolution(3).unwrap();
+    let mut stages = basilisk_stages();
+    stages.active = 4;
+    assert_eq!(
+        commit_requests(&device.profiles[0], &model).unwrap(),
+        [set_stages(VARSTORE, &stages).unwrap()]
     );
 }
 
@@ -1287,7 +1415,7 @@ fn enabling_a_stage_writes_it_too() {
 }
 
 #[test]
-fn moving_the_active_stage_writes_the_table() {
+fn moving_the_active_stage_writes_the_rate_and_the_table() {
     let model = Model::from_entry(&shipped(0x0099)).unwrap();
     let mut device = read_basilisk(&model);
     device.profiles[0].set_active_resolution(3).unwrap();
@@ -1295,7 +1423,10 @@ fn moving_the_active_stage_writes_the_table() {
     stages.active = 4;
     assert_eq!(
         commit_requests(&device.profiles[0], &model).unwrap(),
-        [set_stages(VARSTORE, &stages).unwrap()]
+        [
+            req(SET_POLL_RATE, 0x01, &[0x01]),
+            set_stages(VARSTORE, &stages).unwrap()
+        ]
     );
 }
 
@@ -1315,6 +1446,71 @@ fn an_led_change_writes_effect_then_brightness() {
 }
 
 #[test]
+fn separate_axes_go_out_as_a_pair() {
+    let mut device = read_deathadder();
+    let first = &mut device.profiles[0].resolutions[0];
+    // set_dpi won't change shape, so by hand.
+    first.dpi = Dpi::Separate { x: 800, y: 1600 };
+    first.is_dirty = true;
+    let expected = set_stages(
+        VARSTORE,
+        &Stages {
+            active: 1,
+            dpis: vec![(800, 1600)],
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        commit_requests(&device.profiles[0], &deathadder_model()).unwrap(),
+        [expected]
+    );
+}
+
+#[test]
+fn a_disabled_active_stage_is_refused() {
+    let mut device = read_deathadder();
+    let resolutions = &mut device.profiles[0].resolutions;
+    resolutions[1].is_disabled = false;
+    resolutions[0].is_disabled = true;
+    resolutions[0].is_dirty = true;
+    assert!(resolutions[0].is_active);
+    let result = commit_requests(&device.profiles[0], &deathadder_model());
+    assert!(result.is_err(), "{result:?}");
+}
+
+#[test]
+fn every_stage_disabled_is_refused() {
+    let mut device = read_deathadder();
+    let first = &mut device.profiles[0].resolutions[0];
+    first.is_disabled = true;
+    first.is_dirty = true;
+    let result = commit_requests(&device.profiles[0], &deathadder_model());
+    assert!(result.is_err(), "{result:?}");
+}
+
+#[test]
+fn a_dpi_past_u16_is_refused_not_cut() {
+    // 70000 as u16 is 4464, which the mouse would take.
+    let mut device = read_deathadder();
+    let first = &mut device.profiles[0].resolutions[0];
+    first.dpi = Dpi::Single(70_000);
+    first.is_dirty = true;
+    let result = commit_requests(&device.profiles[0], &deathadder_model());
+    assert!(result.is_err(), "{result:?}");
+}
+
+#[test]
+fn brightness_past_255_is_refused_not_cut() {
+    // set_brightness guards this; the field is pub, so commit checks too.
+    let mut device = read_deathadder();
+    let logo = &mut device.profiles[0].leds[0];
+    logo.brightness = 256;
+    logo.is_dirty = true;
+    let result = commit_requests(&device.profiles[0], &deathadder_model());
+    assert!(result.is_err(), "{result:?}");
+}
+
+#[test]
 fn an_unlisted_mouse_refuses_to_commit_before_touching_the_node() {
     let mut device = read_basilisk(&Model::unlisted());
     // Its dpis and rates hold only what's set, so mark it dirty by hand.
@@ -1325,6 +1521,44 @@ fn an_unlisted_mouse_refuses_to_commit_before_touching_the_node() {
     // /dev/null fails any ioctl, so a send would be some other error.
     let result = backend.commit(&mut device, &mut dev_null(VENDOR_RAZER));
     assert!(matches!(result, Err(Error::Unsupported(_))), "{result:?}");
+}
+
+#[test]
+fn nothing_dirty_commits_without_touching_the_node() {
+    let mut device = read_deathadder();
+    let mut backend = RazerBackend {
+        model: deathadder_model(),
+    };
+    // A send to /dev/null fails, so Ok means nothing went.
+    let result = backend.commit(&mut device, &mut dev_null(VENDOR_RAZER));
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn every_kind_of_change_is_sent_not_dropped() {
+    // Each sets a different dirty flag: the profile's, a resolution's, an LED's.
+    type Change = fn(&mut Profile);
+    let changes: [(&str, Change); 3] = [
+        ("report rate", |p| p.set_report_rate(500).unwrap()),
+        ("dpi", |p| {
+            p.resolutions[0].set_dpi(Dpi::Single(800)).unwrap()
+        }),
+        ("led", |p| p.leds[0].set_mode(LedMode::Cycle).unwrap()),
+    ];
+    for (name, change) in changes {
+        let mut device = read_deathadder();
+        change(&mut device.profiles[0]);
+        let mut backend = RazerBackend {
+            model: deathadder_model(),
+        };
+        // A send to /dev/null fails, so Ok means nothing went.
+        let result = backend.commit(&mut device, &mut dev_null(VENDOR_RAZER));
+        assert!(result.is_err(), "{name}: Ok means it never tried to send");
+        assert!(
+            device.profiles[0].has_changes(),
+            "{name}: a failed commit keeps the change staged"
+        );
+    }
 }
 
 // --------------------------------------------------------- config node ---
