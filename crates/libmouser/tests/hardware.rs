@@ -5052,3 +5052,108 @@ fn razer_exchange_keeps_up_over_many_requests() {
         }
     });
 }
+
+/// `f` on every Razer config node present, with its `.device` entry and the
+/// node's HID info; at least one must be.
+fn each_listed_razer(
+    f: impl Fn(&mut Razer<'_>, &libmouser::DeviceEntry, &libmouser::HidInfo, PathBuf),
+) {
+    let db = DeviceDb::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
+        .expect("device database");
+    let nodes = razer_config_nodes();
+    assert!(
+        !nodes.is_empty(),
+        "no Razer config node; is one plugged in?"
+    );
+    for (path, name) in nodes {
+        println!("{name}: {}", path.display());
+        let mut dev = HidrawDevice::open(&path).unwrap_or_else(|err| panic!("{name}: {err}"));
+        let info = dev.info().clone();
+        let entry = db
+            .find(BusType::Usb, info.vendor, info.product)
+            .unwrap_or_else(|| panic!("{name}: no .device entry"))
+            .clone();
+        f(&mut Razer::new(&mut dev), &entry, &info, path);
+    }
+}
+
+#[test]
+#[ignore = "requires a Razer mouse"]
+fn razer_read_device_matches_the_device_file() {
+    each_listed_razer(|io, entry, info, path| {
+        let model = razer::Model::from_entry(entry).expect("the shipped file loads");
+        let device = razer::read_device(io, &model, &entry.name, info, path)
+            .unwrap_or_else(|err| panic!("{}: {err}", entry.name));
+        assert_eq!(device.driver, "razer");
+        assert!(!device.firmware_version.is_empty(), "{}", entry.name);
+        assert_eq!(device.profiles.len(), 1);
+
+        let profile = &device.profiles[0];
+        assert!(
+            razer::REPORT_RATES.contains(&profile.report_rate),
+            "{}: {} Hz",
+            entry.name,
+            profile.report_rate
+        );
+        assert!(profile.resolutions.len() >= model.stages, "{}", entry.name);
+        let active: Vec<u32> = profile
+            .resolutions
+            .iter()
+            .filter(|r| r.is_active)
+            .map(|r| r.index)
+            .collect();
+        assert_eq!(active.len(), 1, "{}: active {active:?}", entry.name);
+        assert_eq!(profile.leds.len(), model.leds.len(), "{}", entry.name);
+
+        let enabled: Vec<String> = profile
+            .resolutions
+            .iter()
+            .filter(|r| !r.is_disabled)
+            .map(|r| format!("{:?}{}", r.dpi, if r.is_active { "*" } else { "" }))
+            .collect();
+        println!(
+            "  fw {}, {} Hz, stages {enabled:?} of {} slots",
+            device.firmware_version,
+            profile.report_rate,
+            profile.resolutions.len()
+        );
+        for (led, spec) in profile.leds.iter().zip(&model.leds) {
+            println!(
+                "  led {:02x} {}: {:?} {:?} at {}",
+                spec.id, spec.name, led.mode, led.color, led.brightness
+            );
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires a Razer mouse"]
+fn razer_read_device_unlisted_reads_without_asking_for_leds() {
+    // The second tier's read: no file, so no LED requests and read-only lists.
+    each_listed_razer(|io, entry, info, path| {
+        let device = razer::read_device(io, &razer::Model::unlisted(), &entry.name, info, path)
+            .unwrap_or_else(|err| panic!("{}: {err}", entry.name));
+        let profile = &device.profiles[0];
+        assert!(profile.leds.is_empty(), "{}", entry.name);
+        assert_eq!(
+            profile.report_rates,
+            [profile.report_rate],
+            "{}",
+            entry.name
+        );
+        assert!(
+            profile.resolutions.iter().all(|r| !r.is_disabled),
+            "{}: no padding",
+            entry.name
+        );
+        for res in &profile.resolutions {
+            assert_eq!(
+                res.dpis,
+                [res.dpi.x()],
+                "{}: resolution {}",
+                entry.name,
+                res.index
+            );
+        }
+    });
+}

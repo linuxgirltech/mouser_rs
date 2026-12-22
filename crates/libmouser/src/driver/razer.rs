@@ -48,6 +48,8 @@ use crate::db::DeviceEntry;
 use crate::descriptor::ReportDescriptor;
 use crate::device::{Device, Profile};
 use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult, Unlisted};
+use crate::{Dpi, Led};
+use crate::{ModelId, Resolution};
 
 use crate::error::{Error, Result};
 use crate::hid::{HidInfo, HidrawDevice};
@@ -663,7 +665,86 @@ pub fn read_device(
     info: &HidInfo,
     devnode: PathBuf,
 ) -> Result<Device> {
-    todo!("firmware, poll rate, stages (VARSTORE), then per LED brightness and effect")
+    let mut device = Device::new(
+        ModelId::new(info.bus, info.vendor, info.product),
+        name,
+        "razer",
+    );
+    device.devnode = Some(devnode);
+    let mut profile = Profile::new(0);
+    profile.is_active = true;
+    let answer = io.exchange(&get_firmware()?)?;
+    let &[major, minor, ..] = answer.args.as_slice() else {
+        return Err(Error::invalid(
+            "firmware",
+            format!("{answer:?} answer is incorrect"),
+        ));
+    };
+    device.firmware_version = format!("{major}.{minor}");
+    let answer = io.exchange(&get_poll_rate()?)?;
+    let &[byte, ..] = answer.args.as_slice() else {
+        return Err(Error::invalid("report rate", "empty answer"));
+    };
+    let hz = poll_hz(byte);
+    profile.report_rate = hz.unwrap_or(0);
+    profile.report_rates = match (model.writable, hz) {
+        (true, _) => REPORT_RATES.to_vec(),
+        (false, Some(hz)) => vec![hz],
+        (false, None) => Vec::new(),
+    };
+    let stages = decode_stages(&io.exchange(&get_stages(VARSTORE)?)?.args)?;
+    let reported = stages.dpis.len();
+    let slots = reported.max(model.stages);
+    let range: Vec<u32> = (DPI_MIN..=model.dpi_max)
+        .step_by(DPI_STEP as usize)
+        .collect();
+    let current = usize::from(stages.active) - 1;
+    for i in 0..slots {
+        let dpi = match stages.dpis.get(i) {
+            Some(&(x, y)) if x == y => Dpi::Single(u32::from(x)),
+            Some(&(x, y)) => Dpi::Separate {
+                x: u32::from(x),
+                y: u32::from(y),
+            },
+            None => Dpi::Single(DPI_MIN),
+        };
+        let dpis = if model.writable {
+            range.clone()
+        } else {
+            vec![dpi.x()]
+        };
+        let mut res = Resolution::new(i as u32, dpi, dpis);
+        res.caps.disable = model.writable;
+        res.is_disabled = i >= reported;
+        res.is_active = i == current;
+        res.is_default = res.is_active;
+        profile.resolutions.push(res);
+    }
+    let modes: Vec<u32> = [
+        LedMode::Off,
+        LedMode::On,
+        LedMode::Cycle,
+        LedMode::Breathing,
+    ]
+    .map(|m| m as u32)
+    .to_vec();
+    for (i, spec) in model.leds.iter().enumerate() {
+        let answer = io.exchange(&get_brightness(spec.id)?)?;
+        let &[_, _, value, ..] = answer.args.as_slice() else {
+            return Err(Error::invalid(
+                "brightness",
+                format!("{} bytes", answer.args.len()),
+            ));
+        };
+        let (mode, color) = decode_effect(&io.exchange(&get_effect(spec.id)?)?.args)?;
+        let mut led = Led::new(i as u32, modes.clone(), model.color_depth);
+        led.mode = mode;
+        led.color = color;
+        led.brightness = u32::from(value);
+        profile.leds.push(led);
+    }
+    device.profiles.push(profile);
+    Ok(device)
 }
 
 /// Dirty state to requests, in commit order: poll rate, stages, then per

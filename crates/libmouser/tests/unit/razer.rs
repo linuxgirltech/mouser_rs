@@ -1170,6 +1170,56 @@ fn an_unlisted_basilisk_has_no_leds_and_only_its_own_dpis() {
     assert_eq!(profile.report_rates, [1000], "only the current rate");
 }
 
+/// The DeathAdder, but with this poll-rate answer.
+fn deathadder_answering_poll(args: &[u8]) -> Fake {
+    Fake::new()
+        .on(
+            req(GET_FIRMWARE, 0x02, &[]),
+            Reply::Args(DEATHADDER_FIRMWARE.to_vec()),
+        )
+        .on(req(GET_POLL_RATE, 0x01, &[]), Reply::Args(args.to_vec()))
+        .on(
+            req(GET_STAGES, 0x26, &[VARSTORE]),
+            Reply::Args(padded(&DEATHADDER_STAGES, 0x26)),
+        )
+        .on(
+            req(GET_BRIGHTNESS, 0x03, &[VARSTORE, 0x04]),
+            Reply::Args(DEATHADDER_LOGO_BRIGHTNESS.to_vec()),
+        )
+        .on(
+            req(GET_EFFECT, 0x0c, &[VARSTORE, 0x04]),
+            Reply::Args(DEATHADDER_LOGO_EFFECT.to_vec()),
+        )
+}
+
+fn read_deathadder_answering_poll(args: &[u8]) -> Result<Device> {
+    read_device(
+        &mut deathadder_answering_poll(args),
+        &Model::from_entry(&shipped(0x0098)).unwrap(),
+        "Razer DeathAdder Essential",
+        &info(0x0098, "Razer Razer DeathAdder Essential"),
+        PathBuf::from("/dev/hidraw-razer-fake"),
+    )
+}
+
+#[test]
+fn an_unknown_poll_byte_reads_as_rate_zero_not_an_error() {
+    // The Pro Click came set to 04 before 250 Hz was known; it must still probe.
+    let device = read_deathadder_answering_poll(&[0x10]).unwrap();
+    let profile = &device.profiles[0];
+    assert_eq!(profile.report_rate, 0);
+    assert_eq!(
+        profile.report_rates, REPORT_RATES,
+        "still settable to a known rate"
+    );
+}
+
+#[test]
+fn an_empty_poll_answer_is_an_error_not_a_panic() {
+    let result = read_deathadder_answering_poll(&[]);
+    assert!(result.is_err(), "{result:?}");
+}
+
 // ----------------------------------------------------- commit_requests ---
 
 fn deathadder_model() -> Model {
