@@ -25,7 +25,7 @@ use libmouser::driver::keychron::{
     BaseInfo, Channel, DPI_MAX, DPI_STEP, Dialect, INFO_DPI_COUNT, Keychron, KeychronDriver,
     OP_GET_BASE_INFO, OP_GET_BUTTON, REPORT_RATES, Request, decode_button,
 };
-use libmouser::driver::razer::{self, Exchange, Razer};
+use libmouser::driver::razer::{self, Exchange, Razer, RazerDriver};
 use libmouser::driver::receiver::{
     BOLT_PAIRING_INFO, BOLT_RECEIVERS, DEVICE_KIND_MOUSE, Pairing, REG_RECEIVER_INFO,
     paired_devices, read_long_register,
@@ -5156,4 +5156,169 @@ fn razer_read_device_unlisted_reads_without_asking_for_leds() {
             );
         }
     });
+}
+
+#[test]
+#[ignore = "requires a Razer mouse"]
+fn razer_probe_claims_each_config_node_as_its_device_file_says() {
+    // As the daemon calls it: the shipped database, the real node, no slot.
+    let db = DeviceDb::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
+        .expect("device database");
+    let nodes = razer_config_nodes();
+    assert!(
+        !nodes.is_empty(),
+        "no Razer config node; is one plugged in?"
+    );
+    for (path, name) in nodes {
+        let mut dev = HidrawDevice::open(&path).unwrap_or_else(|err| panic!("{name}: {err}"));
+        let info = dev.info().clone();
+        let entry = db
+            .find(BusType::Usb, info.vendor, info.product)
+            .unwrap_or_else(|| panic!("{name}: no .device entry"))
+            .clone();
+        let result = RazerDriver
+            .probe(ProbeContext {
+                entry: &entry,
+                hidraw: &mut dev,
+                slot: None,
+            })
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        let device = &result.device;
+        assert_eq!(device.name, entry.name, "{name}");
+        assert_eq!(device.driver, "razer", "{name}");
+        assert_eq!(device.devnode.as_deref(), Some(path.as_path()), "{name}");
+        assert_eq!(device.device_type, entry.device_type, "{name}");
+        println!(
+            "{name}: probed as {:?}, fw {}, {} Hz",
+            device.name, device.firmware_version, device.profiles[0].report_rate
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a Razer mouse"]
+fn razer_reload_drops_staged_changes_without_writing() {
+    // Stage a DPI and a report-rate change, never commit, reload: both go
+    // back to what the mouse holds. Nothing here writes to the mouse.
+    let db = DeviceDb::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
+        .expect("device database");
+    let nodes = razer_config_nodes();
+    assert!(
+        !nodes.is_empty(),
+        "no Razer config node; is one plugged in?"
+    );
+    for (path, name) in nodes {
+        let mut dev = HidrawDevice::open(&path).unwrap_or_else(|err| panic!("{name}: {err}"));
+        let info = dev.info().clone();
+        let entry = db
+            .find(BusType::Usb, info.vendor, info.product)
+            .unwrap_or_else(|| panic!("{name}: no .device entry"))
+            .clone();
+        let libmouser::ProbeResult {
+            mut device,
+            mut backend,
+        } = RazerDriver
+            .probe(ProbeContext {
+                entry: &entry,
+                hidraw: &mut dev,
+                slot: None,
+            })
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        let before = device.clone();
+
+        let profile = &mut device.profiles[0];
+        let active = profile
+            .resolutions
+            .iter()
+            .position(|r| r.is_active)
+            .expect("an active resolution");
+        let res = &mut profile.resolutions[active];
+        let other = *res
+            .dpis
+            .iter()
+            .find(|&&d| d != res.dpi.x())
+            .expect("another DPI");
+        res.set_dpi(Dpi::Single(other)).unwrap();
+        let rate = *profile
+            .report_rates
+            .iter()
+            .find(|&&r| r != profile.report_rate)
+            .expect("another rate");
+        profile.set_report_rate(rate).unwrap();
+        assert!(
+            device.profiles[0].is_dirty,
+            "{name}: staging marks it dirty"
+        );
+
+        backend
+            .reload(&mut device, &mut dev)
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        let stages = |d: &libmouser::Device| -> Vec<(Dpi, bool, bool, bool)> {
+            d.profiles[0]
+                .resolutions
+                .iter()
+                .map(|r| (r.dpi, r.is_active, r.is_disabled, r.is_dirty))
+                .collect()
+        };
+        let leds = |d: &libmouser::Device| -> Vec<(libmouser::LedMode, libmouser::Color, u32)> {
+            d.profiles[0]
+                .leds
+                .iter()
+                .map(|l| (l.mode, l.color, l.brightness))
+                .collect()
+        };
+        assert_eq!(stages(&device), stages(&before), "{name}: DPI back");
+        assert_eq!(
+            device.profiles[0].report_rate, before.profiles[0].report_rate,
+            "{name}: rate back"
+        );
+        assert_eq!(leds(&device), leds(&before), "{name}");
+        assert_eq!(
+            device.device_type, before.device_type,
+            "{name}: kept the file's type"
+        );
+        assert!(!device.profiles[0].is_dirty, "{name}");
+        println!("{name}: staged {other} DPI and {rate} Hz, reload put them back");
+    }
+}
+
+#[test]
+#[ignore = "requires a Razer mouse"]
+fn a_razer_node_added_to_a_context_comes_up_under_the_razer_driver() {
+    // End to end, as the daemon does it: shipped database, builtin registry.
+    let mut ctx =
+        Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices")).unwrap();
+    let nodes = razer_config_nodes();
+    assert!(
+        !nodes.is_empty(),
+        "no Razer config node; is one plugged in?"
+    );
+    for (path, name) in nodes {
+        let index = ctx
+            .add_hidraw(&path)
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        let device = ctx.devices()[index].device();
+        assert_eq!(device.driver, "razer", "{name}");
+        println!("{name}: {:?} as device {index}", device.name);
+    }
+}
+
+#[test]
+#[ignore = "requires a Razer mouse"]
+fn an_unlisted_razer_is_not_claimed_yet() {
+    // No .device files: until the second tier, nothing claims a Razer node,
+    // and asking every driver mustn't panic or send it anything odd.
+    let mut ctx = empty_db_context();
+    let nodes = razer_config_nodes();
+    assert!(
+        !nodes.is_empty(),
+        "no Razer config node; is one plugged in?"
+    );
+    for (path, name) in nodes {
+        let result = ctx.add_hidraw(&path);
+        assert!(
+            matches!(result, Err(Error::UnknownDevice(_))),
+            "{name}: {result:?}"
+        );
+    }
 }

@@ -781,9 +781,6 @@ pub fn unlisted_name(hid_name: &str) -> String {
 
 // ------------------------------------------------------------------ driver ---
 
-// TODO: register in DriverRegistry::with_builtin once probe and
-// claims_unlisted stop being todo!(): claims_unlisted runs on every unlisted
-// node, so registering early panics the daemon.
 pub struct RazerDriver;
 
 impl Driver for RazerDriver {
@@ -793,7 +790,23 @@ impl Driver for RazerDriver {
 
     /// Config node, then `Model::from_entry`, then `read_device`.
     fn probe(&self, ctx: ProbeContext<'_>) -> Result<ProbeResult> {
-        todo!()
+        let descriptor = ReportDescriptor::parse(&ctx.hidraw.report_descriptor()?)?;
+        if !Razer::is_config_node(&descriptor) {
+            return Err(Error::ProbeFailed {
+                driver: self.id().to_owned(),
+                message: "not the configuration interface".to_owned(),
+            });
+        }
+        let model = Model::from_entry(ctx.entry)?;
+        let info = ctx.hidraw.info().clone();
+        let devnode = ctx.hidraw.path().to_path_buf();
+        let mut io = Razer::new(ctx.hidraw);
+        let mut device = read_device(&mut io, &model, &ctx.entry.name, &info, devnode)?;
+        device.device_type = ctx.entry.device_type;
+        Ok(ProbeResult {
+            device,
+            backend: Box::new(RazerBackend { model }),
+        })
     }
 
     fn claims_unlisted(
@@ -802,7 +815,7 @@ impl Driver for RazerDriver {
         slot: Option<u8>,
     ) -> Result<Option<Unlisted>> {
         // No receivers yet, so a slot means it isn't ours.
-        todo!("None for Some(slot), else claim(hidraw)")
+        Ok(None)
     }
 }
 
@@ -818,7 +831,14 @@ impl DeviceBackend for RazerBackend {
 
     /// `read_device` again; staged changes go.
     fn reload(&mut self, device: &mut Device, hidraw: &mut HidrawDevice) -> Result<()> {
-        todo!()
+        let name = &device.name;
+        let info = hidraw.info().clone();
+        let devnode = hidraw.path().to_path_buf();
+        let mut io = Razer::new(hidraw);
+        let fresh = read_device(&mut io, &self.model, name, &info, devnode)?;
+        device.profiles = fresh.profiles;
+        device.firmware_version = fresh.firmware_version;
+        Ok(())
     }
 }
 
