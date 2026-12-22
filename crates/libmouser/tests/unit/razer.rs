@@ -1523,6 +1523,44 @@ fn an_unlisted_mouse_refuses_to_commit_before_touching_the_node() {
     assert!(matches!(result, Err(Error::Unsupported(_))), "{result:?}");
 }
 
+#[test]
+fn nothing_dirty_commits_without_touching_the_node() {
+    let mut device = read_deathadder();
+    let mut backend = RazerBackend {
+        model: deathadder_model(),
+    };
+    // A send to /dev/null fails, so Ok means nothing went.
+    let result = backend.commit(&mut device, &mut dev_null(VENDOR_RAZER));
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn every_kind_of_change_is_sent_not_dropped() {
+    // Each sets a different dirty flag: the profile's, a resolution's, an LED's.
+    type Change = fn(&mut Profile);
+    let changes: [(&str, Change); 3] = [
+        ("report rate", |p| p.set_report_rate(500).unwrap()),
+        ("dpi", |p| {
+            p.resolutions[0].set_dpi(Dpi::Single(800)).unwrap()
+        }),
+        ("led", |p| p.leds[0].set_mode(LedMode::Cycle).unwrap()),
+    ];
+    for (name, change) in changes {
+        let mut device = read_deathadder();
+        change(&mut device.profiles[0]);
+        let mut backend = RazerBackend {
+            model: deathadder_model(),
+        };
+        // A send to /dev/null fails, so Ok means nothing went.
+        let result = backend.commit(&mut device, &mut dev_null(VENDOR_RAZER));
+        assert!(result.is_err(), "{name}: Ok means it never tried to send");
+        assert!(
+            device.profiles[0].has_changes(),
+            "{name}: a failed commit keeps the change staged"
+        );
+    }
+}
+
 // --------------------------------------------------------- config node ---
 
 #[test]

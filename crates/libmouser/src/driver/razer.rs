@@ -601,7 +601,7 @@ impl Model {
             }
             let (id, name) = item
                 .split_once(':')
-                .ok_or_else(|| Self::probe_failed(format!("Leds: {item:?} isn't id:namegit apply -v /tmp/claude-1000/s/467515076476/scratchpad/from-entry-tests.patchrct")))?;
+                .ok_or_else(|| Self::probe_failed(format!("Leds: {item:?} isn't id:name")))?;
             let id = u8::from_str_radix(id.trim(), 16)
                 .map_err(|_| Self::probe_failed(format!("Leds: {id:?} isn't a hex id")))?;
             let name = name.trim();
@@ -760,7 +760,12 @@ pub fn commit_requests(profile: &Profile, model: &Model) -> Result<Vec<Report>> 
     for (led, spec) in profile.leds.iter().zip(&model.leds) {
         if led.is_dirty {
             packets.push(set_effect(spec.id, led.mode, led.color)?);
-            packets.push(set_brightness(spec.id, u8::try_from(led.brightness).map_err(|_| Error::invalid("Brightness", format!("{} past 255", led.brightness)))?)?)
+            packets.push(set_brightness(
+                spec.id,
+                u8::try_from(led.brightness).map_err(|_| {
+                    Error::invalid("Brightness", format!("{} past 255", led.brightness))
+                })?,
+            )?)
         }
     }
     Ok(packets)
@@ -769,7 +774,10 @@ pub fn commit_requests(profile: &Profile, model: &Model) -> Result<Vec<Report>> 
 fn stages_from(resolutions: &[Resolution]) -> Result<Stages> {
     let enabled: Vec<&Resolution> = resolutions.iter().filter(|r| !r.is_disabled).collect();
     if enabled.is_empty() {
-        return Err(Error::invalid("Resolutions", "at least one must stay active"));
+        return Err(Error::invalid(
+            "Resolutions",
+            "at least one must stay active",
+        ));
     }
     let selected = enabled
         .iter()
@@ -779,12 +787,16 @@ fn stages_from(resolutions: &[Resolution]) -> Result<Stages> {
         .iter()
         .map(|r| {
             let wire = |v: u32| {
-                u16::try_from(v).map_err(|_| Error::invalid("Resolution", format!("{v} DPI won't fit")))
+                u16::try_from(v)
+                    .map_err(|_| Error::invalid("Resolution", format!("{v} DPI won't fit")))
             };
             Ok((wire(r.dpi.x())?, wire(r.dpi.y())?))
         })
         .collect::<Result<Vec<(u16, u16)>>>()?;
-    Ok(Stages { active: selected as u8 + 1, dpis })
+    Ok(Stages {
+        active: selected as u8 + 1,
+        dpis,
+    })
 }
 
 // --------------------------------------------------------- unlisted claim ---
@@ -860,7 +872,22 @@ pub struct RazerBackend {
 impl DeviceBackend for RazerBackend {
     /// `Error::Unsupported` for an unlisted mouse, before anything is sent.
     fn commit(&mut self, device: &mut Device, hidraw: &mut HidrawDevice) -> Result<()> {
-        todo!()
+        let Some(profile) = device.profiles.first() else {
+            return Ok(());
+        };
+        if !profile.has_changes() {
+            return Ok(())
+        }
+        if !self.model.writable {
+            return Err(Error::Unsupported("writes without a .device file"));
+        }
+        let requests = commit_requests(profile, &self.model)?;
+        let mut io = Razer::new(hidraw);
+        for request in requests {
+            io.exchange(&request)?;
+        }
+        device.clear_dirty();
+        Ok(())
     }
 
     /// `read_device` again; staged changes go.
