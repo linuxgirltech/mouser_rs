@@ -128,22 +128,24 @@ impl ResolutionIface {
         self.read(|r| r.dpis.clone()).await
     }
 
-    async fn set_active(&self) -> fdo::Result<()> {
+    async fn set_active(&self) -> fdo::Result<u32> {
         let mut device = self.device.write().await;
         device
             .device_mut()
             .profile_mut(self.profile)
             .and_then(|p| p.set_active_resolution(self.index))
-            .map_err(fdo_error)
+            .map_err(fdo_error)?;
+        Ok(0)
     }
 
-    async fn set_default(&self) -> fdo::Result<()> {
+    async fn set_default(&self) -> fdo::Result<u32> {
         let mut device = self.device.write().await;
         device
             .device_mut()
             .profile_mut(self.profile)
             .and_then(|p| p.set_default_resolution(self.index))
-            .map_err(fdo_error)
+            .map_err(fdo_error)?;
+        Ok(0)
     }
 }
 

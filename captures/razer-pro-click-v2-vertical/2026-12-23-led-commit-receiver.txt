@@ -1,0 +1,51 @@
+# 2026-12-23 /dev/hidraw14 (receiver 1532:00c8, iface 0, cable out), razer_led_commit_test.py, LED 0a
+# 0F/02 and 0F/04 to flash (VARSTORE), bytes as set_effect / set_brightness build them; tid 1f.
+# Same as wired: every readback matched and every step looked right by eye.
+# LED 0a brightness reads through the receiver (the 12-21 probe only asked LED 00's).
+# /dev/hidraw14  1532:00c8  Razer Razer Pro Click V2 Vertical Edition  LED 0a
+before
+  effect:     spectrum  [00 0a 03 00 00 00 11 00 37 37 00 37]
+  brightness: 84
+1. static red
+  wrote effect [01 0a 01 00 00 01 ff 00 00]  -> ok
+  effect:     static ff0000  [00 0a 01 00 00 01 ff 00 00 00 00 00]  same
+  look: red?
+2. static blue
+  wrote effect [01 0a 01 00 00 01 00 00 ff]  -> ok
+  effect:     static 0000ff  [00 0a 01 00 00 01 00 00 ff 00 00 00]  same
+  look: blue, not green or off?
+3. breathing green
+  wrote effect [01 0a 02 01 00 01 00 ff 00]  -> ok
+  effect:     breathing 00ff00  [00 0a 02 01 00 01 00 ff 00 00 00 00]  same
+  look: green, fading in and out?
+4. spectrum
+  wrote effect [01 0a 03]  -> ok
+  effect:     spectrum  [00 0a 03 00 00 00 00 00 00 00 00 00]  same
+  look: cycling colours?
+5. off
+  wrote effect [01 0a 00]  -> ok
+  effect:     off  [00 0a 00 00 00 00 00 00 00 00 00 00]  same
+  look: dark?
+6. static white, brightness 128
+  wrote effect [01 0a 01 00 00 01 ff ff ff]  -> ok
+  effect:     static ffffff  [00 0a 01 00 00 01 ff ff ff 00 00 00]  same
+  wrote brightness 128  -> ok
+  brightness: 128  same
+  look: white, about half?
+7. brightness 32
+  wrote brightness 32  -> ok
+  brightness: 32  same
+  look: dimmer still?
+after
+  effect:     spectrum  [00 0a 03 00 00 00 11 00 37 37 00 37]
+  brightness: 84
+
+summary
+  as written  1. static red
+  as written  2. static blue
+  as written  3. breathing green
+  as written  4. spectrum
+  as written  5. off
+  as written  6. static white, brightness 128
+  as written  7. brightness 32
+restored
