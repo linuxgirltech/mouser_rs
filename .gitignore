@@ -7,3 +7,5 @@
 .claude/
 CLAUDE.md
 __pycache__/
+captures/
+tools/

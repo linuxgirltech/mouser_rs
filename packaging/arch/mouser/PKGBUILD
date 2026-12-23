@@ -1,0 +1,60 @@
+# Maintainer: Autumn Raine <autumn at linuxgirl dot tech>
+
+pkgname=mouser
+_tag=0.1.0-alpha.1
+# pkgver can't hold '-'. 0.1.0alpha1 still sorts before 0.1.0.
+pkgver=${_tag//-alpha./alpha}
+pkgrel=1
+pkgdesc='Gaming mouse configuration daemon, a drop-in replacement for ratbagd'
+arch=('x86_64')
+url='https://github.com/linuxgirltech/mouser_rs'
+license=('MIT')
+depends=('glibc' 'libgcc' 'systemd-libs')
+makedepends=('cargo')
+checkdepends=('dbus')
+# Same bus name and the same D-Bus files as ratbagd.
+conflicts=('libratbag' 'ratbagd')
+source=("$pkgname-$_tag.tar.gz::$url/archive/refs/tags/v$_tag.tar.gz")
+# Run updpkgsums once the tag is pushed.
+sha256sums=('SKIP')
+
+_src="mouser_rs-$_tag"
+
+prepare() {
+  cd "$_src"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+  cd "$_src"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release -p mouserd
+}
+
+check() {
+  cd "$_src"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  # The daemon's tests serve objects on a session bus; a build chroot has none.
+  dbus-run-session -- cargo test --frozen --workspace
+}
+
+package() {
+  cd "$_src"
+  install -Dm755 target/release/mouserd -t "$pkgdir/usr/bin/"
+
+  install -Dm644 devices/*.device -t "$pkgdir/usr/share/libmouser/"
+
+  install -Dm644 data/dbus/org.freedesktop.ratbag1.conf \
+    -t "$pkgdir/usr/share/dbus-1/system.d/"
+  install -Dm644 data/dbus/org.freedesktop.ratbag1.service \
+    -t "$pkgdir/usr/share/dbus-1/system-services/"
+  install -Dm644 data/systemd/mouserd.service \
+    -t "$pkgdir/usr/lib/systemd/system/"
+
+  install -Dm644 README.md docs/dbus-api.md -t "$pkgdir/usr/share/doc/$pkgname/"
+  install -Dm644 COPYING devices/LICENSE-libratbag \
+    -t "$pkgdir/usr/share/licenses/$pkgname/"
+}

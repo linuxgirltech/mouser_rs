@@ -1,0 +1,56 @@
+# Maintainer: Autumn Raine <autumn at linuxgirl dot tech>
+# Based on Arch's piper PKGBUILD by Filipe Laíns and Robin Candau.
+#
+# Stock Piper plus drawings and lookup entries for mice mouser supports that
+# Piper has none for. Depends on mouser instead of libratbag.
+#
+# To add a drawing: put the .svg next to this file, add it to source=() and
+# sha256sums=(), and give it a section in svg-lookup.patch.
+
+pkgname=piper-mouser
+pkgver=0.8
+pkgrel=1
+pkgdesc='GTK application to configure gaming mice, with extra device drawings for mouser'
+arch=('any')
+url='https://github.com/libratbag/piper'
+license=('GPL-2.0-only')
+depends=('gtk3' 'python' 'python-gobject' 'mouser' 'python-evdev' 'python-lxml' 'python-cairo')
+makedepends=('git' 'meson' 'appstream')
+provides=("piper=$pkgver")
+conflicts=('piper')
+validpgpkeys=('3DCE51D60930EBA47858BA4146F633CBB0EB4BF2'  # Filipe Laíns (FFY00) <lains@archlinux.org>
+              '3C2C43D9447D5938EF4551EBE23B7E70B467F0BF'  # Peter Hutterer (Who-T) <office@who-t.net>
+              '2F2670AC164DB36F'                          # Benjamin Tissoires <benjamin.tissoires@gmail.com>
+              'BB45B0B3FF561BDBD45EE8A9B35B49EA5D563EFE'  # stephanlachnit@protonmail.com <stephanlachnit@protonmail.com>
+              '4F60BCD32573AB28D84FD0C4CCF75EB2BBF8F69C') # Yaroslav Chvanov <yaroslav.chvanov@gmail.com>
+source=("piper::git+$url#tag=$pkgver?signed"
+        'svg-lookup.patch')
+sha256sums=('56d20003503c62ad6d879b316d40cc31e5be8c6f2e650d64b7e0f44bde63c242'
+            'bf5074ef3574fcdf534d26ebf061e3000dcc72e2e69f4101e3054cb9d0e652e8')
+
+prepare() {
+  cd piper
+
+  # Arch handles the icon cache and schemas with pacman hooks.
+  sed -i "/meson.add_install_script('meson_install.sh')/d" meson.build
+
+  local f
+  for f in "${source[@]}"; do
+    [[ $f == *.svg ]] && cp "$srcdir/$f" data/svgs/
+  done
+  patch -Np1 -i "$srcdir/svg-lookup.patch"
+}
+
+build() {
+  arch-meson piper build
+  meson compile -C build
+}
+
+check() {
+  # check-svg and svg-lookup-check hold the drawings to upstream's rules.
+  meson test -C build --print-errorlogs
+}
+
+package() {
+  meson install -C build --destdir "$pkgdir"
+}
