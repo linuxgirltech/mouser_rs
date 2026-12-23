@@ -1,9 +1,8 @@
-# Writing the driver
+# Driver notes
 
-Notes for implementing `crates/libmouser/src/driver/hidpp20.rs` and the
-`hid.rs` layer under it. Nothing here is code you have to accept — it is the
-map of the territory, the kernel-side mechanics, and how to see what your
-device is actually doing.
+How these drivers work, how to see what a device is actually doing, and the
+protocol behaviour that isn't obvious from the wire format. The code's module
+docs have the byte layouts; this is the map around them.
 
 ## What kind of driver this is
 
@@ -27,10 +26,7 @@ same protocol as a real in-tree driver and the natural next read — the kernel
 already implements HID++ for input-side features (battery, high-res scroll),
 which is a useful cross-check when your userspace version disagrees with it.
 
-## Your hardware, in a useful order
-
-Everything you have is `Driver=hidpp20`, which is both lucky and the reason
-the skeleton stubs that module specifically.
+## Logitech hardware
 
 | Device | IDs | Why it is interesting |
 |---|---|---|
@@ -38,7 +34,7 @@ the skeleton stubs that module specifically.
 | MX Vertical | `usb:046d:c08a` wired, `usb:046d:407b` Unifying, `bluetooth:046d:b020` | Same device, three identities. Best illustration of why `Model` exists. |
 | MX Master 2S / 3 | `usb:046d:4069` / `4082`, plus BT | Unifying wireless PIDs — exercises receiver device indices. |
 | MX Master (orig) | six IDs across USB and BT | Several hardware revisions behind one name. |
-| MX Master 3S | `bluetooth:046d:b034` only upstream | No receiver ID in the database. Expect to add one. |
+| MX Master 3S | `bluetooth:046d:b034` | Over Bolt it shares the receiver's node and reports `usb:046d:b034`; `find` matches it through the any-bus fallback. |
 
 The G502 is the only one that is always wired, so it is the only one where a
 failed write cannot be blamed on the radio. Get it working first.
@@ -71,8 +67,11 @@ Consequences for your driver:
 - A sleeping wireless device does not answer. Your `request()` needs a
   timeout, and "no reply" must be a distinguishable error from "error reply",
   because the correct response is to retry later rather than to give up.
-- Bolt receivers are a newer protocol than Unifying. If the 3S does not match
-  when dongled, read its actual `HID_ID` and extend the `.device` file.
+- Bolt is different: `hid-logitech-dj` doesn't claim it on 7.3, so there's
+  no child node. HID++ goes to the receiver's own interface with the device
+  index set to the slot, and the receiver lists its pairings in a register
+  (`receiver.rs`). Its wireless PID is the Bluetooth PID, so a
+  `bluetooth:046d:<pid>` entry matches.
 
 ## Seeing what the device does
 
@@ -93,14 +92,8 @@ sudo usbhid-dump -d 046d:c08b
 
 Add `-e stream` to watch live reports instead of dumping descriptors.
 
-**3. `hid-recorder`** is the better tool and is missing. It ships in
-`hid-tools`:
-
-```bash
-sudo pacman -S --needed hid-tools
-```
-
-Then `sudo hid-recorder /dev/hidraw0` decodes the descriptor into readable
+**3. `hid-recorder`** (from `hid-tools`) is the better tool:
+`sudo hid-recorder /dev/hidraw0` decodes the descriptor into readable
 field names and timestamps every report, which beats reading hex.
 
 **4. The reference implementation, as an oracle.** You have `ratbagctl` at
@@ -157,14 +150,16 @@ what the device can do before you commit to a model.
 
 ## Things worth getting right early
 
-**Write access.** Your `/dev/hidraw0` is `crw------- root`. For development
-use `data/udev/70-mouser-dev.rules`, which is scoped to the G502 and marked
-dev-only — read the warning in it, because write access to a hidraw node is
-the ability to send arbitrary HID reports to that device.
+**Write access.** hidraw nodes are `crw------- root`. For development use
+`data/udev/70-mouser-dev.rules`, which opens each test device's config
+interface where it can (receivers whole) and is marked dev-only — read the warning in it, because write
+access to a hidraw node is the ability to send arbitrary HID reports to that
+device. The installed daemon runs as root and needs no rule.
 
 **Commit is asynchronous and slow.** The API promises `Commit()` always
 succeeds and that failures arrive later as `Resync`. Writing profiles to a
-G502 is many round trips. Do not hold a lock across it.
+G502 is many round trips. Do not hold a lock across it. Piper doesn't seem to
+act on `Resync`, so a failed commit can look like it worked there.
 
 **A bricked profile is recoverable, a bricked device is not.** Writing
 garbage to a profile sector is fine — Logitech G HUB or `ratbagctl` will
@@ -174,6 +169,108 @@ anything whose name mentions DFU.
 **Test the parser without hardware.** `db.rs` and the HID++ `Message`
 framing are pure functions over bytes and deserve unit tests; the ioctl layer
 and the driver need a device. That split is why they are separate modules.
+
+## Razer
+
+No libratbag driver to compare against. Written from the captures in
+`captures/razer-*/` and openrazer, read as reference only (GPL-2.0: facts,
+not code). The byte layout is in `driver/razer.rs`.
+
+### Transport
+
+- One 90-byte Feature report each way, no report ID, XOR CRC over bytes
+  2..87. SET_FEATURE the request, GET_FEATURE the answer on the same node.
+- Config node: page `0xFF00`, unnumbered, a 90-byte Feature. Interface 0 on
+  the DeathAdder and the Pro Click (wired and receiver), 3 on the Basilisk,
+  whose first page is `0x0C`, so don't test the first page.
+- Transaction id: wired mice ignore it; the Pro Click receiver refuses one
+  with bit 7 set. The driver sends `0x1f`.
+- openrazer's "report index" is the USB interface, i.e. which node is open.
+  Not a setting.
+- Through the receiver, every read is busy 3-5 times first (about 8 ms), and
+  about one busy answer in 22 already carries the final answer's CRC. Check
+  the status before the CRC.
+
+### What the mice do
+
+- DPI stages: `storage, active, count`, then 7 bytes a stage
+  (`id, X BE, Y BE, 00 00`). Stage ids on the wire are ignored and read back
+  1-based.
+- A stage write (`04/06`) also moves the live DPI to the active stage's; a
+  live-DPI write (`04/05`) leaves the table alone. So the driver writes stages
+  only. RAM (`NOSTORE`) and flash (`VARSTORE`) are separate copies; a flash
+  write updates RAM and the live DPI too, and a shorter table is stored as
+  written.
+- Report rate (`00/05`): `01` 1000 Hz, `02` 500, `04` 250, `08` 125. No
+  storage byte; whether it survives a replug is untested.
+- LEDs: the extended family only (class `0F`); standard `03` answers "not
+  supported". Logo `04` on the DeathAdder and Basilisk, wheel `01` on the
+  Basilisk, underglow `0a` on the Pro Click. LED `00`, the whole matrix:
+  brightness can't be read, and its effect read only answers for the one LED
+  on one-LED mice.
+- Effects: `00` none, `01` static, `02` breathing, `03` spectrum. Static and
+  breathing take `00 00 01 r g b` and `01 00 01 r g b`. A spectrum write
+  zeroes the factory's trailing bytes and still cycles. Checked by eye on the
+  Pro Click, wired and receiver: every colour, mode and brightness as written.
+- Onboard profiles: `05/8a` answers empty on the DeathAdder and Basilisk, so
+  one profile.
+- Buttons: no remap command in any capture, and openrazer has none for these
+  mice. Not exposed.
+
+### Per-model data
+
+What differs between models goes in `[Driver/razer]`:
+
+```ini
+[Driver/razer]
+# id:name, in the order they're exposed
+Leds=04:logo;01:wheel
+ColorDepth=rgb
+DpiMax=26000
+Stages=5
+```
+
+`DpiMax` comes from the spec sheet; `DpiMin` 100 and the step of 100 are the
+driver's. `Stages=5` is Synapse's ceiling. The DeathAdder's logo is green, but
+`monochrome` allows only black, which would turn it off, so it's `rgb` until a
+colour write shows what it does.
+
+### Unlisted Razer mice
+
+The transport is the same across the line, so a Razer mouse with no `.device`
+file can still say what it's set to. `claim` gates hard before sending
+anything, since a Razer read is still a SET_FEATURE:
+
+1. vendor `1532`;
+2. the config node check above;
+3. a boot-mouse interface on the USB device (from sysfs), and `04/86`
+   answering ok. Razer keyboards and docks speak this protocol too; a keyboard
+   should answer "not supported", but none has been tried.
+
+The name comes from the HID name with a doubled vendor dropped: the Pro Click
+receiver says "Razer Razer ..."; the wired Pro Click has no USB manufacturer
+string, so its name isn't doubled.
+
+| | unlisted | with a `.device` file |
+|---|---|---|
+| resolutions | the stages the mouse reports, no padding | padded to `Stages` |
+| `dpis` | each stage's own value only | `100..=DpiMax` |
+| report rate | the current one | 125, 250, 500, 1000 |
+| LEDs | none: which ids exist is the one thing the mouse can't say | from `Leds` |
+| commit | refused | writes |
+
+Two mice sharing a stage layout isn't enough to write to a third nobody has
+seen, so commits are refused. The D-Bus API can't say a device is read-only,
+so Piper lets the value change and then it snaps back.
+
+### Open
+
+| question | how |
+|---|---|
+| Does the DeathAdder take stage and LED writes, and five stages? | the write-and-restore scripts in `captures/tools/` |
+| Does `00/05` survive a replug? | set, replug, read |
+| Does a Razer keyboard answer `04/86` "not supported"? | needs one |
+| A read-only flag in the API? | design question for mouserd |
 
 ## Reading list
 

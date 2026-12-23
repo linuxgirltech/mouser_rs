@@ -14,8 +14,9 @@ behaviour that the API doesn't spell out.
 ## 1. libratbag database compatibility
 
 The biggest coverage win per line of code. libratbag's database has 58
-`hidpp20` entries; `devices/` has 8 Logitech files. Every model in there that
-uses a driver mouser has becomes supported without a new driver.
+`hidpp20` entries; `devices/` has 42 Logitech files, 36 of them imported
+(below). Every model in there that uses a driver mouser has becomes supported
+without a new driver.
 
 ### What already works
 
@@ -89,7 +90,7 @@ The `Button` interface works; what a write does depends on the driver.
 | `hidpp20`, onboard profiles (G502) | buttons, keys, specials, modifier+key | macros (3) |
 | `hidpp20`, no onboard profiles (MX Master, MX Vertical) | refused: `commit` returns `Unsupported("remapping buttons")` | `0x1b04` remapping |
 | `keychron` | 8K dialect | 1K, 4K, 8K-Nordic dialects |
-| `c18` | buttons, keys, specials | macros |
+| `c18` | buttons, specials. Keys encode, but `ActionTypes` doesn't offer them | keys, macros |
 | `aerox` | buttons, keys | specials, macros |
 | `razer` | none | find the remap command (capture Synapse) |
 
@@ -153,10 +154,11 @@ chip. libratbag matches them by firmware version, which is why its files
 have `[Driver/sinowealth/devices/V102]`-style subsections; `db.rs` already
 parses those.
 
-Hardware: a Glorious Model O, in a few weeks. The Model O/O- is in
-libratbag's database (subsection `V103`). The Model I is not, as of the
-installed copy, so check its PID and chip before counting on it. The newer
-wireless and "2" models may use a different chip; check those too.
+Hardware: none yet. The Model O/O- is in libratbag's database (subsection
+`V103`). The Glorious Model O2 Pro and Model I2 here are for reverse
+engineering after the alpha, but neither is known to be sinowealth: the
+original Model I is Laview (`22d4:1503`), and the "2" models may differ too.
+Check each one's PID and chip before counting on it.
 
 ### `asus`
 
@@ -171,8 +173,9 @@ someone with the hardware turns up.
 
 ### Razer
 
-Already ahead of libratbag, which has no Razer driver. After `commit` lands:
-more models, button remapping (2), and wireless/battery (class `07`).
+Already ahead of libratbag, which has no Razer driver. Reads, writes and
+the unlisted read-only claim are in. Next: write checks on the DeathAdder,
+more models, button remapping (2), and battery (class `07`).
 
 ### Not planned
 
@@ -225,5 +228,5 @@ Things libratbag doesn't do, worth having once the above is in.
 3. HID++ profile enable/disable and non-active profile writes.
 4. HID++ macros.
 5. `steelseries` driver from `aerox`.
-6. `sinowealth`, once the Model O arrives.
+6. `sinowealth`, once there's hardware for it.
 7. Daemon items (5) alongside, as hardware testing turns them up.

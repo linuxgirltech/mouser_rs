@@ -603,7 +603,7 @@ impl SensorDpi {
 
 /// A `getProfilesDescription` reply: how the mouse lays out its flash.
 /// The G502 and G903 differ in format (2, 4) and sector size (256, 255),
-/// so later slices must take these from here, not assume them.
+/// so read these from here, don't assume them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OnboardInfo {
     pub memory_model: u8,

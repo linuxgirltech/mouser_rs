@@ -1,5 +1,6 @@
 //! Driver interface. A [`Driver`] probes (stateless); the [`DeviceBackend`] it
-//! returns holds the fd and writes on commit. Register new drivers in
+//! returns keeps per-device state and writes on commit. The fd stays with the
+//! `ManagedDevice`, which lends it to each call. Register new drivers in
 //! [`DriverRegistry::with_builtin`].
 
 use std::collections::BTreeMap;

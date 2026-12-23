@@ -58,8 +58,8 @@ impl<D> State<D> {
             .collect()
     }
 
-    /// Keyed by `registration.id`. Returns what it replaced, if anything,
-    /// so the caller can take that device's objects off the bus.
+    /// Keyed by `registration.id`. Returns what it replaced, if anything.
+    /// Don't unexport that: same id, same paths, so they're the new device's.
     pub fn insert(&mut self, registration: Registration<D>) -> Option<Registration<D>> {
         self.devices.insert(registration.id.clone(), registration)
     }

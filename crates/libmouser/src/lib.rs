@@ -6,8 +6,9 @@
 //! Context ── DeviceDb          parsed .device files, matched on bus/vid/pid
 //!         ├─ DriverRegistry    Driver=... → impl Driver
 //!         └─ Vec<ManagedDevice>
-//!                 ├─ Device    profiles → resolutions / buttons / LEDs
-//!                 └─ Box<dyn DeviceBackend>   holds the fd, writes on commit
+//!                 ├─ Device         profiles → resolutions / buttons / LEDs
+//!                 ├─ HidrawDevice   the open node, lent to the backend
+//!                 └─ Box<dyn DeviceBackend>   writes on commit
 //! ```
 //!
 //! To change a setting: mutate the [`Device`], call [`ManagedDevice::commit`],
@@ -196,10 +197,10 @@ impl Context {
         )))
     }
 
-    /// A Bolt receiver's node: one device per paired slot whose wireless PID
-    /// is in the database and unlisted devices, each on its own fd to the node.
-    /// Returns the new devices' indices. A paired device that's asleep is skipped,
-    /// not an error; a receiver with nothing usable gives an empty `Vec`.
+    /// A Bolt receiver's node: one device per paired slot that's in the
+    /// database or claimed unlisted, each on its own fd to the node. Returns
+    /// the new devices' indices. A slot that fails to probe (asleep, say) is
+    /// skipped, not an error; a receiver with nothing usable gives an empty `Vec`.
     pub fn add_receiver(&mut self, path: impl AsRef<Path>) -> Result<Vec<usize>> {
         let path = path.as_ref();
         let mut hidraw = HidrawDevice::open(path)?;

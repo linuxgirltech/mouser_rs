@@ -4,8 +4,7 @@ Compact reference for what `mouserd` exports. This *is* ratbagd's published
 API — mouserd owns `org.freedesktop.ratbag1` and these exact interfaces, so
 Piper and `ratbagctl` drive it unchanged. The full upstream prose is
 installed locally at
-`/usr/share/doc/libratbag/html/_sources/dbus.rst.txt` and is worth reading
-once in full before implementing the daemon.
+`/usr/share/doc/libratbag/html/_sources/dbus.rst.txt`.
 
 Bus name, interface prefix and path root are all in
 `crates/mouserd/src/names.rs`.
@@ -19,8 +18,8 @@ Three steps, and the ordering is load-bearing:
 
 1. write properties — this only stages changes;
 2. call `Device.Commit()` — **always succeeds**, writes asynchronously;
-3. on write failure the daemon emits `Device.Resync` and updates every
-   property to the device's real state.
+3. on write failure the daemon re-reads the device and emits
+   `Device.Resync`; clients then re-read every property.
 
 A commit can take several seconds on real hardware. Clients are expected to
 tolerate a `Resync` arriving long after `Commit()` returned.
@@ -65,8 +64,8 @@ Path: `/org/freedesktop/ratbag1`
 | `SetActive()` | → `()` | | |
 
 > The upstream doc marks `Debounces` and `ReportRates` "read-write,
-> constant", which is self-contradictory for lists of permitted values. This
-> skeleton exports them read-only.
+> constant", which is self-contradictory for lists of permitted values.
+> mouserd exports them read-only.
 
 ## Resolution
 

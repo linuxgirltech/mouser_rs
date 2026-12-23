@@ -1,8 +1,8 @@
 //! Razer mice. One protocol across the line; what differs between models is
 //! what they have, and that comes from `[Driver/razer]` in the `.device` file.
 //!
-//! Written from captures/razer-deathadder-essential and
-//! captures/razer-basilisk-v3. openrazer (GPL-2.0) is reference only: facts,
+//! Written from captures/razer-deathadder-essential, razer-basilisk-v3 and
+//! razer-pro-click-v2-vertical. openrazer (GPL-2.0) is reference only: facts,
 //! not code.
 //!
 //! ## Wire format
@@ -27,8 +27,8 @@
 //! ## Config node
 //!
 //! Page 0xFF00, no report IDs, the 90-byte Feature. Interface 0 on the
-//! DeathAdder, 3 on the Basilisk, where the first page is 0x0C: don't test
-//! the first page. openrazer's "report index" is that interface number, so
+//! DeathAdder and the Pro Click (wired and receiver), 3 on the Basilisk,
+//! where the first page is 0x0C: don't test the first page. openrazer's "report index" is that interface number, so
 //! it's no setting here.
 //!
 //! ## Found on hardware
@@ -36,8 +36,13 @@
 //! - A stage write (04/06) moves the live DPI to the active stage's. A live
 //!   write (04/05) leaves the table alone, so write stages only.
 //! - Stage ids on the wire are ignored and read back 1-based. Write 1-based.
-//! - RAM (NOSTORE) and flash (VARSTORE) are separate copies.
-//! - LED 0x00, the whole matrix, can't be read. Read LEDs one by one
+//! - RAM (NOSTORE) and flash (VARSTORE) are separate copies. A flash stage
+//!   write updates RAM and the live DPI too.
+//! - LED 0x00, the whole matrix: its brightness can't be read, and its effect
+//!   read only answers for the one LED on one-LED mice. Read LEDs one by one.
+//! - Through the Pro Click's receiver every read is busy a few times first,
+//!   and a busy answer can carry the final answer's CRC: check the status
+//!   before the CRC.
 
 use std::fs;
 use std::ops::BitXor;
@@ -69,8 +74,8 @@ pub const TRANSACTION_ID: u8 = 0x1f;
 pub const NOSTORE: u8 = 0x00;
 pub const VARSTORE: u8 = 0x01;
 
-/// Known from wire and receiver, wired answers on first GET,
-/// receiver every read is busy 3-5 times first (about 8ms)
+/// Wired answers on the first GET; through the receiver every read is busy
+/// 3-5 times first, about 8 ms.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
 pub const BUSY_POLL: Duration = Duration::from_millis(1);
 
@@ -318,7 +323,8 @@ pub fn get_effect(led: u8) -> Result<Report> {
 }
 
 /// Off none, On static, Breathing breathing (one colour), Cycle spectrum.
-/// Untested on hardware: only reads have been.
+/// All four checked on the Pro Click, wired and receiver. A spectrum write
+/// zeroes the factory trailing bytes, and it still cycles.
 pub fn set_effect(led: u8, mode: LedMode, color: Color) -> Result<Report> {
     let channel = |value: u32| {
         u8::try_from(value).map_err(|_| Error::invalid("Color", format!("{value} past 255")))
