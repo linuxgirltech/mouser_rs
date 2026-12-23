@@ -5303,23 +5303,6 @@ fn a_razer_node_added_to_a_context_comes_up_under_the_razer_driver() {
     }
 }
 
-/// Every Razer node that isn't a config node: the boot mouse, keyboard and
-/// receiver interfaces.
-fn razer_other_nodes() -> Vec<PathBuf> {
-    enumerate()
-        .expect("enumerate should work on a live system")
-        .into_iter()
-        .filter_map(|node| {
-            let (vendor, _) = usb_ids(&node.syspath)?;
-            if vendor != razer::VENDOR_RAZER {
-                return None;
-            }
-            let descriptor = ReportDescriptor::parse(&report_descriptor(&node.syspath)?).ok()?;
-            (!Razer::is_config_node(&descriptor)).then_some(node.devnode)
-        })
-        .collect()
-}
-
 #[test]
 #[ignore = "requires a Razer mouse"]
 fn an_unlisted_razer_is_claimed_read_only() {
@@ -5378,15 +5361,36 @@ fn an_unlisted_razer_is_claimed_read_only() {
 
 #[test]
 #[ignore = "requires a Razer mouse"]
-fn razer_claim_passes_on_every_other_razer_node() {
-    // Refused at the descriptor, so nothing is sent to these.
-    let nodes = razer_other_nodes();
-    assert!(!nodes.is_empty(), "no other Razer node; is one plugged in?");
-    for path in nodes {
-        let mut dev =
-            HidrawDevice::open(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
-        let found = razer::claim(&mut dev);
-        assert!(matches!(found, Ok(None)), "{}: {found:?}", path.display());
-        println!("{}: not claimed", path.display());
+fn each_razer_mouse_has_one_config_node_and_a_boot_mouse() {
+    // What claim gates on, from sysfs: nothing is opened, so the udev rule's
+    // scoping doesn't matter. A second config node would add the mouse twice.
+    let mut mice: std::collections::BTreeMap<PathBuf, Vec<PathBuf>> = Default::default();
+    for node in enumerate().expect("enumerate should work on a live system") {
+        let Some((vendor, product)) = usb_ids(&node.syspath) else {
+            continue;
+        };
+        if vendor != razer::VENDOR_RAZER || !RAZER_MICE.iter().any(|(pid, _)| *pid == product) {
+            continue;
+        }
+        let usb = std::fs::canonicalize(node.syspath.join("device/../.."))
+            .unwrap_or_else(|err| panic!("{}: {err}", node.syspath.display()));
+        let bytes = report_descriptor(&node.syspath)
+            .unwrap_or_else(|| panic!("{}: no descriptor", node.devnode.display()));
+        let descriptor = ReportDescriptor::parse(&bytes)
+            .unwrap_or_else(|err| panic!("{}: {err}", node.devnode.display()));
+        let config = mice.entry(usb).or_default();
+        if Razer::is_config_node(&descriptor) {
+            config.push(node.devnode);
+        }
+    }
+    assert!(!mice.is_empty(), "no Razer mouse; is one plugged in?");
+    for (usb, config) in &mice {
+        println!("{}: config {config:?}", usb.display());
+        assert_eq!(config.len(), 1, "{}: {config:?}", usb.display());
+        assert!(
+            razer::has_boot_mouse_interface(usb),
+            "{}: no boot mouse interface",
+            usb.display()
+        );
     }
 }
