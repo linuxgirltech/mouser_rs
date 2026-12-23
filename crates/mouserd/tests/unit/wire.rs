@@ -4,7 +4,7 @@
 //! puts on the wire: `api_version` went out as `ApiVersion` and nothing
 //! failed. These serve a full tree, introspect it from a second connection,
 //! and hold every interface to `docs/dbus-api.md`: member names, property
-//! types and read/write access.
+//! types and read/write access, and what each method returns.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -26,18 +26,22 @@ const ID: &str = "hidraw3";
 struct Shape {
     /// `(name, type, access)`
     properties: BTreeSet<(String, String, String)>,
-    methods: BTreeSet<String>,
+    /// `(name, out args)`. Piper takes `[0]` of every reply, so `""` breaks it.
+    methods: BTreeSet<(String, String)>,
     signals: BTreeSet<String>,
 }
 
 impl Shape {
-    fn new(properties: &[(&str, &str, &str)], methods: &[&str], signals: &[&str]) -> Self {
+    fn new(properties: &[(&str, &str, &str)], methods: &[(&str, &str)], signals: &[&str]) -> Self {
         Self {
             properties: properties
                 .iter()
                 .map(|(n, t, a)| ((*n).to_owned(), (*t).to_owned(), (*a).to_owned()))
                 .collect(),
-            methods: methods.iter().map(|m| (*m).to_owned()).collect(),
+            methods: methods
+                .iter()
+                .map(|(n, out)| ((*n).to_owned(), (*out).to_owned()))
+                .collect(),
             signals: signals.iter().map(|s| (*s).to_owned()).collect(),
         }
     }
@@ -99,10 +103,25 @@ fn parse(xml: &str, iface: &str) -> Option<Shape> {
     let open = format!("<interface name=\"{iface}\">");
     let body = xml.split_once(&open)?.1.split_once("</interface>")?.0;
     let mut shape = Shape::new(&[], &[], &[]);
+    // The method whose args are being read, and its out types so far.
+    let mut method: Option<(String, String)> = None;
     for tag in body.split('<').skip(1) {
         let (kind, rest) = tag.split_once(' ').unwrap_or((tag, ""));
         let name = attr(rest, "name");
         match kind {
+            "method" if !rest.trim_end().ends_with("/>") => {
+                method = Some((name.unwrap_or_default(), String::new()));
+            }
+            "arg" => {
+                if let Some((_, out)) = &mut method
+                    && attr(rest, "direction").as_deref() == Some("out")
+                {
+                    out.push_str(&attr(rest, "type").unwrap_or_default());
+                }
+            }
+            kind if kind.starts_with("/method") => {
+                shape.methods.extend(method.take());
+            }
             "property" => {
                 shape.properties.insert((
                     name.unwrap_or_default(),
@@ -111,7 +130,7 @@ fn parse(xml: &str, iface: &str) -> Option<Shape> {
                 ));
             }
             "method" => {
-                shape.methods.extend(name);
+                shape.methods.extend(name.map(|n| (n, String::new())));
             }
             "signal" => {
                 shape.signals.extend(name);
@@ -148,7 +167,7 @@ async fn device() {
                 ("FirmwareVersion", "s", R),
                 ("Profiles", "ao", R),
             ],
-            &["Commit"],
+            &[("Commit", "u")],
             &["Resync"],
         ),
     );
@@ -175,7 +194,7 @@ async fn profile() {
                 ("ReportRate", "u", RW),
                 ("ReportRates", "au", R),
             ],
-            &["SetActive"],
+            &[("SetActive", "u")],
             &[],
         ),
     );
@@ -197,7 +216,7 @@ async fn resolution() {
                 ("Resolution", "v", RW),
                 ("Resolutions", "au", R),
             ],
-            &["SetActive", "SetDefault"],
+            &[("SetActive", "u"), ("SetDefault", "u")],
             &[],
         ),
     );
@@ -258,4 +277,36 @@ async fn the_api_version_answers_to_its_wire_name() {
         .await
         .expect("Get(Manager, \"APIVersion\")");
     assert_eq!(i32::try_from(version).unwrap(), names::API_VERSION);
+}
+
+/// Called the way Piper calls them: it takes `[0]` of the reply, so an empty
+/// one is an `IndexError` in Piper after the call already went through.
+/// libratbag answers each with a `u`, 0 on success.
+#[tokio::test]
+async fn every_method_reply_carries_one_u32() {
+    let bus = served().await;
+    let calls = [
+        (names::device_path(ID), "Device", "Commit"),
+        (names::profile_path(ID, 0), "Profile", "SetActive"),
+        (names::resolution_path(ID, 0, 0), "Resolution", "SetActive"),
+        (names::resolution_path(ID, 0, 0), "Resolution", "SetDefault"),
+    ];
+    for (path, iface, method) in calls {
+        let iface = format!("{IFACE_PREFIX}.{iface}");
+        let reply = bus
+            .client
+            .call_method(
+                Some(bus.destination.as_str()),
+                path.as_str(),
+                Some(iface.as_str()),
+                method,
+                &(),
+            )
+            .await
+            .unwrap_or_else(|err| panic!("{iface}.{method}: {err}"));
+        let body = reply.body();
+        assert_eq!(body.signature().to_string(), "u", "{iface}.{method}");
+        let value: u32 = body.deserialize().unwrap();
+        assert_eq!(value, 0, "{iface}.{method}");
+    }
 }

@@ -187,14 +187,15 @@ impl ProfileIface {
     }
 
     /// Make this the active profile.
-    async fn set_active(&self) -> fdo::Result<()> {
+    async fn set_active(&self) -> fdo::Result<u32> {
         // Through the ManagedDevice, not the Device: some backends switch
         // the mouse straight away rather than waiting for a commit.
         self.device
             .write()
             .await
             .set_active_profile(self.index)
-            .map_err(fdo_error)
+            .map_err(fdo_error)?;
+        Ok(0)
     }
 }
 

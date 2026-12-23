@@ -61,7 +61,7 @@ impl DeviceIface {
     async fn commit(
         &self,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
-    ) -> zbus::fdo::Result<()> {
+    ) -> zbus::fdo::Result<u32> {
         let device = Arc::clone(&self.device);
         let emitter = emitter.to_owned();
         tokio::spawn(async move {
@@ -91,7 +91,7 @@ impl DeviceIface {
                 tracing::warn!(error = %e, "couldn't send Resync");
             }
         });
-        Ok(())
+        Ok(0)
     }
 
     /// Sent when a write fails, possibly seconds after `Commit()` returned.
