@@ -5303,11 +5303,28 @@ fn a_razer_node_added_to_a_context_comes_up_under_the_razer_driver() {
     }
 }
 
+/// Every Razer node that isn't a config node: the boot mouse, keyboard and
+/// receiver interfaces.
+fn razer_other_nodes() -> Vec<PathBuf> {
+    enumerate()
+        .expect("enumerate should work on a live system")
+        .into_iter()
+        .filter_map(|node| {
+            let (vendor, _) = usb_ids(&node.syspath)?;
+            if vendor != razer::VENDOR_RAZER {
+                return None;
+            }
+            let descriptor = ReportDescriptor::parse(&report_descriptor(&node.syspath)?).ok()?;
+            (!Razer::is_config_node(&descriptor)).then_some(node.devnode)
+        })
+        .collect()
+}
+
 #[test]
 #[ignore = "requires a Razer mouse"]
-fn an_unlisted_razer_is_not_claimed_yet() {
-    // No .device files: until the second tier, nothing claims a Razer node,
-    // and asking every driver mustn't panic or send it anything odd.
+fn an_unlisted_razer_is_claimed_read_only() {
+    // No .device files, so the claim decides. One stage read per node, and
+    // the commit is refused before anything goes out.
     let mut ctx = empty_db_context();
     let nodes = razer_config_nodes();
     assert!(
@@ -5315,10 +5332,61 @@ fn an_unlisted_razer_is_not_claimed_yet() {
         "no Razer config node; is one plugged in?"
     );
     for (path, name) in nodes {
-        let result = ctx.add_hidraw(&path);
+        let index = ctx
+            .add_hidraw(&path)
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        let mouse = &mut ctx.devices_mut()[index];
+        let device = mouse.device();
+        assert_eq!(device.driver, "razer", "{name}");
+        assert_eq!(device.device_type, DeviceType::Mouse, "{name}");
         assert!(
-            matches!(result, Err(Error::UnknownDevice(_))),
+            device.name.starts_with("Razer "),
+            "{name}: {:?}",
+            device.name
+        );
+        assert!(
+            !device.name.starts_with("Razer Razer "),
+            "{name}: {:?}",
+            device.name
+        );
+        let profile = &device.profiles[0];
+        assert!(profile.leds.is_empty(), "{name}");
+        assert_eq!(profile.report_rates, [profile.report_rate], "{name}");
+        let rate = profile.report_rate;
+        let stages: Vec<_> = profile.resolutions.iter().map(|r| r.dpi).collect();
+        println!(
+            "{name}: claimed as {:?}, {rate} Hz, {stages:?}",
+            device.name
+        );
+
+        mouse.device_mut().profiles[0]
+            .set_report_rate(rate)
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        let result = mouse.commit();
+        assert!(
+            matches!(result, Err(Error::Unsupported(_))),
             "{name}: {result:?}"
         );
+        assert!(mouse.device().profiles[0].has_changes(), "{name}");
+        mouse.reload().unwrap_or_else(|err| panic!("{name}: {err}"));
+        let profile = &mouse.device().profiles[0];
+        assert_eq!(profile.report_rate, rate, "{name}");
+        let after: Vec<_> = profile.resolutions.iter().map(|r| r.dpi).collect();
+        assert_eq!(after, stages, "{name}");
+    }
+}
+
+#[test]
+#[ignore = "requires a Razer mouse"]
+fn razer_claim_passes_on_every_other_razer_node() {
+    // Refused at the descriptor, so nothing is sent to these.
+    let nodes = razer_other_nodes();
+    assert!(!nodes.is_empty(), "no other Razer node; is one plugged in?");
+    for path in nodes {
+        let mut dev =
+            HidrawDevice::open(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+        let found = razer::claim(&mut dev);
+        assert!(matches!(found, Ok(None)), "{}: {found:?}", path.display());
+        println!("{}: not claimed", path.display());
     }
 }
