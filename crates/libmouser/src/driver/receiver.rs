@@ -57,7 +57,8 @@ pub const PAIRING_KIND_MASK: u8 = 0x0f;
 /// Only verified value so far: the MX Master 3S says `0x42`.
 pub const DEVICE_KIND_MOUSE: u8 = 0x02;
 
-/// HID++ 1.0 error codes, as seen on a Bolt.
+// HID++ 1.0 error codes, as seen on a Bolt.
+
 /// Empty slot, for a pairing-info read.
 pub const ERR_UNKNOWN_DEVICE: u8 = 0x08;
 /// A sub-register this receiver doesn't have.

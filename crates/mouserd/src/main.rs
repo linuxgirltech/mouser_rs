@@ -69,12 +69,13 @@ fn init_tracing(verbose: u8) {
 /// Order matters:
 ///
 /// 1. build the `Context` from the data dir;
-/// 2. probe (`args.device`, else `probe_all`);
-/// 3. build the connection, serve the Manager and every device's tree, and
+/// 2. start the udev monitor before probing, so a plug mid-probe isn't lost.
+///    Not with `--device`, which means only those nodes;
+/// 3. probe (`args.device`, else `probe_all`);
+/// 4. build the connection, serve the Manager and every device's tree, and
 ///    request [`names::BUS_NAME`] last, so clients see a full tree;
-/// 4. watch udev via `AsyncFd`, adding and removing objects and emitting
-///    `PropertiesChanged` for `Manager.Devices`;
-/// 5. wait for SIGINT/SIGTERM.
+/// 5. follow hotplug via `AsyncFd`, adding and removing objects and emitting
+///    `PropertiesChanged` for `Manager.Devices`, until SIGINT or SIGTERM.
 async fn run(args: Args) -> anyhow::Result<()> {
     // 1. Context
     let dir = args.data_dir.unwrap_or_else(libmouser::default_data_dir);

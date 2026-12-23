@@ -9,49 +9,54 @@ devices.
 
 ## Status
 
-**Alpha candidate (`0.1.0-alpha`).** The daemon is up: it probes devices,
-serves the ratbagd object tree, takes the bus name, and follows hotplug.
-Every interface is in place (`Manager`, `Device`, `Profile`, `Resolution`,
-`Button`, `Led`); a failed commit emits `Resync` and re-reads the device.
+**Alpha candidate (`0.1.0-alpha.1`).** The daemon probes devices, serves the
+ratbagd object tree, takes the bus name and follows hotplug. Every interface
+is in place (`Manager`, `Device`, `Profile`, `Resolution`, `Button`, `Led`);
+a failed commit re-reads the device and emits `Resync`. Stock Piper has
+programmed a C-18, a Keychron M5 8K and a Razer Pro Click V2 Vertical
+through it.
 
 | Driver     | Devices | State |
 |------------|---------|-------|
-| `c18`      | Zelotes C-18 | DPI stages, buttons, LEDs. Macros not yet. |
-| `keychron` | Keychron M5 8K, wired or through the Ultra-Link 8K | DPI, report rate, buttons, profiles. The 1K (M6), 4K and 8K-Nordic dialects are recognised and refused. |
-| `hidpp20`  | Logitech G502 Hero, MX Master family, MX Vertical; other HID++ 2.0 Logitech mice without a `.device` file | Onboard-profile mice: profiles, DPI, report rate, LEDs, buttons. Host-mode mice (the MX family): one profile, no button remapping yet. Wired, Bluetooth, Unifying and Bolt. |
+| `c18`      | Zelotes C-18 | DPI stages, report rate, buttons (clicks and specials), LEDs, two profiles. Can't be read back, so it starts from the factory tables. Key bindings and macros not yet. |
+| `keychron` | Keychron M5 8K, wired or through the Ultra-Link 8K | DPI, report rate, buttons. Only the active profile can be read; the other four show disabled until switched to. The M6's 1K dialect is recognised and refused. |
+| `hidpp20`  | Logitech G502 Hero, MX Master family, MX Vertical, and 36 more imported from libratbag's database; other HID++ 2.0 Logitech mice without a `.device` file | Onboard-profile mice: profiles, DPI, report rate, LEDs, buttons. Host-mode mice (the MX family): one profile, no button remapping yet. Wired, Bluetooth, Unifying and Bolt. |
 | `aerox`    | SteelSeries Aerox 5 (wired) | DPI, report rate, LEDs, buttons. The mouse can't be read back, so it starts from rivalcfg's defaults, not its own settings. |
-| `razer`    | DeathAdder Essential 2021, Basilisk V3, Pro Click V2 Vertical (wired and receiver) | Read-only for now: DPI stages, report rate (125-1000 Hz) and LEDs are read on probe and reload. Writes (`commit`) aren't done yet. Plan: [`docs/razer-alpha-plan.md`](docs/razer-alpha-plan.md). |
+| `razer`    | DeathAdder Essential 2021, Basilisk V3, Pro Click V2 Vertical (wired and receiver); other Razer mice read-only | One profile: DPI stages, report rate (125-1000 Hz), LEDs. Writes checked on the Pro Click, wired and through the receiver. A Razer mouse with no `.device` file is claimed read-only: it shows what it's set to, and commits are refused. |
 
-All are tested on real hardware; for `razer`, that means reads.
+All are tested on real hardware. Notes on each protocol are in
+[`docs/driver-notes.md`](docs/driver-notes.md).
 
 ### Road to alpha
 
-- [x] `types.rs` wire conversions
-- [x] `.device` parsing (`db.rs`)
-- [x] hidraw ioctls, report descriptor parsing
+- [x] `.device` parsing, hidraw ioctls, report descriptor parsing
 - [x] udev enumeration and hotplug
-- [x] `c18` and `keychron` drivers, hardware-tested
-- [x] `c18`, `keychron`, `hidpp20` and `aerox` drivers, hardware-tested
+- [x] `c18`, `keychron`, `hidpp20`, `aerox` and `razer` drivers, hardware-tested
 - [x] `Device` validation seam, reload, active profile switching
-- [x] `hidpp20` probe and feature discovery
-- [ ] `mouserd` startup: probe, serve the object tree, take the bus name
-- [ ] D-Bus interfaces: `Manager`, `Device`, `Profile`, `Resolution`, `Button`, `Led`
-- [x] `hidpp20` probe, feature discovery, onboard profiles
 - [x] `mouserd` startup: probe, serve the object tree, take the bus name
 - [x] D-Bus interfaces: `Manager`, `Device`, `Profile`, `Resolution`, `Button`, `Led`
-- [ ] Piper drives a C-18 and a Keychron end to end
-- [ ] `razer` writes (`commit`), or leave Razer read-only for the tag
+- [x] Piper drives a C-18, a Keychron and a Razer end to end
+- [x] Arch packages ([`packaging/arch/`](packaging/arch/README.md))
+- [ ] Tag `v0.1.0-alpha.1`
 
-Expect breaking changes until the alpha tag. Don't package it yet.
+Expect breaking changes until the alpha tag. What comes after it:
+[`docs/roadmap.md`](docs/roadmap.md).
 
 ## Layout
 
 ```
-enumerate.rs    udev discovery + hotplug
+crates/libmouser/src/
+  lib.rs          Context: database, drivers, probing
+  db.rs           .device files
+  device.rs       the device model and its validation
+  types.rs        D-Bus wire values
+  hid.rs          hidraw ioctls
+  descriptor.rs   report descriptor walking
+  hid_usage.rs    HID usage to evdev keycode tables
+  enumerate.rs    udev discovery + hotplug
   driver/mod.rs   Driver + DeviceBackend traits, registry
   driver/c18.rs       Zelotes C-18
-  driver/keychron.rs  Keychron (8K and 1K dialects)
-  driver/keychron.rs  Keychron (8K dialect)
+  driver/keychron.rs  Keychron (8K dialect; 1K recognised)
   driver/hidpp20.rs   Logitech HID++ 2.0
   driver/receiver.rs  Logitech Bolt receivers
   driver/aerox.rs     SteelSeries Aerox 5
@@ -64,12 +69,13 @@ crates/mouserd/src/
   state.rs        shared state
   hotplug.rs      adding and removing devices at runtime
   dbus/           one module per interface
-crates/mouserd/tests/        unit tests per interface
-data/             dbus policy, systemd unit, dev udev rule
+crates/mouserd/tests/        unit tests per interface, wire names
 data/             dbus policy and service, systemd unit, dev udev rule
-devices/          .device database entries
-docs/             D-Bus API reference, driver notes
-docs/             D-Bus API reference, driver notes, Razer plan, roadmap
+devices/          .device database, including libratbag's (LIBRATBAG_IMPORT)
+docs/             D-Bus API reference, driver notes, roadmap
+packaging/arch/   PKGBUILDs: mouser, mouser-git, piper-mouser
+tools/            libratbag database import
+captures/         hardware captures the drivers were written from
 ```
 
 ## Building and testing
@@ -78,6 +84,9 @@ docs/             D-Bus API reference, driver notes, Razer plan, roadmap
 cargo build
 cargo test --workspace
 ```
+
+The daemon's tests serve objects on the session bus; without one, run them
+under `dbus-run-session -- cargo test --workspace`.
 
 Hardware tests need a plugged-in device and the dev udev rule from `data/`:
 
@@ -111,8 +120,16 @@ cargo run -p mouserd -- --session --data-dir devices -v
 `--device /dev/hidrawN` (repeatable) probes only those nodes instead of
 enumerating. `-v` is debug, `-vv` trace; `RUST_LOG` overrides both.
 
-For Piper, build with `--features devel` and run it as root on the system
-bus, with the devel policy from `data/dbus/` installed (see Compatibility).
+For Piper, either install the package (below), or build with
+`--features devel` and run it as root on the system bus with the devel policy
+from `data/dbus/` installed (see Compatibility).
+
+## Installing
+
+Arch packages are in [`packaging/arch/`](packaging/arch/README.md): `mouser`
+for a tagged release, `mouser-git` for `main`, and `piper-mouser`, Piper with
+extra device drawings. The daemon is D-Bus activated, so it starts when Piper
+first asks for it.
 
 ## Compatibility
 
@@ -123,7 +140,8 @@ the point: a device mouserd supports and libratbag does not becomes
 configurable in a GUI the user already has installed.
 
 The cost is that it **conflicts with `ratbagd`** — two processes cannot own
-one well-known name, so a package needs `Conflicts=libratbag`.
+one well-known name, so the packages conflict with `libratbag`. Arch's
+`piper` depends on `libratbag`, so with mouser installed use `piper-mouser`.
 
 For development, build with `--features devel` to own
 `org.freedesktop.ratbag_devel1` instead, which Piper understands natively.
@@ -138,4 +156,7 @@ without naming the cause.
 ## Licence
 
 MIT, as libratbag is. The D-Bus API and the `.device` file format follow
-libratbag's; no libratbag code is included.
+libratbag's. The C-18 driver and the HID usage tables are ported from
+libratbag (MIT, noted in each file), and `devices/` carries libratbag's
+database files under its licence (`devices/LICENSE-libratbag`). The Aerox
+protocol comes from rivalcfg (WTFPL); openrazer was read as reference only.

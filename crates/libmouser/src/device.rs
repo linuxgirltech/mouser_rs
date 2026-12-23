@@ -14,7 +14,7 @@ use crate::types::{
 #[derive(Debug, Clone)]
 pub struct Device {
     pub model: ModelId,
-    /// Presentable name, from the database rather than the device.
+    /// Presentable name: the database's, or the hardware's for an unlisted device.
     pub name: String,
     pub device_type: DeviceType,
     /// Empty when the device reports none.
@@ -60,7 +60,8 @@ impl Device {
         self.profiles.iter().find(|profile| profile.is_active)
     }
 
-    /// Moves the active flag; exactly one profile is always active.
+    /// Moves the active flag; exactly one profile is always active. Marks
+    /// nothing dirty: switching is the backend's job.
     pub fn set_active_profile(&mut self, index: u32) -> Result<()> {
         if index as usize >= self.profiles.len() {
             return Err(Error::NoSuchIndex {
@@ -328,7 +329,8 @@ pub struct Button {
     pub action: ButtonAction,
     /// Action types this button accepts, as `Button.ActionTypes` wire values.
     pub action_types: Vec<u32>,
-    /// Longest macro the device will store; 0 when macros are unsupported.
+    /// Longest macro the device will store. 0 checks no length; whether macros
+    /// work at all is `action_types`.
     pub macro_length: u32,
     pub is_dirty: bool,
 }

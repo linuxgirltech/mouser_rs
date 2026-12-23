@@ -162,7 +162,7 @@ impl Dpi {
         }
     }
 
-    /// Same variant. The D-Bus layer checks this before a write.
+    /// Same variant. [`crate::Resolution::set_dpi`] checks this before a write.
     pub fn same_shape(self, other: Dpi) -> bool {
         matches!(
             (self, other),

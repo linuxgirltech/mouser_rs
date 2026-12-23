@@ -56,8 +56,8 @@ impl DeviceIface {
         self.profile_paths.clone()
     }
 
-    /// Always succeeds. Spawn the write and return; on failure emit
-    /// [`DeviceIface::resync`] and refresh every property.
+    /// Always succeeds: the write runs in the background. On failure the
+    /// device is reloaded, then [`DeviceIface::resync`] goes out.
     async fn commit(
         &self,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,

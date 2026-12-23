@@ -1,7 +1,16 @@
 //! Walking HID report descriptors, to tell apart nodes that share a vid/pid.
 //!
-//! `hidpp20` wants page `0xFF00` and report `0x10`; `c18` wants page `0xFF00`
-//! and no report IDs. Observed:
+//! What each driver looks for:
+//!
+//! ```text
+//! hidpp20    page 0xFF00 and report 0x10 (0xFF43 and 0x11 over Bluetooth LE)
+//! c18        page 0xFF00, no report IDs
+//! razer      page 0xFF00, no report IDs, a 90-byte Feature
+//! aerox      0xFFC0 as the first page, no report IDs
+//! keychron   page 0xFFC1 and report 0xB3
+//! ```
+//!
+//! Observed:
 //!
 //! ```text
 //! C-18  iface 0   pages 0x01 0x09 0x0c             reports none
@@ -131,7 +140,7 @@ fn walk(bytes: &[u8]) -> Result<Vec<Item>> {
     Ok(items)
 }
 
-/// Pages and report IDs only. Everything else is walked past.
+/// Pages, report IDs and Feature lengths. Everything else is walked past.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReportDescriptor {
     /// In declaration order, deduplicated. The first one is libratbag's `usage_page(0)`.
@@ -192,6 +201,8 @@ impl ReportDescriptor {
         })
     }
 
+    /// Bytes in Feature report `report_id`, from its size and count items.
+    /// Report ID 0 for an unnumbered descriptor. `None` if it has no Feature.
     pub fn feature_len(&self, report_id: u8) -> Option<usize> {
         self.feature
             .get(&report_id)

@@ -238,8 +238,8 @@ impl HidrawDevice {
     /// [`Error::Timeout`] if nothing arrives. That's routine: writes to the G502's
     /// other node succeed and never get a reply.
     ///
-    /// Retry `EINTR` against a fixed deadline, not the original timeout. `POLLHUP`
-    /// (an unplug) arrives unasked; check for it, or `read` returns `Ok(0)`.
+    /// `EINTR` retries against the same deadline. An unplug (`POLLHUP`, or a
+    /// zero-byte read) is a `BrokenPipe` I/O error.
     pub fn read_input_report_timeout(
         &mut self,
         buf: &mut [u8],
