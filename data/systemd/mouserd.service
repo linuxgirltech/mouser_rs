@@ -14,7 +14,9 @@ DevicePolicy=closed
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-PrivateNetwork=yes
+# Not PrivateNetwork: udev's hotplug events are netlink, and a private
+# network namespace never sees them. D-Bus is a unix socket.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
 NoNewPrivileges=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes

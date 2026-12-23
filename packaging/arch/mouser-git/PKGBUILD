@@ -1,0 +1,66 @@
+# Maintainer: Autumn Raine <autumn at linuxgirl dot tech>
+
+pkgname=mouser-git
+pkgver=0.1.0alpha0.r0.g0000000
+pkgrel=1
+pkgdesc='Gaming mouse configuration daemon, a drop-in replacement for ratbagd (git main)'
+arch=('x86_64')
+url='https://github.com/linuxgirltech/mouser_rs'
+license=('MIT')
+depends=('glibc' 'libgcc' 'systemd-libs')
+makedepends=('cargo' 'git')
+checkdepends=('dbus')
+provides=('mouser')
+conflicts=('mouser' 'libratbag' 'ratbagd')
+source=("$pkgname::git+$url.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$pkgname"
+  # v0.1.0-alpha.1-5-gabc1234 -> 0.1.0alpha1.r5.gabc1234. Before the first
+  # tag, alpha0 keeps it below 0.1.0alpha1.
+  (
+    set -o pipefail
+    git describe --long --tags --abbrev=7 --match 'v*' 2>/dev/null |
+      sed 's/^v//;s/-alpha\./alpha/;s/\([^-]*-g\)/r\1/;s/-/./g'
+  ) || printf '0.1.0alpha0.r%s.g%s' \
+    "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release -p mouserd
+}
+
+check() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  dbus-run-session -- cargo test --frozen --workspace
+}
+
+package() {
+  cd "$pkgname"
+  install -Dm755 target/release/mouserd -t "$pkgdir/usr/bin/"
+
+  install -Dm644 devices/*.device -t "$pkgdir/usr/share/libmouser/"
+
+  install -Dm644 data/dbus/org.freedesktop.ratbag1.conf \
+    -t "$pkgdir/usr/share/dbus-1/system.d/"
+  install -Dm644 data/dbus/org.freedesktop.ratbag1.service \
+    -t "$pkgdir/usr/share/dbus-1/system-services/"
+  install -Dm644 data/systemd/mouserd.service \
+    -t "$pkgdir/usr/lib/systemd/system/"
+
+  install -Dm644 README.md docs/dbus-api.md -t "$pkgdir/usr/share/doc/${pkgname%-git}/"
+  install -Dm644 COPYING devices/LICENSE-libratbag \
+    -t "$pkgdir/usr/share/licenses/$pkgname/"
+}
