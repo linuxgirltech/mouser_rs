@@ -39,6 +39,7 @@
 //! - RAM (NOSTORE) and flash (VARSTORE) are separate copies.
 //! - LED 0x00, the whole matrix, can't be read. Read LEDs one by one
 
+use std::fs;
 use std::ops::BitXor;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -48,7 +49,7 @@ use crate::db::DeviceEntry;
 use crate::descriptor::ReportDescriptor;
 use crate::device::{Device, Profile};
 use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult, Unlisted};
-use crate::{Dpi, Led};
+use crate::{DeviceType, Dpi, Led};
 use crate::{ModelId, Resolution};
 
 use crate::error::{Error, Result};
@@ -806,23 +807,63 @@ fn stages_from(resolutions: &[Resolution]) -> Result<Stages> {
 /// 2. `Razer::is_config_node`
 /// 3. a boot-mouse interface on the USB device, and `answers_like_a_mouse`
 pub fn claim(hidraw: &mut HidrawDevice) -> Result<Option<Unlisted>> {
-    todo!()
+    if hidraw.info().vendor != VENDOR_RAZER {
+        return Ok(None);
+    }
+    let descriptor = ReportDescriptor::parse(&hidraw.report_descriptor()?)?;
+    if !Razer::is_config_node(&descriptor) {
+        return Ok(None);
+    }
+    let Some(usb) = usb_device_dir(hidraw.path()) else {
+        return Ok(None);
+    };
+    if !has_boot_mouse_interface(&usb) {
+        return Ok(None);
+    }
+    let name = unlisted_name(&hidraw.info().name);
+    let mut mouse = Razer::new(hidraw);
+    if !answers_like_a_mouse(&mut mouse)? {
+        return Ok(None);
+    }
+    Ok(Some(Unlisted {
+        name,
+        device_type: DeviceType::Mouse,
+    }))
+}
+
+fn usb_device_dir(devnode: &Path) -> Option<PathBuf> {
+    let name = devnode.file_name()?;
+    let hid = fs::canonicalize(Path::new("/sys/class/hidraw").join(name).join("device")).ok()?;
+    Some(hid.parent()?.parent()?.to_path_buf())
 }
 
 /// `GET_STAGES` answers ok. Keyboards should say not supported; untried.
 pub fn answers_like_a_mouse(io: &mut impl Exchange) -> Result<bool> {
-    todo!()
+    match io.exchange(&get_stages(VARSTORE)?) {
+        Ok(_) => Ok(true),
+        Err(Error::Unsupported(_)) => Ok(false),
+        Err(err) => Err(err),
+    }
 }
 
 /// Any interface of the USB device at `usb_device` (sysfs) with
 /// `bInterfaceProtocol` 2.
 pub fn has_boot_mouse_interface(usb_device: &Path) -> bool {
-    todo!()
+    let Ok(read) = fs::read_dir(usb_device) else {
+        return false;
+    };
+    read.flatten().any(|dirent| {
+        fs::read_to_string(dirent.path().join("bInterfaceProtocol")).is_ok_and(|p| p.trim() == "02")
+    })
 }
 
 /// "Razer Razer X" to "Razer X"; anything else unchanged.
 pub fn unlisted_name(hid_name: &str) -> String {
-    todo!()
+    hid_name
+        .strip_prefix("Razer ")
+        .filter(|rest| rest.starts_with("Razer "))
+        .unwrap_or(hid_name)
+        .to_owned()
 }
 
 // ------------------------------------------------------------------ driver ---
@@ -861,7 +902,10 @@ impl Driver for RazerDriver {
         slot: Option<u8>,
     ) -> Result<Option<Unlisted>> {
         // No receivers yet, so a slot means it isn't ours.
-        Ok(None)
+        if slot.is_some() {
+            return Ok(None);
+        }
+        claim(hidraw)
     }
 }
 
@@ -876,7 +920,7 @@ impl DeviceBackend for RazerBackend {
             return Ok(());
         };
         if !profile.has_changes() {
-            return Ok(())
+            return Ok(());
         }
         if !self.model.writable {
             return Err(Error::Unsupported("writes without a .device file"));

@@ -5305,9 +5305,9 @@ fn a_razer_node_added_to_a_context_comes_up_under_the_razer_driver() {
 
 #[test]
 #[ignore = "requires a Razer mouse"]
-fn an_unlisted_razer_is_not_claimed_yet() {
-    // No .device files: until the second tier, nothing claims a Razer node,
-    // and asking every driver mustn't panic or send it anything odd.
+fn an_unlisted_razer_is_claimed_read_only() {
+    // No .device files, so the claim decides. One stage read per node, and
+    // the commit is refused before anything goes out.
     let mut ctx = empty_db_context();
     let nodes = razer_config_nodes();
     assert!(
@@ -5315,10 +5315,82 @@ fn an_unlisted_razer_is_not_claimed_yet() {
         "no Razer config node; is one plugged in?"
     );
     for (path, name) in nodes {
-        let result = ctx.add_hidraw(&path);
+        let index = ctx
+            .add_hidraw(&path)
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        let mouse = &mut ctx.devices_mut()[index];
+        let device = mouse.device();
+        assert_eq!(device.driver, "razer", "{name}");
+        assert_eq!(device.device_type, DeviceType::Mouse, "{name}");
         assert!(
-            matches!(result, Err(Error::UnknownDevice(_))),
+            device.name.starts_with("Razer "),
+            "{name}: {:?}",
+            device.name
+        );
+        assert!(
+            !device.name.starts_with("Razer Razer "),
+            "{name}: {:?}",
+            device.name
+        );
+        let profile = &device.profiles[0];
+        assert!(profile.leds.is_empty(), "{name}");
+        assert_eq!(profile.report_rates, [profile.report_rate], "{name}");
+        let rate = profile.report_rate;
+        let stages: Vec<_> = profile.resolutions.iter().map(|r| r.dpi).collect();
+        println!(
+            "{name}: claimed as {:?}, {rate} Hz, {stages:?}",
+            device.name
+        );
+
+        mouse.device_mut().profiles[0]
+            .set_report_rate(rate)
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        let result = mouse.commit();
+        assert!(
+            matches!(result, Err(Error::Unsupported(_))),
             "{name}: {result:?}"
+        );
+        assert!(mouse.device().profiles[0].has_changes(), "{name}");
+        mouse.reload().unwrap_or_else(|err| panic!("{name}: {err}"));
+        let profile = &mouse.device().profiles[0];
+        assert_eq!(profile.report_rate, rate, "{name}");
+        let after: Vec<_> = profile.resolutions.iter().map(|r| r.dpi).collect();
+        assert_eq!(after, stages, "{name}");
+    }
+}
+
+#[test]
+#[ignore = "requires a Razer mouse"]
+fn each_razer_mouse_has_one_config_node_and_a_boot_mouse() {
+    // What claim gates on, from sysfs: nothing is opened, so the udev rule's
+    // scoping doesn't matter. A second config node would add the mouse twice.
+    let mut mice: std::collections::BTreeMap<PathBuf, Vec<PathBuf>> = Default::default();
+    for node in enumerate().expect("enumerate should work on a live system") {
+        let Some((vendor, product)) = usb_ids(&node.syspath) else {
+            continue;
+        };
+        if vendor != razer::VENDOR_RAZER || !RAZER_MICE.iter().any(|(pid, _)| *pid == product) {
+            continue;
+        }
+        let usb = std::fs::canonicalize(node.syspath.join("device/../.."))
+            .unwrap_or_else(|err| panic!("{}: {err}", node.syspath.display()));
+        let bytes = report_descriptor(&node.syspath)
+            .unwrap_or_else(|| panic!("{}: no descriptor", node.devnode.display()));
+        let descriptor = ReportDescriptor::parse(&bytes)
+            .unwrap_or_else(|err| panic!("{}: {err}", node.devnode.display()));
+        let config = mice.entry(usb).or_default();
+        if Razer::is_config_node(&descriptor) {
+            config.push(node.devnode);
+        }
+    }
+    assert!(!mice.is_empty(), "no Razer mouse; is one plugged in?");
+    for (usb, config) in &mice {
+        println!("{}: config {config:?}", usb.display());
+        assert_eq!(config.len(), 1, "{}: {config:?}", usb.display());
+        assert!(
+            razer::has_boot_mouse_interface(usb),
+            "{}: no boot mouse interface",
+            usb.display()
         );
     }
 }
