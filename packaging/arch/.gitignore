@@ -1,0 +1,11 @@
+# makepkg output. PKGBUILDs, patches, drawings and .SRCINFO stay tracked.
+*/src/
+*/pkg/
+*.pkg.tar.*
+*.src.tar.*
+*.log
+
+# Downloaded sources: the release tarball and the git clones.
+/mouser/*.tar.gz
+/mouser-git/mouser-git/
+/piper-mouser/piper/

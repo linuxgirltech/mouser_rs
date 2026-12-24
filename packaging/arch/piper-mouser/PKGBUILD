@@ -4,12 +4,15 @@
 # Stock Piper plus drawings and lookup entries for mice mouser supports that
 # Piper has none for. Depends on mouser instead of libratbag.
 #
-# To add a drawing: put the .svg next to this file, add it to source=() and
-# sha256sums=(), and give it a section in svg-lookup.patch.
+# The drawings and their lookup sections come from data/piper/svgs/ in a
+# mouser release tarball, so they live in one place. New drawings: tag a
+# mouser release, set _mouser_tag, bump pkgrel, run updpkgsums.
+# svg-lookup.patch is only for changes to Piper's own sections.
 
 pkgname=piper-mouser
 pkgver=0.8
 pkgrel=1
+_mouser_tag=0.1.0-alpha.1
 pkgdesc='GTK application to configure gaming mice, with extra device drawings for mouser'
 arch=('any')
 url='https://github.com/libratbag/piper'
@@ -24,8 +27,11 @@ validpgpkeys=('3DCE51D60930EBA47858BA4146F633CBB0EB4BF2'  # Filipe Laíns (FFY00
               'BB45B0B3FF561BDBD45EE8A9B35B49EA5D563EFE'  # stephanlachnit@protonmail.com <stephanlachnit@protonmail.com>
               '4F60BCD32573AB28D84FD0C4CCF75EB2BBF8F69C') # Yaroslav Chvanov <yaroslav.chvanov@gmail.com>
 source=("piper::git+$url#tag=$pkgver?signed"
+        "mouser-$_mouser_tag.tar.gz::https://github.com/linuxgirltech/mouser_rs/archive/refs/tags/v$_mouser_tag.tar.gz"
         'svg-lookup.patch')
+# The tarball's sum: run updpkgsums once the tag is pushed.
 sha256sums=('56d20003503c62ad6d879b316d40cc31e5be8c6f2e650d64b7e0f44bde63c242'
+            '4ee575e6980482fe7e9f83f2b9e612121092b5ddaa98f8ee7003fef80a0f77b4'
             'bf5074ef3574fcdf534d26ebf061e3000dcc72e2e69f4101e3054cb9d0e652e8')
 
 prepare() {
@@ -34,11 +40,15 @@ prepare() {
   # Arch handles the icon cache and schemas with pacman hooks.
   sed -i "/meson.add_install_script('meson_install.sh')/d" meson.build
 
-  local f
-  for f in "${source[@]}"; do
-    [[ $f == *.svg ]] && cp "$srcdir/$f" data/svgs/
-  done
+  local svgs="$srcdir/mouser_rs-$_mouser_tag/data/piper/svgs"
+  cp "$svgs"/*.svg data/svgs/
+  # Piper's files-in-git test wants every drawing in its index. This is
+  # makepkg's own clone, so staging them here touches nothing else.
+  git add data/svgs/*.svg
   patch -Np1 -i "$srcdir/svg-lookup.patch"
+  # Appended after the patch, so the patch's context stays Piper's own file.
+  printf '\n' >> data/svgs/svg-lookup.ini
+  cat "$svgs/svg-lookup.ini" >> data/svgs/svg-lookup.ini
 }
 
 build() {

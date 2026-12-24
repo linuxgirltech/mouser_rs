@@ -4,7 +4,7 @@
 |---|---|---|
 | `mouser` | a `v*` tag's GitHub tarball | The release. |
 | `mouser-git` | `main` | Provides `mouser`, for testing between tags. |
-| `piper-mouser` | Piper 0.8 plus our drawings | Depends on `mouser`, not `libratbag`. |
+| `piper-mouser` | Piper 0.8 plus the drawings from a `v*` tag | Depends on `mouser`, not `libratbag`. |
 
 `mouser` and `mouser-git` conflict with `libratbag`: same bus name, same
 D-Bus policy and activation files. Stock `piper` depends on `libratbag`, so
@@ -21,7 +21,11 @@ installed. The daemon runs as root under systemd, so no udev rules ship.
 2. Tag and push: `v0.1.0-alpha.1`.
 3. In `mouser/`: set `_tag`, reset `pkgrel=1`, run `updpkgsums`, then
    `makepkg -f` and `makepkg --printsrcinfo > .SRCINFO`.
-4. Push each package's `PKGBUILD` and `.SRCINFO` to its AUR repo.
+4. In `piper-mouser/`, if `data/piper/svgs/` changed since its last
+   release: set `_mouser_tag`, bump `pkgrel`, then the same `updpkgsums`,
+   `makepkg -f`, `.SRCINFO`. Its `pkgver` is Piper's, so only `pkgrel`
+   moves for new drawings.
+5. Push each package's `PKGBUILD` and `.SRCINFO` to its AUR repo.
 
 `mouser-git` needs no changes per release; its `pkgver()` reads the tag.
 
@@ -34,7 +38,14 @@ clean chroot, which is what catches a missing dependency.
 
 ## Adding a drawing to piper-mouser
 
-Draw it to Piper's rules (`button{N}`, `button{N}-leader`, `button{N}-path`,
-`led{N}`..., with N the daemon's index), drop the `.svg` next to the
-PKGBUILD, add it to `source=()`, give it a section in `svg-lookup.patch`,
-then `updpkgsums`. `check()` runs Piper's own SVG and lookup tests.
+Drawings live in `data/piper/svgs/`, with their lookup sections in that
+folder's `svg-lookup.ini`; see its README for Piper's rules. `piper-mouser`
+takes both from the mouser release tarball at `_mouser_tag`: `prepare()`
+copies the `.svg` files into Piper's `data/svgs/`, stages them in makepkg's
+Piper clone (Piper's `files-in-git` test wants them in its index), applies
+`svg-lookup.patch`, then appends our `svg-lookup.ini` to Piper's.
+
+So a new drawing reaches the package with the next tag (release step 4).
+`svg-lookup.patch` is only for changes to Piper's own sections, like the
+MX Master 3S's USB match. `check()` runs Piper's `check-svg` and
+`svg-lookup-check` on the result.

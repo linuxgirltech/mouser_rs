@@ -1,7 +1,7 @@
 # Maintainer: Autumn Raine <autumn at linuxgirl dot tech>
 
 pkgname=mouser-git
-pkgver=0.1.0alpha0.r0.g0000000
+pkgver=0.1.0alpha1.r0.gcf0d0fe
 pkgrel=1
 pkgdesc='Gaming mouse configuration daemon, a drop-in replacement for ratbagd (git main)'
 arch=('x86_64')
