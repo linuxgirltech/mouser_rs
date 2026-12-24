@@ -33,8 +33,8 @@ use libmouser::driver::receiver::{
 use libmouser::enumerate::{HotplugEvent, Monitor, enumerate};
 use libmouser::hid::HID_MAX_DESCRIPTOR_SIZE;
 use libmouser::{
-    BusType, ButtonAction, Context, DeviceDb, DeviceType, Dpi, Driver, DriverRegistry, Error,
-    HidrawDevice, SpecialAction,
+    ActionType, BusType, ButtonAction, Context, DeviceDb, DeviceType, Dpi, Driver, DriverRegistry,
+    Error, HidrawDevice, SpecialAction,
 };
 
 /// Vendor and product of the development device.
@@ -2084,6 +2084,72 @@ fn c18_config_device() -> HidrawDevice {
             devnode.display()
         )
     })
+}
+
+/// The C-18 probed through a `Context`, as the daemon does it.
+fn probed_c18() -> (Context, usize) {
+    let (devnode, _) = c18_descriptors()
+        .into_iter()
+        .find(|(_, descriptor)| speaks_c18_config(descriptor))
+        .expect("no C-18 configuration interface found — is it plugged in?");
+    let mut ctx =
+        Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices")).unwrap();
+    let index = ctx.add_hidraw(&devnode).expect("add_hidraw");
+    (ctx, index)
+}
+
+/// `KEY_A` from `<linux/input-event-codes.h>`.
+const KEY_A: u32 = 30;
+
+#[test]
+#[ignore = "requires the Zelotes C-18 and the udev rule"]
+fn every_c18_button_takes_a_key() {
+    // The driver encodes keys; Piper can only bind one if ActionTypes says so.
+    let (mut ctx, index) = probed_c18();
+    let key = ActionType::Key as u32;
+
+    for profile in &ctx.devices()[index].device().profiles {
+        for button in &profile.buttons {
+            assert!(
+                button.action_types.contains(&key),
+                "profile {} button {}: action types {:?}",
+                profile.index,
+                button.index,
+                button.action_types
+            );
+        }
+    }
+    let button = ctx.devices_mut()[index]
+        .device_mut()
+        .profile_mut(0)
+        .and_then(|p| p.button_mut(0))
+        .unwrap();
+    button
+        .set_action(ButtonAction::Key(KEY_A))
+        .expect("stage KEY_A on button 0");
+}
+
+#[test]
+#[ignore = "requires the Zelotes C-18, and SETS profile 1 to 1000 Hz on DPI stage 1"]
+fn a_c18_commit_clears_what_it_wrote() {
+    // Probe's defaults are 1000 Hz and stage 1, so this rewrites them as the
+    // driver already believes them to be.
+    let (mut ctx, index) = probed_c18();
+    let managed = &mut ctx.devices_mut()[index];
+    managed
+        .device_mut()
+        .profile_mut(0)
+        .unwrap()
+        .set_report_rate(1000)
+        .unwrap();
+    assert!(managed.device().is_dirty());
+
+    managed.commit().expect("commit");
+
+    assert!(
+        !managed.device().is_dirty(),
+        "still dirty after a commit that went through"
+    );
 }
 
 #[test]

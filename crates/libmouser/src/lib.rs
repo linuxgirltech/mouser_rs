@@ -14,9 +14,6 @@
 //! To change a setting: mutate the [`Device`], call [`ManagedDevice::commit`],
 //! and on failure [`ManagedDevice::reload`] (where the daemon sends `Resync`).
 
-// TODO: remove once the todo!() bodies are filled in.
-#![allow(unused_variables, dead_code)]
-
 pub mod db;
 pub mod descriptor;
 pub mod device;

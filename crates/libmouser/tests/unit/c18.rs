@@ -583,6 +583,22 @@ fn a_commit_with_nothing_staged_sends_nothing_at_all() {
 }
 
 #[test]
+fn a_failed_commit_leaves_the_changes_staged() {
+    // The other half of clearing on success: nothing reached the mouse, so
+    // the next commit has to send it all again.
+    let mut node = FakeNode::new();
+    let mut device = clean_device();
+    device.profiles[0].set_report_rate(500).unwrap();
+    device.profiles[0].resolutions[1].is_dirty = true;
+
+    let result = fresh_backend().commit(&mut device, &mut node.hidraw);
+
+    expect_feature_report_failure(&result, "commit a dirty profile");
+    assert!(device.profiles[0].is_dirty);
+    assert!(device.profiles[0].resolutions[1].is_dirty);
+}
+
+#[test]
 fn a_dirty_profile_goes_to_the_hardware() {
     // A profile-level change and a resolution change. Either must send something.
     let staged_changes: [fn(&mut Profile); 4] = [

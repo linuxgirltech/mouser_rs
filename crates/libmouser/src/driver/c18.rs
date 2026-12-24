@@ -519,9 +519,14 @@ impl Driver for C18Driver {
                 profile.resolutions.push(res);
             }
 
-            let action_types = [ActionType::None, ActionType::Button, ActionType::Special]
-                .map(|t| t as u32)
-                .to_vec();
+            let action_types = [
+                ActionType::None,
+                ActionType::Button,
+                ActionType::Key,
+                ActionType::Special,
+            ]
+            .map(|t| t as u32)
+            .to_vec();
             for i in 0..NUM_BUTTONS {
                 let mut button = Button::new(i as u32, action_types.clone());
                 button.action = decode_action(read_slot(&backend.button_table[p], i));
@@ -624,6 +629,7 @@ impl DeviceBackend for C18Backend {
             c18.select_and_commit(active)?;
             self.button_table = button_tables;
         }
+        device.clear_dirty();
         Ok(())
     }
 
