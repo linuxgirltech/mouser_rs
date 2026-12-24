@@ -3,14 +3,14 @@ resolver = "3"
 members = ["crates/libmouser", "crates/mouserd"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/linuxgirltech/mouser_rs"
 
 [workspace.dependencies]
-libmouser = { path = "crates/libmouser", version = "0.1.0" }
+libmouser = { path = "crates/libmouser", version = "0.1.0-alpha.1" }
 
 anyhow = "1.0"
 clap = { version = "4.6", features = ["derive"] }
