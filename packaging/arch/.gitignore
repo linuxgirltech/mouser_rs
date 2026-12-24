@@ -6,6 +6,6 @@
 *.log
 
 # Downloaded sources: the release tarball and the git clones.
-/mouser/*.tar.gz
+/*/*.tar.gz
 /mouser-git/mouser-git/
 /piper-mouser/piper/
