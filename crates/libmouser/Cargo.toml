@@ -18,3 +18,11 @@ udev = { features = ["send"],  workspace = true, optional = true }
 default = ["udev"]
 # A fake `ManagedDevice` for other crates' tests. Never enable outside dev-dependencies.
 test-support = []
+
+[[example]]
+name = "c18"
+required-features = ["udev"]
+
+[[example]]
+name = "keychron"
+required-features = ["udev"]

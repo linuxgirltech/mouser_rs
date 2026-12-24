@@ -319,7 +319,7 @@ fn parse_entry(path: &Path, text: &str) -> Result<DeviceEntry> {
         device
             .get(key)
             .cloned()
-            .ok_or_else(|| Error::parse(path, 0, "`[Device]` is missing `{key}=`"))
+            .ok_or_else(|| Error::parse(path, 0, format!("`[Device]` is missing `{key}=`")))
     };
 
     let name = required("Name")?;

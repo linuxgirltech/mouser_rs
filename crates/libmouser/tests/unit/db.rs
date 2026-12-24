@@ -254,6 +254,34 @@ fn parse_entry_requires_every_device_key() {
 }
 
 #[test]
+fn a_missing_device_key_is_named_in_the_error() {
+    let lines = [
+        ("Name", "Name=Test Mouse"),
+        ("DeviceMatch", "DeviceMatch=usb:046d:c08b"),
+        ("DeviceType", "DeviceType=mouse"),
+        ("Driver", "Driver=testdrv"),
+    ];
+
+    for (key, _) in lines {
+        let body: Vec<&str> = lines
+            .iter()
+            .filter(|(k, _)| *k != key)
+            .map(|(_, line)| *line)
+            .collect();
+        let text = format!("[Device]\n{}\n", body.join("\n"));
+
+        let err = parse(&text).unwrap_err();
+        let Error::Parse { message, .. } = &err else {
+            panic!("omitting {key}: expected a parse error, got {err:?}");
+        };
+        assert!(
+            message.contains(&format!("`{key}=`")),
+            "omitting {key}: {message:?} doesn't name it"
+        );
+    }
+}
+
+#[test]
 fn parse_entry_rejects_a_malformed_match_token() {
     let text = "\
 [Device]

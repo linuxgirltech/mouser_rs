@@ -74,8 +74,6 @@ data/             dbus policy and service, systemd unit, dev udev rule
 devices/          .device database, including libratbag's (LIBRATBAG_IMPORT)
 docs/             D-Bus API reference, driver notes, roadmap
 packaging/arch/   PKGBUILDs: mouser, mouser-git, piper-mouser
-tools/            libratbag database import
-captures/         hardware captures the drivers were written from
 ```
 
 ## Building and testing
