@@ -16,7 +16,7 @@ checkdepends=('dbus')
 conflicts=('libratbag' 'ratbagd')
 source=("$pkgname-$_tag.tar.gz::$url/archive/refs/tags/v$_tag.tar.gz")
 # Run updpkgsums once the tag is pushed.
-sha256sums=('SKIP')
+sha256sums=('4ee575e6980482fe7e9f83f2b9e612121092b5ddaa98f8ee7003fef80a0f77b4')
 
 _src="mouser_rs-$_tag"
 
