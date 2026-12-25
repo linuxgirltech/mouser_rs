@@ -374,11 +374,13 @@ pub fn set_effect(led: u8, mode: LedMode, color: Color) -> Result<Report> {
 }
 
 pub fn get_button(button: u8) -> Result<Report> {
-    todo!()
+    Report::request(GET_BUTTON, BUTTON_SIZE, &[VARSTORE, button, 0x00])
 }
 
 pub fn set_button(button: u8, block: [u8; BUTTON_BLOCK_LEN]) -> Result<Report> {
-    todo!()
+    let mut args = vec![VARSTORE, button, 0x00];
+    args.extend_from_slice(&block);
+    Report::request(SET_BUTTON, BUTTON_SIZE, &args)
 }
 
 // ---------------------------------------------------------------- decoding ---
@@ -522,8 +524,12 @@ pub fn encode_button(action: &ButtonAction) -> Result<[u8; BUTTON_BLOCK_LEN]> {
                 .ok_or(Error::Unsupported("macros other than a key with modifiers"))?;
             Ok(make_block(&[BLOCK_KEYBOARD, 0x02, mods, usage]))
         }
-        ButtonAction::Special(DoubleClick) => Ok(make_block(&[BLOCK_DOUBLE_CLICK, 0x01, MOUSE_LEFT])),
-        ButtonAction::Special(ResolutionCycleUp) => Ok(make_block(&[BLOCK_DPI, 0x01, DPI_CYCLE_UP])),
+        ButtonAction::Special(DoubleClick) => {
+            Ok(make_block(&[BLOCK_DOUBLE_CLICK, 0x01, MOUSE_LEFT]))
+        }
+        ButtonAction::Special(ResolutionCycleUp) => {
+            Ok(make_block(&[BLOCK_DPI, 0x01, DPI_CYCLE_UP]))
+        }
         ButtonAction::Special(_) => Err(Error::Unsupported("that special action on a Razer mouse")),
         ButtonAction::Unknown => Err(Error::invalid("Mapping", "cannot write an unknown action")),
     }

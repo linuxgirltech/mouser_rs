@@ -1014,10 +1014,9 @@ const MACRO_SHAPE: &str = "macros other than a key with modifiers";
 /// The one macro shape a binding holds: modifiers pressed, then a key. Build
 /// the binding from that and let the decoder judge the rest; if it doesn't
 /// give back `action` exactly, the macro was some other shape.
-fn encode_modified_key(
-    events: &[MacroEvent]
-) -> Result<[u8; BUTTON_BINDING_LEN]> {
-    let (modifiers, usage) = hid_usage::modified_key(events).ok_or(Error::Unsupported(MACRO_SHAPE))?;
+fn encode_modified_key(events: &[MacroEvent]) -> Result<[u8; BUTTON_BINDING_LEN]> {
+    let (modifiers, usage) =
+        hid_usage::modified_key(events).ok_or(Error::Unsupported(MACRO_SHAPE))?;
     Ok([BINDING_HID, HID_KEYBOARD, modifiers, usage])
 }
 
