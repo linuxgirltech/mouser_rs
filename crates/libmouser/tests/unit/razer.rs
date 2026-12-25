@@ -480,15 +480,18 @@ fn not_supported_is_unsupported() {
 }
 
 #[test]
-fn failure_and_timeout_are_commit_errors() {
+fn failure_is_a_commit_error() {
     let request = req(GET_BRIGHTNESS, 0x03, &[VARSTORE, 0x00]);
-    for status in [Status::Failure, Status::Timeout] {
-        let reply = answer(&request, status, &[]);
-        assert!(
-            matches!(check_answer(&request, reply), Err(Error::Commit(_))),
-            "{status:?}"
-        );
-    }
+    let result = check_answer(&request, answer(&request, Status::Failure, &[]));
+    assert!(matches!(result, Err(Error::Commit(_))), "{result:?}");
+}
+
+#[test]
+fn timeout_is_not_linked() {
+    // Its own error: a missing link is worth retrying, a failure isn't.
+    let request = req(GET_FIRMWARE, 0x02, &[]);
+    let result = check_answer(&request, answer(&request, Status::Timeout, &[]));
+    assert!(matches!(result, Err(Error::NotLinked(_))), "{result:?}");
 }
 
 #[test]

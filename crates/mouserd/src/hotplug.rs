@@ -7,6 +7,7 @@ use libmouser::ManagedDevice;
 use libmouser::enumerate::{HidrawNode, HotplugEvent, Monitor};
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
+use tokio::time::{Duration, MissedTickBehavior, interval};
 use zbus::ObjectServer;
 use zbus::object_server::InterfaceRef;
 
@@ -22,25 +23,28 @@ pub(crate) struct Hotplug {
     // `Option` so it can move into spawn_blocking and come back.
     ctx: Option<libmouser::Context>,
     next_virtual: usize,
+    waiting: Vec<PathBuf>,
 }
 
 impl Hotplug {
     pub(crate) async fn new(
         conn: zbus::Connection,
         state: SharedState,
-        ctx: libmouser::Context,
+        mut ctx: libmouser::Context,
         next_virtual: usize,
     ) -> zbus::Result<Self> {
         let manager = conn
             .object_server()
             .interface::<_, Manager>(names::MANAGER_PATH)
             .await?;
+        let waiting = ctx.take_waiting();
         Ok(Self {
             conn,
             state,
             manager,
             ctx: Some(ctx),
             next_virtual,
+            waiting,
         })
     }
 
@@ -56,8 +60,9 @@ impl Hotplug {
     }
 
     /// Whether anything went.
-    async fn removed(&self, devnode: &Path) -> bool {
+    async fn removed(&mut self, devnode: &Path) -> bool {
         let gone = self.state.write().await.remove_devnode(devnode);
+        self.waiting.retain(|p| p != devnode);
         for reg in &gone {
             if let Err(e) = tree::unexport(self.conn.object_server(), reg).await {
                 tracing::warn!(id = %reg.id, error = %e, "couldn't take down");
@@ -88,6 +93,11 @@ impl Hotplug {
         .context("probe panicked")?;
         libmouser::Context::log_probe(&path, result);
         let devices = ctx.take_devices();
+        for path in ctx.take_waiting() {
+            if !self.waiting.contains(&path) {
+                self.waiting.push(path);
+            }
+        }
         self.ctx = Some(ctx);
 
         Ok(add_devices(
@@ -113,22 +123,34 @@ impl Hotplug {
         let mut fd = unsafe { AsyncFd::register_with_interest(monitor, Interest::READABLE) }
             .map_err(|e| e.into_parts().1)
             .context("registering the udev monitor")?;
+        let mut retry = interval(Duration::from_secs(2));
+        retry.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
         loop {
-            let mut guard = fd
-                .readable_mut()
-                .await
-                .context("waiting on the udev monitor")?;
+            tokio::select! {
+                guard = fd.readable_mut() => {
+                    let mut guard = guard.context("waiting on the udev monitor")?;
+                    // Drain everything queued: AsyncFd is edge-triggered.
+                    let mut events = Vec::new();
+                    while let Some(event) = guard.get_inner_mut().poll_event() {
+                        events.push(event);
+                    }
+                    guard.clear_ready();
+                    drop(guard);
 
-            // Drain everything queued: AsyncFd is edge-triggered.
-            let mut events = Vec::new();
-            while let Some(event) = guard.get_inner_mut().poll_event() {
-                events.push(event);
-            }
-            guard.clear_ready();
-            drop(guard);
-
-            for (kind, node) in events {
-                self.handle(kind, node).await?;
+                    for (kind, node) in events {
+                        self.handle(kind, node).await?;
+                    }
+                }
+                _ = retry.tick(), if !self.waiting.is_empty() => {
+                    let mut changed = false;
+                    for devnode in std::mem::take(&mut self.waiting) {
+                        changed |= self.added(devnode).await?;
+                    }
+                    if changed {
+                        self.devices_changed().await;
+                    }
+                }
             }
         }
     }

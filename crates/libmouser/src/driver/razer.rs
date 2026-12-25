@@ -558,10 +558,14 @@ pub fn check_answer(request: &Report, answer: Report) -> Result<Report> {
     match answer.status {
         Status::Ok => Ok(answer),
         Status::NotSupported => Err(Error::Unsupported("the Razer command")),
-        Status::Failure | Status::Timeout => Err(Error::Commit(format!(
+        Status::Failure => Err(Error::Commit(format!(
             "{} answered {:?}",
             name(request),
             answer.status
+        ))),
+        Status::Timeout => Err(Error::NotLinked(format!(
+            "{} got no answer from the mouse",
+            name(request)
         ))),
         status @ (Status::New | Status::Busy | Status::Other(_)) => Err(Error::Other(format!(
             "{} answered {status:?}",

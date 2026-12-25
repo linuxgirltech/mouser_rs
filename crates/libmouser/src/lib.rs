@@ -107,6 +107,7 @@ pub struct Context {
     db: DeviceDb,
     registry: DriverRegistry,
     devices: Vec<ManagedDevice>,
+    waiting: Vec<PathBuf>,
 }
 
 impl Context {
@@ -115,6 +116,7 @@ impl Context {
             db,
             registry,
             devices: Vec::new(),
+            waiting: Vec::new(),
         }
     }
 
@@ -255,11 +257,15 @@ impl Context {
         let info = hidraw.info();
         let (vendor, product) = (info.vendor, info.product);
         drop(hidraw);
-        if receiver::is_receiver_node(vendor, product, &descriptor) {
+        let result = if receiver::is_receiver_node(vendor, product, &descriptor) {
             self.add_receiver(path)
         } else {
             self.add_hidraw(path).map(|index| vec![index])
+        };
+        if matches!(result, Err(Error::NotLinked(_))) && !self.waiting.iter().any(|p| p == path) {
+            self.waiting.push(path.to_path_buf());
         }
+        result
     }
 
     /// Log what [`Context::add_node`] made of `path`, the same way for
@@ -286,6 +292,9 @@ impl Context {
                     Error::UnknownDriver(_) | Error::ProbeFailed { .. } => {
                         tracing::debug!(%node, %err, "Node not claimed")
                     }
+                    Error::NotLinked(_) => {
+                        tracing::debug!(%node, %err, "Not linked")
+                    }
                     Error::Io { .. } | Error::PlainIo(_) | Error::Parse { .. } => {
                         tracing::debug!(%node, %err, "Can't read node")
                     }
@@ -301,6 +310,10 @@ impl Context {
     /// only probes.
     pub fn take_devices(&mut self) -> Vec<ManagedDevice> {
         std::mem::take(&mut self.devices)
+    }
+
+    pub fn take_waiting(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.waiting)
     }
 
     /// The index of the device at `devnode` and `slot`, if it's been added.
