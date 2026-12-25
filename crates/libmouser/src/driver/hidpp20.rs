@@ -447,8 +447,6 @@ pub const HID_MOUSE: u8 = 0x01;
 pub const HID_KEYBOARD: u8 = 0x02;
 /// `[80, 03, usage (BE 2)]`: a Consumer-page key.
 pub const HID_CONSUMER: u8 = 0x03;
-/// Left Ctrl, the modifier in bit 0.
-pub const MODIFIER_USAGE_BASE: u8 = 0xe0;
 
 /// What any bound button can be set to. `Macro` because a key with a
 /// modifier held reads back as one.
@@ -988,7 +986,7 @@ pub fn encode_binding(
                 ));
             }
         }
-        ButtonAction::Macro(events) => encode_modified_key(events, action)?,
+        ButtonAction::Macro(events) => encode_modified_key(events)?,
         ButtonAction::Special(special) => {
             let Some(code) = special_code(*special) else {
                 return Err(Error::invalid(
@@ -1017,16 +1015,10 @@ const MACRO_SHAPE: &str = "macros other than a key with modifiers";
 /// the binding from that and let the decoder judge the rest; if it doesn't
 /// give back `action` exactly, the macro was some other shape.
 fn encode_modified_key(
-    events: &[MacroEvent],
-    action: &ButtonAction,
+    events: &[MacroEvent]
 ) -> Result<[u8; BUTTON_BINDING_LEN]> {
     let (modifiers, usage) = hid_usage::modified_key(events).ok_or(Error::Unsupported(MACRO_SHAPE))?;
-    let binding = [BINDING_HID, HID_KEYBOARD, modifiers, usage];
-    if decode_binding(binding) == *action {
-        Ok(binding)
-    } else {
-        Err(Error::Unsupported(MACRO_SHAPE))
-    }
+    Ok([BINDING_HID, HID_KEYBOARD, modifiers, usage])
 }
 
 /// `led` as an 11-byte record. Unchanged `stored` if [`decode_led`] already

@@ -14,7 +14,6 @@ use crate::MacroEvent;
 
 pub const MODIFIER_USAGE_BASE: u8 = 0xe0;
 
-
 /// Keyboard/Keypad page (`0x07`): `(usage, keycode)`, ascending by usage.
 pub const KEYBOARD: [(u8, u32); 138] = [
     (0x04, 30),  // A -> KEY_A

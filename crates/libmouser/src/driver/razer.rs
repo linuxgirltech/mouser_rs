@@ -51,10 +51,15 @@ use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 use crate::ButtonAction;
+use crate::SpecialAction::{DoubleClick, ResolutionCycleUp, WheelDown, WheelUp};
 use crate::db::DeviceEntry;
 use crate::descriptor::ReportDescriptor;
 use crate::device::{Device, Profile};
 use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult, Unlisted};
+use crate::hid_usage::{
+    consumer_from_keycode, keyboard_action, keyboard_from_keycode, keycode_from_consumer,
+    modified_key,
+};
 use crate::{DeviceType, Dpi, Led};
 use crate::{ModelId, Resolution};
 
@@ -129,6 +134,19 @@ pub const EFFECT_SIZE: u8 = 0x0c;
 pub const EFFECT_PLAIN_SIZE: u8 = 0x06;
 pub const EFFECT_COLOR_SIZE: u8 = 0x09;
 pub const BUTTON_SIZE: u8 = 0x0a;
+
+pub const BLOCK_DISABLED: u8 = 0x00;
+pub const BLOCK_MOUSE: u8 = 0x01;
+pub const BLOCK_KEYBOARD: u8 = 0x02;
+pub const BLOCK_DPI: u8 = 0x06;
+pub const BLOCK_CONSUMER: u8 = 0x0a;
+pub const BLOCK_DOUBLE_CLICK: u8 = 0x0b;
+
+pub const MOUSE_LEFT: u8 = 0x01;
+pub const MOUSE_WHEEL_UP: u8 = 0x09;
+pub const MOUSE_WHEEL_DOWN: u8 = 0x0a;
+pub const DPI_CYCLE_UP: u8 = 0x06;
+
 // ------------------------------------------------------------------ report ---
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -458,11 +476,57 @@ pub fn decode_effect(args: &[u8]) -> Result<(LedMode, Color)> {
 }
 
 pub fn decode_button(block: [u8; BUTTON_BLOCK_LEN]) -> ButtonAction {
-    todo!()
+    match block {
+        [BLOCK_DISABLED, ..] => ButtonAction::None,
+        [BLOCK_MOUSE, 0x01, n @ 1..=5, ..] => ButtonAction::Button(u32::from(n)),
+        [BLOCK_MOUSE, 0x01, MOUSE_WHEEL_UP, ..] => ButtonAction::Special(WheelUp),
+        [BLOCK_MOUSE, 0x01, MOUSE_WHEEL_DOWN, ..] => ButtonAction::Special(WheelDown),
+        [BLOCK_KEYBOARD, 0x02, mods, usage, ..] => keyboard_action(mods, usage),
+        [BLOCK_CONSUMER, 0x02, hi, lo, ..] => keycode_from_consumer(u16::from_be_bytes([hi, lo]))
+            .map_or(ButtonAction::Unknown, ButtonAction::Key),
+        [BLOCK_DOUBLE_CLICK, 0x01, MOUSE_LEFT, ..] => ButtonAction::Special(DoubleClick),
+        [BLOCK_DPI, 0x01, DPI_CYCLE_UP, ..] => ButtonAction::Special(ResolutionCycleUp),
+        _ => ButtonAction::Unknown,
+    }
 }
 
 pub fn encode_button(action: &ButtonAction) -> Result<[u8; BUTTON_BLOCK_LEN]> {
-    todo!()
+    let make_block = |head: &[u8]| {
+        let mut block = [0u8; BUTTON_BLOCK_LEN];
+        block[..head.len()].copy_from_slice(head);
+        block
+    };
+    match action {
+        ButtonAction::None => Ok(make_block(&[BLOCK_DISABLED, 0x01, 0x00])),
+        ButtonAction::Special(WheelUp) => Ok(make_block(&[BLOCK_MOUSE, 0x01, MOUSE_WHEEL_UP])),
+        ButtonAction::Special(WheelDown) => Ok(make_block(&[BLOCK_MOUSE, 0x01, MOUSE_WHEEL_DOWN])),
+        ButtonAction::Button(n @ 1..=5) => Ok(make_block(&[BLOCK_MOUSE, 0x01, *n as u8])),
+        ButtonAction::Button(n) => Err(Error::invalid(
+            "Mapping",
+            format!("the Razer driver can only send buttons on 1..=5, not {n}"),
+        )),
+        ButtonAction::Key(code) => {
+            let keyboard =
+                keyboard_from_keycode(*code).filter(|usage| !(0x7f..=0x81).contains(usage));
+            if let Some(usage) = keyboard {
+                Ok(make_block(&[BLOCK_KEYBOARD, 0x02, 0x00, usage]))
+            } else if let Some(usage) = consumer_from_keycode(*code) {
+                let [hi, lo] = usage.to_be_bytes();
+                Ok(make_block(&[BLOCK_CONSUMER, 0x02, hi, lo]))
+            } else {
+                Err(Error::Unsupported("that key on a Razer mouse"))
+            }
+        }
+        ButtonAction::Macro(events) => {
+            let (mods, usage) = modified_key(events)
+                .ok_or(Error::Unsupported("macros other than a key with modifiers"))?;
+            Ok(make_block(&[BLOCK_KEYBOARD, 0x02, mods, usage]))
+        }
+        ButtonAction::Special(DoubleClick) => Ok(make_block(&[BLOCK_DOUBLE_CLICK, 0x01, MOUSE_LEFT])),
+        ButtonAction::Special(ResolutionCycleUp) => Ok(make_block(&[BLOCK_DPI, 0x01, DPI_CYCLE_UP])),
+        ButtonAction::Special(_) => Err(Error::Unsupported("that special action on a Razer mouse")),
+        ButtonAction::Unknown => Err(Error::invalid("Mapping", "cannot write an unknown action")),
+    }
 }
 
 // --------------------------------------------------------------- transport ---
