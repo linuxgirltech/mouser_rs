@@ -92,14 +92,17 @@ then extras. LEDs follow `Leds=` in the `.device` file.
 
 | | Basilisk V3 | DeathAdder Essential | Pro Click V2 Vertical |
 |---|---|---|---|
-| 5 | tilt left | | tilt left |
-| 6 | tilt right | | tilt right |
-| 7 | DPI up | | DPI |
+| 5 | tilt left | | DPI |
+| 6 | tilt right | | |
+| 7 | DPI up | | |
 | 8 | DPI down | | |
 | 9 | sensitivity clutch | | |
 | 10 | wheel mode toggle | | |
 | led0 | logo (`04`) | logo (`04`) | underglow (`0a`) |
 | led1 | wheel (`01`) | | |
+
+The Pro Click's wheel doesn't tilt, and its button table has no tilt entries
+(`02/8c`, 2026-12-24).
 
 Where the Basilisk's DPI and wheel-mode buttons sit is from listings, not
 the mouse.

@@ -50,10 +50,16 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
+use crate::SpecialAction::{DoubleClick, ResolutionCycleUp, WheelDown, WheelUp};
 use crate::db::DeviceEntry;
 use crate::descriptor::ReportDescriptor;
 use crate::device::{Device, Profile};
 use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult, Unlisted};
+use crate::hid_usage::{
+    consumer_from_keycode, keyboard_action, keyboard_from_keycode, keycode_from_consumer,
+    modified_key,
+};
+use crate::{ActionType, Button, ButtonAction};
 use crate::{DeviceType, Dpi, Led};
 use crate::{ModelId, Resolution};
 
@@ -95,11 +101,15 @@ pub const GET_BRIGHTNESS: Command = (0x0f, 0x84);
 pub const SET_BRIGHTNESS: Command = (0x0f, 0x04);
 pub const GET_EFFECT: Command = (0x0f, 0x82);
 pub const SET_EFFECT: Command = (0x0f, 0x02);
+pub const GET_BUTTON: Command = (0x02, 0x8c);
+pub const SET_BUTTON: Command = (0x02, 0x0c);
 
 /// `storage, active, count`, then this many bytes a stage.
 pub const STAGE_LEN: usize = 7;
 pub const MAX_STAGES: usize = (STAGES_SIZE as usize - STAGE_HEADER_LEN) / STAGE_LEN;
 pub const STAGE_HEADER_LEN: usize = 3;
+
+pub const BUTTON_BLOCK_LEN: usize = 7;
 
 pub const EFFECT_NONE: u8 = 0x00;
 pub const EFFECT_STATIC: u8 = 0x01;
@@ -123,6 +133,19 @@ pub const EFFECT_SIZE: u8 = 0x0c;
 /// `SET_EFFECT` with no color (none, spectrum) and with one (static, breathing)
 pub const EFFECT_PLAIN_SIZE: u8 = 0x06;
 pub const EFFECT_COLOR_SIZE: u8 = 0x09;
+pub const BUTTON_SIZE: u8 = 0x0a;
+
+pub const BLOCK_DISABLED: u8 = 0x00;
+pub const BLOCK_MOUSE: u8 = 0x01;
+pub const BLOCK_KEYBOARD: u8 = 0x02;
+pub const BLOCK_DPI: u8 = 0x06;
+pub const BLOCK_CONSUMER: u8 = 0x0a;
+pub const BLOCK_DOUBLE_CLICK: u8 = 0x0b;
+
+pub const MOUSE_LEFT: u8 = 0x01;
+pub const MOUSE_WHEEL_UP: u8 = 0x09;
+pub const MOUSE_WHEEL_DOWN: u8 = 0x0a;
+pub const DPI_CYCLE_UP: u8 = 0x06;
 
 // ------------------------------------------------------------------ report ---
 
@@ -350,6 +373,16 @@ pub fn set_effect(led: u8, mode: LedMode, color: Color) -> Result<Report> {
     Report::request(SET_EFFECT, size, args)
 }
 
+pub fn get_button(button: u8) -> Result<Report> {
+    Report::request(GET_BUTTON, BUTTON_SIZE, &[VARSTORE, button, 0x00])
+}
+
+pub fn set_button(button: u8, block: [u8; BUTTON_BLOCK_LEN]) -> Result<Report> {
+    let mut args = vec![VARSTORE, button, 0x00];
+    args.extend_from_slice(&block);
+    Report::request(SET_BUTTON, BUTTON_SIZE, &args)
+}
+
 // ---------------------------------------------------------------- decoding ---
 
 pub fn poll_byte(hz: u32) -> Result<u8> {
@@ -441,6 +474,64 @@ pub fn decode_effect(args: &[u8]) -> Result<(LedMode, Color)> {
             "effect",
             format!("{} bytes, need 3", args.len()),
         )),
+    }
+}
+
+pub fn decode_button(block: [u8; BUTTON_BLOCK_LEN]) -> ButtonAction {
+    match block {
+        [BLOCK_DISABLED, ..] => ButtonAction::None,
+        [BLOCK_MOUSE, 0x01, n @ 1..=5, ..] => ButtonAction::Button(u32::from(n)),
+        [BLOCK_MOUSE, 0x01, MOUSE_WHEEL_UP, ..] => ButtonAction::Special(WheelUp),
+        [BLOCK_MOUSE, 0x01, MOUSE_WHEEL_DOWN, ..] => ButtonAction::Special(WheelDown),
+        [BLOCK_KEYBOARD, 0x02, mods, usage, ..] => keyboard_action(mods, usage),
+        [BLOCK_CONSUMER, 0x02, hi, lo, ..] => keycode_from_consumer(u16::from_be_bytes([hi, lo]))
+            .map_or(ButtonAction::Unknown, ButtonAction::Key),
+        [BLOCK_DOUBLE_CLICK, 0x01, MOUSE_LEFT, ..] => ButtonAction::Special(DoubleClick),
+        [BLOCK_DPI, 0x01, DPI_CYCLE_UP, ..] => ButtonAction::Special(ResolutionCycleUp),
+        _ => ButtonAction::Unknown,
+    }
+}
+
+pub fn encode_button(action: &ButtonAction) -> Result<[u8; BUTTON_BLOCK_LEN]> {
+    let make_block = |head: &[u8]| {
+        let mut block = [0u8; BUTTON_BLOCK_LEN];
+        block[..head.len()].copy_from_slice(head);
+        block
+    };
+    match action {
+        ButtonAction::None => Ok(make_block(&[BLOCK_DISABLED, 0x01, 0x00])),
+        ButtonAction::Special(WheelUp) => Ok(make_block(&[BLOCK_MOUSE, 0x01, MOUSE_WHEEL_UP])),
+        ButtonAction::Special(WheelDown) => Ok(make_block(&[BLOCK_MOUSE, 0x01, MOUSE_WHEEL_DOWN])),
+        ButtonAction::Button(n @ 1..=5) => Ok(make_block(&[BLOCK_MOUSE, 0x01, *n as u8])),
+        ButtonAction::Button(n) => Err(Error::invalid(
+            "Mapping",
+            format!("the Razer driver can only send buttons on 1..=5, not {n}"),
+        )),
+        ButtonAction::Key(code) => {
+            let keyboard =
+                keyboard_from_keycode(*code).filter(|usage| !(0x7f..=0x81).contains(usage));
+            if let Some(usage) = keyboard {
+                Ok(make_block(&[BLOCK_KEYBOARD, 0x02, 0x00, usage]))
+            } else if let Some(usage) = consumer_from_keycode(*code) {
+                let [hi, lo] = usage.to_be_bytes();
+                Ok(make_block(&[BLOCK_CONSUMER, 0x02, hi, lo]))
+            } else {
+                Err(Error::Unsupported("that key on a Razer mouse"))
+            }
+        }
+        ButtonAction::Macro(events) => {
+            let (mods, usage) = modified_key(events)
+                .ok_or(Error::Unsupported("macros other than a key with modifiers"))?;
+            Ok(make_block(&[BLOCK_KEYBOARD, 0x02, mods, usage]))
+        }
+        ButtonAction::Special(DoubleClick) => {
+            Ok(make_block(&[BLOCK_DOUBLE_CLICK, 0x01, MOUSE_LEFT]))
+        }
+        ButtonAction::Special(ResolutionCycleUp) => {
+            Ok(make_block(&[BLOCK_DPI, 0x01, DPI_CYCLE_UP]))
+        }
+        ButtonAction::Special(_) => Err(Error::Unsupported("that special action on a Razer mouse")),
+        ButtonAction::Unknown => Err(Error::invalid("Mapping", "cannot write an unknown action")),
     }
 }
 
@@ -562,6 +653,7 @@ pub struct LedSpec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Model {
     pub leds: Vec<LedSpec>,
+    pub buttons: Vec<u8>,
     pub color_depth: ColorDepth,
     pub dpi_max: u32,
     /// Stage slots to expose; past the mouse's count they're disabled.
@@ -623,8 +715,24 @@ impl Model {
                 name: name.to_owned(),
             });
         }
+        let mut buttons: Vec<u8> = Vec::new();
+        for button in Self::raw(entry, "Buttons")?.split(";") {
+            let item = button.trim();
+            if item.is_empty() {
+                continue;
+            }
+            let id = u8::from_str_radix(item, 16)
+                .map_err(|_| Self::probe_failed(format!("Buttons: {item:?} isn't a hex id")))?;
+            if buttons.contains(&id) {
+                return Err(Self::probe_failed(format!(
+                    "Buttons: {id:02x} listed twice"
+                )));
+            }
+            buttons.push(id);
+        }
         Ok(Self {
             leds,
+            buttons,
             color_depth,
             dpi_max,
             stages,
@@ -656,6 +764,7 @@ impl Model {
     pub fn unlisted() -> Self {
         Self {
             leds: vec![],
+            buttons: vec![],
             color_depth: ColorDepth::Rgb888,
             dpi_max: 0, // 0 for an unlisted mouse: pad to what it reports
             stages: 0,  // 0 for an unlisted mouse: pad to what it reports
@@ -699,6 +808,35 @@ pub fn read_device(
         (false, Some(hz)) => vec![hz],
         (false, None) => Vec::new(),
     };
+    let action_types = [
+        ActionType::None,
+        ActionType::Button,
+        ActionType::Special,
+        ActionType::Key,
+        ActionType::Macro,
+    ]
+    .map(|t| t as u32)
+    .to_vec();
+    for (i, &id) in model.buttons.iter().enumerate() {
+        let answer = io.exchange(&get_button(id)?)?;
+        let block = answer
+            .args
+            .get(3..)
+            .and_then(|rest| rest.first_chunk::<BUTTON_BLOCK_LEN>())
+            .ok_or_else(|| Error::invalid("button", format!("{} bytes", answer.args.len())))?;
+        if answer.args[1] != id {
+            return Err(Error::invalid(
+                "button",
+                format!(
+                    "asked for {id:02x}, got an answer for {:02x}",
+                    answer.args[1]
+                ),
+            ));
+        }
+        let mut button = Button::new(i as u32, action_types.clone());
+        button.action = decode_button(*block);
+        profile.buttons.push(button);
+    }
     let stages = decode_stages(&io.exchange(&get_stages(VARSTORE)?)?.args)?;
     let reported = stages.dpis.len();
     let slots = reported.max(model.stages);
@@ -773,6 +911,11 @@ pub fn commit_requests(profile: &Profile, model: &Model) -> Result<Vec<Report>> 
                     Error::invalid("Brightness", format!("{} past 255", led.brightness))
                 })?,
             )?)
+        }
+    }
+    for (button, id) in profile.buttons.iter().zip(&model.buttons) {
+        if button.is_dirty {
+            packets.push(set_button(*id, encode_button(&button.action)?)?);
         }
     }
     Ok(packets)

@@ -40,6 +40,7 @@ Path: `/org/freedesktop/ratbag1`
 | `Model` | `s` | ro, constant | `usb:046d:c08b:0`, `bluetooth:…:0`, or `unknown`. 4-digit lowercase hex IDs, decimal version. Vendor/product `0` are valid. Clients ignore unknown prefixes. |
 | `Name` | `s` | ro, constant | Presentable. |
 | `FirmwareVersion` | `s` | ro, constant | Empty when unreported. |
+| `DeviceType` | `u` | ro, constant | 1 other 2 mouse 3 keyboard |
 | `Profiles` | `ao` | ro, mutable* | *Mutable only where profiles can be added/removed. |
 | `Commit()` | → `()` | | Always succeeds. |
 | `Resync` | signal | | Resync your property values. |

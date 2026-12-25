@@ -11,8 +11,8 @@
 
 pkgname=piper-mouser
 pkgver=0.8
-pkgrel=1
-_mouser_tag=0.1.0-alpha.1
+pkgrel=2
+_mouser_tag=0.1.0-alpha.2
 pkgdesc='GTK application to configure gaming mice, with extra device drawings for mouser'
 arch=('any')
 url='https://github.com/libratbag/piper'
@@ -31,7 +31,7 @@ source=("piper::git+$url#tag=$pkgver?signed"
         'svg-lookup.patch')
 # The tarball's sum: run updpkgsums once the tag is pushed.
 sha256sums=('56d20003503c62ad6d879b316d40cc31e5be8c6f2e650d64b7e0f44bde63c242'
-            '4ee575e6980482fe7e9f83f2b9e612121092b5ddaa98f8ee7003fef80a0f77b4'
+            '39e0bc90dd8685de9c539013c35f79ca277df93f9c92c075fb836bafff27389d'
             'bf5074ef3574fcdf534d26ebf061e3000dcc72e2e69f4101e3054cb9d0e652e8')
 
 prepare() {

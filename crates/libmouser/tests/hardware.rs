@@ -5170,6 +5170,7 @@ fn razer_read_device_matches_the_device_file() {
             .collect();
         assert_eq!(active.len(), 1, "{}: active {active:?}", entry.name);
         assert_eq!(profile.leds.len(), model.leds.len(), "{}", entry.name);
+        assert_eq!(profile.buttons.len(), model.buttons.len(), "{}", entry.name);
 
         let enabled: Vec<String> = profile
             .resolutions
@@ -5189,18 +5190,23 @@ fn razer_read_device_matches_the_device_file() {
                 spec.id, spec.name, led.mode, led.color, led.brightness
             );
         }
+        for (button, id) in profile.buttons.iter().zip(&model.buttons) {
+            println!("  button {id:02x}: {:?}", button.action);
+        }
     });
 }
 
 #[test]
 #[ignore = "requires a Razer mouse"]
 fn razer_read_device_unlisted_reads_without_asking_for_leds() {
-    // The second tier's read: no file, so no LED requests and read-only lists.
+    // The second tier's read: no file, so no LED or button requests and
+    // read-only lists.
     each_listed_razer(|io, entry, info, path| {
         let device = razer::read_device(io, &razer::Model::unlisted(), &entry.name, info, path)
             .unwrap_or_else(|err| panic!("{}: {err}", entry.name));
         let profile = &device.profiles[0];
         assert!(profile.leds.is_empty(), "{}", entry.name);
+        assert!(profile.buttons.is_empty(), "{}", entry.name);
         assert_eq!(
             profile.report_rates,
             [profile.report_rate],

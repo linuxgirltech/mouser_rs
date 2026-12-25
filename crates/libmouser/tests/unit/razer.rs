@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use super::*;
 use crate::db::DeviceDb;
 use crate::error::Error;
-use crate::types::{BusType, DeviceType, Dpi};
+use crate::types::{BusType, ButtonAction, DeviceType, Dpi, MacroEvent, SpecialAction};
 
 // ---------------------------------------------------------------- helpers ---
 
@@ -119,6 +119,20 @@ impl Fake {
 
     fn on(mut self, request: Report, reply: Reply) -> Self {
         self.table.push((request, reply));
+        self
+    }
+
+    /// Answers each button's read. `echo` is the third byte: 01 on the
+    /// DeathAdder whatever is asked, 00 on the others.
+    fn with_buttons(mut self, echo: u8, buttons: &[(u8, Block)]) -> Self {
+        for (id, block) in buttons {
+            let mut args = vec![VARSTORE, *id, echo];
+            args.extend_from_slice(block);
+            self = self.on(
+                req(GET_BUTTON, 0x0a, &[VARSTORE, *id, 0x00]),
+                Reply::Args(args),
+            );
+        }
         self
     }
 }
@@ -922,6 +936,284 @@ fn the_pro_clicks_factory_spectrum_decodes_as_cycle() {
     );
 }
 
+// ------------------------------------------------------------- buttons ---
+
+const KEY_B: u32 = 48;
+const KEY_LEFTCTRL: u32 = 29;
+const KEY_LEFTSHIFT: u32 = 42;
+const KEY_DELETE: u32 = 111;
+const KEY_MUTE: u32 = 113;
+const KEY_VOLUMEDOWN: u32 = 114;
+const KEY_VOLUMEUP: u32 = 115;
+const KEY_PLAYPAUSE: u32 = 164;
+
+type Block = [u8; BUTTON_BLOCK_LEN];
+
+/// The Pro Click's whole table, factory settings, 2026-12-24. The first seven
+/// are the DeathAdder's too.
+const PRO_CLICK_BUTTONS: [(u8, Block); 9] = [
+    (0x01, [0x01, 0x01, 0x01, 0, 0, 0, 0]),
+    (0x02, [0x01, 0x01, 0x02, 0, 0, 0, 0]),
+    (0x03, [0x01, 0x01, 0x03, 0, 0, 0, 0]),
+    (0x04, [0x01, 0x01, 0x04, 0, 0, 0, 0]),
+    (0x05, [0x01, 0x01, 0x05, 0, 0, 0, 0]),
+    (0x09, [0x01, 0x01, 0x09, 0, 0, 0, 0]),
+    (0x0a, [0x01, 0x01, 0x0a, 0, 0, 0, 0]),
+    (0x60, [0x06, 0x01, 0x06, 0, 0, 0, 0]),
+    (0x80, [0x00, 0x01, 0x00, 0, 0, 0, 0]),
+];
+
+/// The Basilisk's, factory settings, 2026-12-25.
+const BASILISK_BUTTONS: [(u8, Block); 13] = [
+    (0x01, [0x01, 0x01, 0x01, 0, 0, 0, 0]),
+    (0x02, [0x01, 0x01, 0x02, 0, 0, 0, 0]),
+    (0x03, [0x01, 0x01, 0x03, 0, 0, 0, 0]),
+    (0x04, [0x01, 0x01, 0x04, 0, 0, 0, 0]),
+    (0x05, [0x01, 0x01, 0x05, 0, 0, 0, 0]),
+    (0x09, [0x01, 0x01, 0x09, 0, 0, 0, 0]),
+    (0x0a, [0x01, 0x01, 0x0a, 0, 0, 0, 0]),
+    (0x0e, [0x07, 0x01, 0x04, 0, 0, 0, 0]),
+    (0x0f, [0x06, 0x01, 0x05, 0x01, 0x90, 0x01, 0x90]),
+    (0x34, [0x0e, 0x01, 0x68, 0x00, 0x14, 0, 0]),
+    (0x35, [0x0e, 0x01, 0x69, 0x00, 0x14, 0, 0]),
+    (0x60, [0x06, 0x01, 0x06, 0, 0, 0, 0]),
+    (0x6a, [0x12, 0x01, 0x01, 0, 0, 0, 0]),
+];
+
+/// Modifiers down, key down and up, modifiers up in reverse.
+fn chord(modifiers: &[u32], key: u32) -> ButtonAction {
+    let mut events: Vec<_> = modifiers.iter().map(|&k| MacroEvent::press(k)).collect();
+    events.push(MacroEvent::press(key));
+    events.push(MacroEvent::release(key));
+    events.extend(modifiers.iter().rev().map(|&k| MacroEvent::release(k)));
+    ButtonAction::Macro(events)
+}
+
+/// Written to the front side button on the Pro Click, pressed, and seen to
+/// work. Wheel up and back weren't confirmed on the DeathAdder.
+fn blocks_that_worked() -> [(Block, ButtonAction); 7] {
+    [
+        ([0x01, 0x01, 0x04, 0, 0, 0, 0], ButtonAction::Button(4)),
+        (
+            [0x01, 0x01, 0x09, 0, 0, 0, 0],
+            ButtonAction::Special(SpecialAction::WheelUp),
+        ),
+        ([0x02, 0x02, 0x00, 0x05, 0, 0, 0], ButtonAction::Key(KEY_B)),
+        (
+            [0x02, 0x02, 0x02, 0x05, 0, 0, 0],
+            chord(&[KEY_LEFTSHIFT], KEY_B),
+        ),
+        (
+            [0x0a, 0x02, 0x00, 0xe9, 0, 0, 0],
+            ButtonAction::Key(KEY_VOLUMEUP),
+        ),
+        (
+            [0x0b, 0x01, 0x01, 0, 0, 0, 0],
+            ButtonAction::Special(SpecialAction::DoubleClick),
+        ),
+        ([0x00, 0x01, 0x00, 0, 0, 0, 0], ButtonAction::None),
+    ]
+}
+
+#[test]
+fn a_button_read_asks_for_the_stored_profile_and_the_base_layer() {
+    // Third arg 00 on every mouse, though the DeathAdder echoes 01.
+    let request = get_button(0x05).unwrap();
+    assert_eq!(request, req(GET_BUTTON, 0x0a, &[0x01, 0x05, 0x00]));
+    assert_eq!(
+        request.to_bytes(),
+        wire(
+            &[0x00, 0x1f, 0, 0, 0, 0x0a, 0x02, 0x8c, 0x01, 0x05, 0x00],
+            0x80
+        )
+    );
+}
+
+#[test]
+fn a_button_write_is_the_same_three_args_then_the_block() {
+    let request = set_button(0x05, [0x02, 0x02, 0x02, 0x05, 0, 0, 0]).unwrap();
+    assert_eq!(
+        request.to_bytes(),
+        wire(
+            &[
+                0x00, 0x1f, 0, 0, 0, 0x0a, 0x02, 0x0c, 0x01, 0x05, 0x00, 0x02, 0x02, 0x02, 0x05
+            ],
+            0x07
+        )
+    );
+}
+
+#[test]
+fn all_seven_block_bytes_go_out() {
+    let request = set_button(0x05, [0x06, 0x05, 0x03, 0x03, 0x20, 0x03, 0x21]).unwrap();
+    assert_eq!(
+        request.args,
+        [0x01, 0x05, 0x00, 0x06, 0x05, 0x03, 0x03, 0x20, 0x03, 0x21]
+    );
+}
+
+#[test]
+fn the_pro_clicks_factory_buttons_decode() {
+    let actions = PRO_CLICK_BUTTONS.map(|(_, block)| decode_button(block));
+    assert_eq!(
+        actions,
+        [
+            ButtonAction::Button(1),
+            ButtonAction::Button(2),
+            ButtonAction::Button(3),
+            ButtonAction::Button(4),
+            ButtonAction::Button(5),
+            ButtonAction::Special(SpecialAction::WheelUp),
+            ButtonAction::Special(SpecialAction::WheelDown),
+            ButtonAction::Special(SpecialAction::ResolutionCycleUp),
+            ButtonAction::None,
+        ]
+    );
+}
+
+#[test]
+fn the_factory_buttons_encode_back_to_the_same_bytes() {
+    for (id, block) in PRO_CLICK_BUTTONS {
+        let action = decode_button(block);
+        assert_eq!(
+            encode_button(&action).unwrap(),
+            block,
+            "{id:02x}: {action:?}"
+        );
+    }
+}
+
+#[test]
+fn what_the_mice_acted_on_decodes() {
+    for (block, action) in blocks_that_worked() {
+        assert_eq!(decode_button(block), action, "{block:02x?}");
+    }
+}
+
+#[test]
+fn each_action_encodes_as_the_bytes_the_mice_acted_on() {
+    for (block, action) in blocks_that_worked() {
+        assert_eq!(encode_button(&action).unwrap(), block, "{action:?}");
+    }
+}
+
+#[test]
+fn a_zero_length_disabled_block_is_none_too() {
+    // razerqdhid writes it this way; the Pro Click's own is 00 01 00.
+    assert_eq!(decode_button([0; 7]), ButtonAction::None);
+}
+
+#[test]
+fn volume_keys_go_out_on_the_consumer_page() {
+    // On the keyboard page as well (7f, 80, 81), which nobody has tried.
+    for (key, usage) in [
+        (KEY_MUTE, 0xe2),
+        (KEY_VOLUMEUP, 0xe9),
+        (KEY_VOLUMEDOWN, 0xea),
+    ] {
+        assert_eq!(
+            encode_button(&ButtonAction::Key(key)).unwrap(),
+            [0x0a, 0x02, 0x00, usage, 0, 0, 0],
+            "key {key}"
+        );
+    }
+}
+
+#[test]
+fn other_keys_on_both_pages_stay_on_the_keyboard_one() {
+    // Consumer first for everything would send Delete as AC_DELETE, 026a.
+    assert_eq!(
+        encode_button(&ButtonAction::Key(KEY_DELETE)).unwrap(),
+        [0x02, 0x02, 0x00, 0x4c, 0, 0, 0]
+    );
+}
+
+#[test]
+fn a_consumer_only_key_is_two_bytes_big_endian() {
+    let play = ButtonAction::Key(KEY_PLAYPAUSE);
+    let block = [0x0a, 0x02, 0x00, 0xcd, 0, 0, 0];
+    assert_eq!(encode_button(&play).unwrap(), block);
+    assert_eq!(decode_button(block), play);
+    // AC_HOME, 0223: a high byte that isn't zero. KEY_HOMEPAGE is 172.
+    let home = ButtonAction::Key(172);
+    let block = [0x0a, 0x02, 0x02, 0x23, 0, 0, 0];
+    assert_eq!(encode_button(&home).unwrap(), block);
+    assert_eq!(decode_button(block), home);
+}
+
+#[test]
+fn two_modifiers_share_one_byte() {
+    let action = chord(&[KEY_LEFTCTRL, KEY_LEFTSHIFT], KEY_B);
+    let block = [0x02, 0x02, 0x03, 0x05, 0, 0, 0];
+    assert_eq!(encode_button(&action).unwrap(), block);
+    assert_eq!(decode_button(block), action);
+}
+
+#[test]
+fn a_block_with_no_action_for_it_is_unknown() {
+    let blocks: [(&str, Block); 11] = [
+        ("macro, n times", [0x03, 0x03, 0x12, 0x34, 0x01, 0, 0]),
+        ("macro, while held", [0x04, 0x02, 0x12, 0x34, 0, 0, 0]),
+        ("DPI stage 2", [0x06, 0x02, 0x03, 0x02, 0, 0, 0]),
+        ("DPI while held", [0x06, 0x05, 0x03, 0x03, 0x20, 0x03, 0x20]),
+        ("double right click", [0x0b, 0x01, 0x02, 0, 0, 0, 0]),
+        ("mouse turbo", [0x0e, 0x03, 0x01, 0x00, 0x32, 0, 0]),
+        ("key turbo", [0x0d, 0x04, 0x00, 0x05, 0x00, 0x32, 0]),
+        ("mouse button 0", [0x01, 0x01, 0x00, 0, 0, 0, 0]),
+        ("mouse button 6", [0x01, 0x01, 0x06, 0, 0, 0, 0]),
+        ("a usage with no key", [0x02, 0x02, 0x00, 0x01, 0, 0, 0]),
+        (
+            "a consumer usage with no key",
+            [0x0a, 0x02, 0xff, 0xff, 0, 0, 0],
+        ),
+    ];
+    for (what, block) in blocks {
+        assert_eq!(decode_button(block), ButtonAction::Unknown, "{what}");
+    }
+}
+
+#[test]
+fn an_action_with_no_block_is_refused() {
+    let actions = [
+        ButtonAction::Button(0),
+        ButtonAction::Button(6),
+        // 256 + 1: cut to a byte it would be left click.
+        ButtonAction::Button(257),
+        ButtonAction::Special(SpecialAction::RatchetModeSwitch),
+        ButtonAction::Special(SpecialAction::BatteryLevel),
+        ButtonAction::Special(SpecialAction::Unknown),
+        ButtonAction::Key(0xffff),
+        ButtonAction::Unknown,
+    ];
+    for action in actions {
+        let result = encode_button(&action);
+        assert!(result.is_err(), "{action:?}: {result:02x?}");
+    }
+}
+
+#[test]
+fn a_macro_that_isnt_a_key_with_modifiers_is_unsupported() {
+    type E = MacroEvent;
+    let macros = [
+        vec![],
+        vec![
+            E::press(KEY_B),
+            E::release(KEY_B),
+            E::press(KEY_DELETE),
+            E::release(KEY_DELETE),
+        ],
+        // Shift never let go.
+        vec![E::press(KEY_LEFTSHIFT), E::press(KEY_B), E::release(KEY_B)],
+    ];
+    for events in macros {
+        let result = encode_button(&ButtonAction::Macro(events.clone()));
+        assert!(
+            matches!(result, Err(Error::Unsupported(_))),
+            "{events:?}: {result:02x?}"
+        );
+    }
+}
+
 // --------------------------------------------------------------- model ---
 
 #[test]
@@ -934,6 +1226,7 @@ fn the_shipped_deathadder_file_describes_one_rgb_logo() {
                 id: 0x04,
                 name: "logo".to_string(),
             }],
+            buttons: vec![0x01, 0x02, 0x03, 0x04, 0x05],
             color_depth: ColorDepth::Rgb888,
             dpi_max: 6400,
             stages: 5,
@@ -1014,8 +1307,42 @@ fn the_shipped_pro_click_file_covers_cable_and_receiver() {
         let leds: Vec<(u8, &str)> = model.leds.iter().map(|l| (l.id, l.name.as_str())).collect();
         assert_eq!(leds, [(0x0a, "underglow")], "{product:#06x}");
         assert_eq!((model.dpi_max, model.stages), (30000, 5), "{product:#06x}");
+        // 80 is a long hold of 60, and has no spot on the drawing yet.
+        assert_eq!(
+            model.buttons,
+            [0x01, 0x02, 0x03, 0x04, 0x05, 0x60],
+            "{product:#06x}"
+        );
         assert!(model.writable, "{product:#06x}");
     }
+}
+
+#[test]
+fn a_bad_button_list_is_a_probe_failure_that_names_the_item() {
+    // Twice would give two Piper buttons that write the same entry.
+    for (name, list, item) in [("word", "01;left", "left"), ("twice", "01;60;60", "60")] {
+        let result = entry_from(
+            &format!("buttons-{name}"),
+            &format!("Leds=04:logo\nButtons={list}\nColorDepth=rgb\nDpiMax=6400\nStages=5\n"),
+        );
+        match result {
+            Err(Error::ProbeFailed { message, .. }) => assert!(
+                message.contains("Buttons") && message.contains(item),
+                "{message}"
+            ),
+            other => panic!("Buttons={list}: expected ProbeFailed, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn button_ids_are_hex_and_spaces_are_fine() {
+    let model = entry_from(
+        "buttons-hex",
+        "Leds=04:logo\nButtons=01; 0a ;60;\nColorDepth=rgb\nDpiMax=6400\nStages=5\n",
+    )
+    .unwrap();
+    assert_eq!(model.buttons, [0x01, 0x0a, 0x60]);
 }
 
 #[test]
@@ -1103,10 +1430,12 @@ fn deathadder() -> Fake {
             req(GET_EFFECT, 0x0c, &[VARSTORE, 0x04]),
             Reply::Args(DEATHADDER_LOGO_EFFECT.to_vec()),
         )
+        .with_buttons(0x01, &PRO_CLICK_BUTTONS[..7])
 }
 
-/// No LED answers unless asked for: an unlisted read must not send them.
-fn basilisk(with_leds: bool) -> Fake {
+/// No LED or button answers unless asked for: an unlisted read must not
+/// send either.
+fn basilisk(listed: bool) -> Fake {
     let fake = Fake::new()
         .on(
             req(GET_FIRMWARE, 0x02, &[]),
@@ -1120,7 +1449,7 @@ fn basilisk(with_leds: bool) -> Fake {
             req(GET_STAGES, 0x26, &[VARSTORE]),
             Reply::Args(BASILISK_STAGES.to_vec()),
         );
-    if !with_leds {
+    if !listed {
         return fake;
     }
     fake.on(
@@ -1139,6 +1468,7 @@ fn basilisk(with_leds: bool) -> Fake {
         req(GET_EFFECT, 0x0c, &[VARSTORE, 0x01]),
         Reply::Args(BASILISK_WHEEL_EFFECT.to_vec()),
     )
+    .with_buttons(0x00, &BASILISK_BUTTONS)
 }
 
 fn read_deathadder() -> Device {
@@ -1155,7 +1485,7 @@ fn read_deathadder() -> Device {
 
 fn read_basilisk(model: &Model) -> Device {
     read_device(
-        &mut basilisk(!model.leds.is_empty()),
+        &mut basilisk(model.writable),
         model,
         "Razer Basilisk V3",
         &info(0x0099, "Razer Razer Basilisk V3"),
@@ -1207,7 +1537,8 @@ fn the_deathadders_rate_and_logo_come_back_as_read() {
     let profile = &read_deathadder().profiles[0];
     assert_eq!(profile.report_rate, 1000);
     assert_eq!(profile.report_rates, REPORT_RATES);
-    assert!(profile.buttons.is_empty(), "no remap command known");
+    let actions: Vec<_> = profile.buttons.iter().map(|b| b.action.clone()).collect();
+    assert_eq!(actions, [1, 2, 3, 4, 5].map(ButtonAction::Button));
 
     assert_eq!(profile.leds.len(), 1);
     let logo = &profile.leds[0];
@@ -1259,9 +1590,10 @@ fn the_basilisks_leds_come_back_in_the_files_order() {
 
 #[test]
 fn an_unlisted_basilisk_has_no_leds_and_only_its_own_dpis() {
-    // basilisk(false) has no LED answers, so asking for one panics.
+    // basilisk(false) answers no LED or button read, so asking for one panics.
     let profile = &read_basilisk(&Model::unlisted()).profiles[0];
     assert!(profile.leds.is_empty());
+    assert!(profile.buttons.is_empty());
     assert_eq!(profile.resolutions.len(), 5, "as many as it reports");
     for res in &profile.resolutions {
         let Dpi::Single(dpi) = res.dpi else {
@@ -1292,6 +1624,7 @@ fn deathadder_answering_poll(args: &[u8]) -> Fake {
             req(GET_EFFECT, 0x0c, &[VARSTORE, 0x04]),
             Reply::Args(DEATHADDER_LOGO_EFFECT.to_vec()),
         )
+        .with_buttons(0x01, &PRO_CLICK_BUTTONS[..7])
 }
 
 fn read_deathadder_answering_poll(args: &[u8]) -> Result<Device> {
@@ -1320,6 +1653,77 @@ fn an_unknown_poll_byte_reads_as_rate_zero_not_an_error() {
 fn an_empty_poll_answer_is_an_error_not_a_panic() {
     let result = read_deathadder_answering_poll(&[]);
     assert!(result.is_err(), "{result:?}");
+}
+
+#[test]
+fn buttons_come_back_in_the_files_order_not_the_ids() {
+    let mut model = Model::from_entry(&shipped(0x0099)).unwrap();
+    model.buttons = vec![0x60, 0x05, 0x34];
+    let profile = &read_basilisk(&model).profiles[0];
+    let buttons: Vec<_> = profile
+        .buttons
+        .iter()
+        .map(|b| (b.index, b.action.clone()))
+        .collect();
+    assert_eq!(
+        buttons,
+        [
+            (0, ButtonAction::Special(SpecialAction::ResolutionCycleUp)),
+            (1, ButtonAction::Button(5)),
+            // Tilt is a kind of turbo, which has no action.
+            (2, ButtonAction::Unknown),
+        ]
+    );
+    assert!(profile.buttons.iter().all(|b| !b.is_dirty));
+}
+
+#[test]
+fn a_button_takes_every_kind_of_action_the_codec_writes() {
+    let mut device = read_deathadder();
+    for action in [
+        ButtonAction::None,
+        ButtonAction::Button(4),
+        ButtonAction::Special(SpecialAction::DoubleClick),
+        ButtonAction::Key(KEY_B),
+        chord(&[KEY_LEFTSHIFT], KEY_B),
+    ] {
+        let result = device.profiles[0].buttons[3].set_action(action.clone());
+        assert!(result.is_ok(), "{action:?}: {result:?}");
+    }
+}
+
+/// The DeathAdder with one listed button, and this answer to its read.
+fn read_button_answered(id: u8, args: &[u8]) -> Result<Device> {
+    let mut fake = deathadder();
+    let request = req(GET_BUTTON, 0x0a, &[VARSTORE, id, 0x00]);
+    fake.table.retain(|(known, _)| *known != request);
+    let mut model = deathadder_model();
+    model.buttons = vec![id];
+    read_device(
+        &mut fake.on(request, Reply::Args(args.to_vec())),
+        &model,
+        "Razer DeathAdder Essential",
+        &info(0x0098, "Razer Razer DeathAdder Essential"),
+        PathBuf::from("/dev/hidraw-razer-fake"),
+    )
+}
+
+#[test]
+fn an_answer_for_another_button_is_an_error() {
+    // Same class and command for every button, so check_answer lets a late
+    // one through; only args[1] says whose it is.
+    let back = [0x01, 0x04, 0x01, 0x01, 0x01, 0x04, 0, 0, 0, 0];
+    assert!(read_button_answered(0x04, &back).is_ok());
+    let result = read_button_answered(0x05, &back);
+    assert!(result.is_err(), "{result:?}");
+}
+
+#[test]
+fn a_short_button_answer_is_an_error_not_a_panic() {
+    for args in [&[][..], &[0x01, 0x05], &[0x01, 0x05, 0x01, 0x01, 0x01]] {
+        let result = read_button_answered(0x05, args);
+        assert!(result.is_err(), "{args:02x?}: {result:?}");
+    }
 }
 
 // ----------------------------------------------------- commit_requests ---
@@ -1446,6 +1850,38 @@ fn an_led_change_writes_effect_then_brightness() {
 }
 
 #[test]
+fn a_button_change_writes_that_buttons_id_and_no_other() {
+    // Ids in an order where the index can't pass for the id.
+    let mut model = Model::from_entry(&shipped(0x0099)).unwrap();
+    model.buttons = vec![0x34, 0x60, 0x05];
+    let mut device = read_basilisk(&model);
+    // 34 reads as Unknown, which can't be written: left alone it must not matter.
+    device.profiles[0].buttons[1]
+        .set_action(ButtonAction::Key(KEY_B))
+        .unwrap();
+    assert_eq!(
+        commit_requests(&device.profiles[0], &model).unwrap(),
+        [req(
+            SET_BUTTON,
+            0x0a,
+            &[VARSTORE, 0x60, 0x00, 0x02, 0x02, 0x00, 0x05]
+        )]
+    );
+}
+
+#[test]
+fn a_button_action_with_no_block_refuses_the_whole_commit() {
+    let mut device = read_deathadder();
+    let profile = &mut device.profiles[0];
+    profile.set_report_rate(500).unwrap();
+    profile.buttons[3]
+        .set_action(ButtonAction::Button(6))
+        .unwrap();
+    let result = commit_requests(&device.profiles[0], &deathadder_model());
+    assert!(result.is_err(), "{result:?}");
+}
+
+#[test]
 fn separate_axes_go_out_as_a_pair() {
     let mut device = read_deathadder();
     let first = &mut device.profiles[0].resolutions[0];
@@ -1536,14 +1972,18 @@ fn nothing_dirty_commits_without_touching_the_node() {
 
 #[test]
 fn every_kind_of_change_is_sent_not_dropped() {
-    // Each sets a different dirty flag: the profile's, a resolution's, an LED's.
+    // Each sets a different dirty flag: the profile's, a resolution's, an
+    // LED's, a button's.
     type Change = fn(&mut Profile);
-    let changes: [(&str, Change); 3] = [
+    let changes: [(&str, Change); 4] = [
         ("report rate", |p| p.set_report_rate(500).unwrap()),
         ("dpi", |p| {
             p.resolutions[0].set_dpi(Dpi::Single(800)).unwrap()
         }),
         ("led", |p| p.leds[0].set_mode(LedMode::Cycle).unwrap()),
+        ("button", |p| {
+            p.buttons[3].set_action(ButtonAction::Key(KEY_B)).unwrap()
+        }),
     ];
     for (name, change) in changes {
         let mut device = read_deathadder();

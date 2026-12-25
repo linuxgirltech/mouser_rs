@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use libmouser::test_support::managed_device_with;
-use libmouser::{Device, DeviceBackend, HidrawDevice};
+use libmouser::{Device, DeviceBackend, DeviceType, HidrawDevice};
 use tokio::sync::{Notify, RwLock};
 use zbus::export::futures_core::Stream;
 use zbus::{Connection, MatchRule, MessageStream, message};
@@ -32,6 +32,20 @@ async fn name_and_firmware_come_from_the_device() {
     let device = iface();
     assert_eq!(device.name().await, "fake");
     assert_eq!(device.firmware_version().await, "1.2");
+}
+
+#[tokio::test]
+async fn the_device_type_goes_out_as_libratbags_number() {
+    // 0 is "unspecified", so a mouse sent as 0 would lose Piper's left/right page.
+    for (device_type, wire) in [
+        (DeviceType::Other, 1),
+        (DeviceType::Mouse, 2),
+        (DeviceType::Keyboard, 3),
+    ] {
+        let (iface, device, _log) = fake(false, None);
+        device.write().await.device_mut().device_type = device_type;
+        assert_eq!(iface.device_type().await, wire, "{device_type:?}");
+    }
 }
 
 #[tokio::test]

@@ -9,6 +9,11 @@
 //! `KEY_STOP`, `KEY_HELP`, `KEY_FILE`). Reverse lookups return the lowest, like
 //! libratbag, which works because the tables are sorted by usage.
 
+use crate::ButtonAction;
+use crate::MacroEvent;
+
+pub const MODIFIER_USAGE_BASE: u8 = 0xe0;
+
 /// Keyboard/Keypad page (`0x07`): `(usage, keycode)`, ascending by usage.
 pub const KEYBOARD: [(u8, u32); 138] = [
     (0x04, 30),  // A -> KEY_A
@@ -263,6 +268,44 @@ pub fn consumer_from_keycode(keycode: u32) -> Option<u16> {
     CONSUMER
         .iter()
         .find_map(|&(usage, kc)| (kc == keycode).then_some(usage))
+}
+
+pub fn keyboard_action(modifiers: u8, usage: u8) -> ButtonAction {
+    let Some(key) = keycode_from_keyboard(usage) else {
+        return ButtonAction::Unknown;
+    };
+    if modifiers == 0 {
+        return ButtonAction::Key(key);
+    }
+    let held: Vec<u32> = (0..8u8)
+        .filter(|bit| modifiers & (1 << bit) != 0)
+        .filter_map(|bit| keycode_from_keyboard(MODIFIER_USAGE_BASE + bit))
+        .collect();
+    let mut events: Vec<MacroEvent> = held.iter().map(|&k| MacroEvent::press(k)).collect();
+    events.push(MacroEvent::press(key));
+    events.push(MacroEvent::release(key));
+    events.extend(held.iter().rev().map(|&k| MacroEvent::release(k)));
+    ButtonAction::Macro(events)
+}
+
+pub fn modified_key(events: &[MacroEvent]) -> Option<(u8, u8)> {
+    let mut modifiers = 0u8;
+    let mut key = None;
+    for event in events.iter().take_while(|event| event.pressed) {
+        let usage = keyboard_from_keycode(event.keycode)?;
+        match usage.checked_sub(MODIFIER_USAGE_BASE) {
+            Some(bit @ 0..8) => modifiers |= 1 << bit,
+            _ => {
+                key = Some(usage);
+                break;
+            }
+        }
+    }
+    let usage = key?;
+    match keyboard_action(modifiers, usage) {
+        ButtonAction::Macro(built) if built == events => Some((modifiers, usage)),
+        _ => None,
+    }
 }
 
 /// Unit tests live in `tests/unit/`.
