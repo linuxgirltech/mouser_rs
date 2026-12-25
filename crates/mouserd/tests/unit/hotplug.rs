@@ -261,6 +261,32 @@ async fn unplugging_a_waiting_node_stops_the_retries() {
     assert_eq!(hotplug.waiting, [PathBuf::from("/dev/hidraw5")]);
 }
 
+/// Only a missing link or a timeout is worth another try.
+#[tokio::test]
+async fn a_waiting_node_that_fails_another_way_is_dropped() {
+    let conn = connection().await;
+    let state = new_state();
+    let mut hotplug = hotplug(&conn, &state).await;
+    hotplug.waiting = ["/nonexistent/hidraw98", "/nonexistent/hidraw99"]
+        .map(PathBuf::from)
+        .to_vec();
+    assert!(!hotplug.added("/nonexistent/hidraw98".into()).await.unwrap());
+    assert_eq!(hotplug.waiting, [PathBuf::from("/nonexistent/hidraw99")]);
+}
+
+/// Plugged in during startup: enumeration put it on the list, then its udev
+/// event brought it up.
+#[tokio::test]
+async fn a_waiting_node_already_registered_is_dropped() {
+    let conn = connection().await;
+    let state = new_state();
+    let mut hotplug = hotplug(&conn, &state).await;
+    three_devices(&conn, &state).await;
+    hotplug.waiting = vec!["/dev/hidraw7".into()];
+    assert!(!hotplug.added("/dev/hidraw7".into()).await.unwrap());
+    assert!(hotplug.waiting.is_empty());
+}
+
 #[tokio::test]
 async fn a_node_already_registered_is_left_alone() {
     let conn = connection().await;
