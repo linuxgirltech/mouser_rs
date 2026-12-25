@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 use libmouser::ManagedDevice;
+use libmouser::Error;
 use libmouser::enumerate::{HidrawNode, HotplugEvent, Monitor};
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
@@ -81,6 +82,7 @@ impl Hotplug {
             .iter()
             .any(|r| r.devnode.as_deref() == Some(devnode.as_path()));
         if known {
+            self.waiting.retain(|p| p != &devnode);
             return Ok(false);
         }
 
@@ -91,6 +93,9 @@ impl Hotplug {
         })
         .await
         .context("probe panicked")?;
+        if !matches!(result, Err(Error::NotLinked(_) | Error::Timeout { .. })) {
+            self.waiting.retain(|p| p != &path);
+        }
         libmouser::Context::log_probe(&path, result);
         let devices = ctx.take_devices();
         for path in ctx.take_waiting() {
@@ -129,7 +134,7 @@ impl Hotplug {
         loop {
             tokio::select! {
                 guard = fd.readable_mut() => {
-                    let mut guard = guard.context("waiting on the udev monitor")?;
+                    let mut guard = guard.context("waiting on the udev monitor")?; 
                     // Drain everything queued: AsyncFd is edge-triggered.
                     let mut events = Vec::new();
                     while let Some(event) = guard.get_inner_mut().poll_event() {
@@ -144,7 +149,7 @@ impl Hotplug {
                 }
                 _ = retry.tick(), if !self.waiting.is_empty() => {
                     let mut changed = false;
-                    for devnode in std::mem::take(&mut self.waiting) {
+                    for devnode in self.waiting.clone() {
                         changed |= self.added(devnode).await?;
                     }
                     if changed {
