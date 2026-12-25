@@ -92,10 +92,10 @@ impl fmt::Display for ModelId {
 /// `DeviceType=` in the database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DeviceType {
+    Other = 1,
     #[default]
-    Mouse,
-    Keyboard,
-    Other,
+    Mouse = 2,
+    Keyboard = 3,
 }
 
 impl FromStr for DeviceType {

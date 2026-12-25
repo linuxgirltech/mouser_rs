@@ -44,6 +44,11 @@ impl DeviceIface {
         self.device.read().await.device().name.clone()
     }
 
+    /// `u` read-only, constant. 1 other, 2 mouse, 3 keyboard
+    #[zbus(property)]
+    async fn device_type(&self) -> u32 {
+        self.device.read().await.device().device_type as u32
+    }
     /// `s`, read-only, constant. Empty if none; the format is up to the driver.
     #[zbus(property, name = "FirmwareVersion")]
     async fn firmware_version(&self) -> String {

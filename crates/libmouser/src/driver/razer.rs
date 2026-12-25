@@ -50,7 +50,6 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
-use crate::{ActionType, Button, ButtonAction};
 use crate::SpecialAction::{DoubleClick, ResolutionCycleUp, WheelDown, WheelUp};
 use crate::db::DeviceEntry;
 use crate::descriptor::ReportDescriptor;
@@ -60,6 +59,7 @@ use crate::hid_usage::{
     consumer_from_keycode, keyboard_action, keyboard_from_keycode, keycode_from_consumer,
     modified_key,
 };
+use crate::{ActionType, Button, ButtonAction};
 use crate::{DeviceType, Dpi, Led};
 use crate::{ModelId, Resolution};
 
@@ -723,6 +723,11 @@ impl Model {
             }
             let id = u8::from_str_radix(item, 16)
                 .map_err(|_| Self::probe_failed(format!("Buttons: {item:?} isn't a hex id")))?;
+            if buttons.contains(&id) {
+                return Err(Self::probe_failed(format!(
+                    "Buttons: {id:02x} listed twice"
+                )));
+            }
             buttons.push(id);
         }
         Ok(Self {
@@ -810,8 +815,8 @@ pub fn read_device(
         ActionType::Key,
         ActionType::Macro,
     ]
-        .map(|t| t as u32)
-        .to_vec();
+    .map(|t| t as u32)
+    .to_vec();
     for (i, &id) in model.buttons.iter().enumerate() {
         let answer = io.exchange(&get_button(id)?)?;
         let block = answer
@@ -819,6 +824,15 @@ pub fn read_device(
             .get(3..)
             .and_then(|rest| rest.first_chunk::<BUTTON_BLOCK_LEN>())
             .ok_or_else(|| Error::invalid("button", format!("{} bytes", answer.args.len())))?;
+        if answer.args[1] != id {
+            return Err(Error::invalid(
+                "button",
+                format!(
+                    "asked for {id:02x}, got an answer for {:02x}",
+                    answer.args[1]
+                ),
+            ));
+        }
         let mut button = Button::new(i as u32, action_types.clone());
         button.action = decode_button(*block);
         profile.buttons.push(button);
@@ -897,6 +911,11 @@ pub fn commit_requests(profile: &Profile, model: &Model) -> Result<Vec<Report>> 
                     Error::invalid("Brightness", format!("{} past 255", led.brightness))
                 })?,
             )?)
+        }
+    }
+    for (button, id) in profile.buttons.iter().zip(&model.buttons) {
+        if button.is_dirty {
+            packets.push(set_button(*id, encode_button(&button.action)?)?);
         }
     }
     Ok(packets)

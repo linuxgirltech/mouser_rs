@@ -164,6 +164,7 @@ async fn device() {
             &[
                 ("Model", "s", R),
                 ("Name", "s", R),
+                ("DeviceType", "u", R),
                 ("FirmwareVersion", "s", R),
                 ("Profiles", "ao", R),
             ],
