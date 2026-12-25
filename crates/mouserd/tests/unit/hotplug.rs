@@ -223,7 +223,7 @@ fn node(devnode: &str) -> HidrawNode {
 async fn unplugging_a_receiver_takes_down_every_slot_and_only_those() {
     let conn = connection().await;
     let state = new_state();
-    let hotplug = hotplug(&conn, &state).await;
+    let mut hotplug = hotplug(&conn, &state).await;
     three_devices(&conn, &state).await;
 
     assert!(hotplug.removed(Path::new("/dev/hidraw19")).await);
@@ -243,11 +243,22 @@ async fn unplugging_a_receiver_takes_down_every_slot_and_only_those() {
 async fn unplugging_a_node_nobody_has_changes_nothing() {
     let conn = connection().await;
     let state = new_state();
-    let hotplug = hotplug(&conn, &state).await;
+    let mut hotplug = hotplug(&conn, &state).await;
     three_devices(&conn, &state).await;
 
     assert!(!hotplug.removed(Path::new("/dev/hidraw99")).await);
     assert_eq!(ids(&state).await.len(), 3);
+}
+
+#[tokio::test]
+async fn unplugging_a_waiting_node_stops_the_retries() {
+    let conn = connection().await;
+    let state = new_state();
+    let mut hotplug = hotplug(&conn, &state).await;
+    hotplug.waiting = ["/dev/hidraw4", "/dev/hidraw5"].map(PathBuf::from).to_vec();
+    // Nothing was on the bus for it, so clients have nothing to hear.
+    assert!(!hotplug.removed(Path::new("/dev/hidraw4")).await);
+    assert_eq!(hotplug.waiting, [PathBuf::from("/dev/hidraw5")]);
 }
 
 #[tokio::test]

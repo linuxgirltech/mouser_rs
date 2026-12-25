@@ -33,6 +33,9 @@ pub enum Error {
     #[error("unknown driver `{0}`")]
     UnknownDriver(String),
 
+    #[error("{0}")]
+    NotLinked(String),
+
     /// The driver saw the hardware and declined it.
     #[error("driver `{driver}` rejected the device: {message}")]
     ProbeFailed { driver: String, message: String },
