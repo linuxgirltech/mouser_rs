@@ -50,7 +50,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
-use crate::ButtonAction;
+use crate::{ActionType, Button, ButtonAction};
 use crate::SpecialAction::{DoubleClick, ResolutionCycleUp, WheelDown, WheelUp};
 use crate::db::DeviceEntry;
 use crate::descriptor::ReportDescriptor;
@@ -653,6 +653,7 @@ pub struct LedSpec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Model {
     pub leds: Vec<LedSpec>,
+    pub buttons: Vec<u8>,
     pub color_depth: ColorDepth,
     pub dpi_max: u32,
     /// Stage slots to expose; past the mouse's count they're disabled.
@@ -714,8 +715,19 @@ impl Model {
                 name: name.to_owned(),
             });
         }
+        let mut buttons: Vec<u8> = Vec::new();
+        for button in Self::raw(entry, "Buttons")?.split(";") {
+            let item = button.trim();
+            if item.is_empty() {
+                continue;
+            }
+            let id = u8::from_str_radix(item, 16)
+                .map_err(|_| Self::probe_failed(format!("Buttons: {item:?} isn't a hex id")))?;
+            buttons.push(id);
+        }
         Ok(Self {
             leds,
+            buttons,
             color_depth,
             dpi_max,
             stages,
@@ -747,6 +759,7 @@ impl Model {
     pub fn unlisted() -> Self {
         Self {
             leds: vec![],
+            buttons: vec![],
             color_depth: ColorDepth::Rgb888,
             dpi_max: 0, // 0 for an unlisted mouse: pad to what it reports
             stages: 0,  // 0 for an unlisted mouse: pad to what it reports
@@ -790,6 +803,26 @@ pub fn read_device(
         (false, Some(hz)) => vec![hz],
         (false, None) => Vec::new(),
     };
+    let action_types = [
+        ActionType::None,
+        ActionType::Button,
+        ActionType::Special,
+        ActionType::Key,
+        ActionType::Macro,
+    ]
+        .map(|t| t as u32)
+        .to_vec();
+    for (i, &id) in model.buttons.iter().enumerate() {
+        let answer = io.exchange(&get_button(id)?)?;
+        let block = answer
+            .args
+            .get(3..)
+            .and_then(|rest| rest.first_chunk::<BUTTON_BLOCK_LEN>())
+            .ok_or_else(|| Error::invalid("button", format!("{} bytes", answer.args.len())))?;
+        let mut button = Button::new(i as u32, action_types.clone());
+        button.action = decode_button(*block);
+        profile.buttons.push(button);
+    }
     let stages = decode_stages(&io.exchange(&get_stages(VARSTORE)?)?.args)?;
     let reported = stages.dpis.len();
     let slots = reported.max(model.stages);

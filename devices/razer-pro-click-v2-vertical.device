@@ -6,7 +6,7 @@ Driver=razer
 
 [Driver/razer]
 Leds=0a:underglow
-Buttons=01:05:09:0a:60:80
+Buttons=01;05;09;0a;60;80
 ColorDepth=rgb
 DpiMax=30000
 Stages=5

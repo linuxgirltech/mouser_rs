@@ -26,6 +26,7 @@ Driver=razer
 
 [Driver/razer]
 Leds=04:logo;01:wheel
+Buttons=01;02;03;04;05;34;35;6a;60;0f;0e
 ColorDepth=rgb
 DpiMax=26000
 Stages=5

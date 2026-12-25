@@ -1195,6 +1195,7 @@ fn the_shipped_deathadder_file_describes_one_rgb_logo() {
                 id: 0x04,
                 name: "logo".to_string(),
             }],
+            buttons: vec![0x01, 0x02, 0x03, 0x04, 0x05],
             color_depth: ColorDepth::Rgb888,
             dpi_max: 6400,
             stages: 5,
