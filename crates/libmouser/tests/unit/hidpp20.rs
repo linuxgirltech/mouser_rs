@@ -367,7 +367,7 @@ use std::sync::atomic::AtomicU8;
 use std::thread;
 
 use crate::hid::HidInfo;
-use crate::types::BusType;
+use crate::types::{BusType, MacroEvent};
 
 /// Bolt slot 1, where the MX Master 3S was.
 const SLOT: u8 = 0x01;

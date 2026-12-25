@@ -9,16 +9,9 @@
     <rect id="button2" style="fill:#bfc2bb;stroke:#a5a8a1;stroke-width:1.5" x="266" y="60" width="18" height="44" rx="8"/>
     <rect id="button3" style="fill:#e2e2dd;stroke:#a5a8a1;stroke-width:1.5" x="172" y="184" width="14" height="32" rx="6"/>
     <rect id="button4" style="fill:#e2e2dd;stroke:#a5a8a1;stroke-width:1.5" x="178" y="142" width="14" height="32" rx="6"/>
-    <path id="button5" style="fill:#888a85;stroke:none" d="M 253,82 L 261,87 L 261,77 Z"/>
-    <path id="button6" style="fill:#888a85;stroke:none" d="M 297,82 L 289,87 L 289,77 Z"/>
-    <rect id="button7" style="fill:#e2e2dd;stroke:#a5a8a1;stroke-width:1.5" x="268" y="116" width="14" height="16" rx="4"/>
+    <rect id="button5" style="fill:#e2e2dd;stroke:#a5a8a1;stroke-width:1.5" x="268" y="116" width="14" height="16" rx="4"/>
   </g>
   <g id="Buttons" inkscape:groupmode="layer" inkscape:label="Buttons">
-    <g id="button5-path">
-      <path id="shape2" style="fill:none;stroke:#888a85;stroke-width:1" d="M 258,94 L 120,80.5 L 0.5,80.5"/>
-      <rect id="shape3" style="fill:#2e3436;stroke:none" x="254.5" y="90.5" width="7" height="7" rx="0"/>
-      <rect id="button5-leader" style="fill:#888a85;stroke:none;text-align:end" x="0" y="80" width="1" height="1"/>
-    </g>
     <g id="button0-path">
       <path id="shape4" style="fill:none;stroke:#888a85;stroke-width:1" d="M 229,120 L 120,120.5 L 0.5,120.5"/>
       <rect id="shape5" style="fill:#2e3436;stroke:none" x="225.5" y="116.5" width="7" height="7" rx="0"/>
@@ -39,15 +32,10 @@
       <rect id="shape11" style="fill:#2e3436;stroke:none" x="271.5" y="64.5" width="7" height="7" rx="0"/>
       <rect id="button2-leader" style="fill:#888a85;stroke:none;text-align:start" x="499" y="40" width="1" height="1"/>
     </g>
-    <g id="button6-path">
-      <path id="shape12" style="fill:none;stroke:#888a85;stroke-width:1" d="M 292,94 L 380,80.5 L 499.5,80.5"/>
-      <rect id="shape13" style="fill:#2e3436;stroke:none" x="288.5" y="90.5" width="7" height="7" rx="0"/>
-      <rect id="button6-leader" style="fill:#888a85;stroke:none;text-align:start" x="499" y="80" width="1" height="1"/>
-    </g>
-    <g id="button7-path">
+    <g id="button5-path">
       <path id="shape14" style="fill:none;stroke:#888a85;stroke-width:1" d="M 275,124 L 380,120.5 L 499.5,120.5"/>
       <rect id="shape15" style="fill:#2e3436;stroke:none" x="271.5" y="120.5" width="7" height="7" rx="0"/>
-      <rect id="button7-leader" style="fill:#888a85;stroke:none;text-align:start" x="499" y="120" width="1" height="1"/>
+      <rect id="button5-leader" style="fill:#888a85;stroke:none;text-align:start" x="499" y="120" width="1" height="1"/>
     </g>
     <g id="button1-path">
       <path id="shape16" style="fill:none;stroke:#888a85;stroke-width:1" d="M 315,160 L 380,160.5 L 499.5,160.5"/>

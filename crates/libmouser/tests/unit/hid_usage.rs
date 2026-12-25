@@ -190,3 +190,76 @@ fn a_key_on_both_pages_has_a_usage_on_each() {
     assert_eq!(keyboard_from_keycode(113), Some(0x7f));
     assert_eq!(consumer_from_keycode(113), Some(0x0e2));
 }
+
+// ------------------------------------------------------- key with modifiers ---
+
+const KEY_A: u32 = 30;
+const KEY_C: u32 = 46;
+/// Left ctrl, shift, alt, meta, then right: bit order, usages e0 to e7.
+const MODIFIER_KEYS: [u32; 8] = [29, 42, 56, 125, 97, 54, 100, 126];
+
+fn chord(modifiers: &[u32], key: u32) -> Vec<MacroEvent> {
+    let mut events: Vec<_> = modifiers.iter().map(|&k| MacroEvent::press(k)).collect();
+    events.push(MacroEvent::press(key));
+    events.push(MacroEvent::release(key));
+    events.extend(modifiers.iter().rev().map(|&k| MacroEvent::release(k)));
+    events
+}
+
+#[test]
+fn a_key_with_no_modifiers_is_a_key() {
+    assert_eq!(keyboard_action(0x00, 0x04), ButtonAction::Key(KEY_A));
+}
+
+#[test]
+fn each_modifier_bit_is_its_own_key() {
+    for (bit, &modifier) in MODIFIER_KEYS.iter().enumerate() {
+        let events = chord(&[modifier], KEY_A);
+        assert_eq!(
+            keyboard_action(1 << bit, 0x04),
+            ButtonAction::Macro(events.clone()),
+            "bit {bit}"
+        );
+        assert_eq!(modified_key(&events), Some((1 << bit, 0x04)), "bit {bit}");
+    }
+}
+
+#[test]
+fn all_eight_modifiers_go_down_in_bit_order_and_up_in_reverse() {
+    let events = chord(&MODIFIER_KEYS, KEY_A);
+    assert_eq!(
+        keyboard_action(0xff, 0x04),
+        ButtonAction::Macro(events.clone())
+    );
+    assert_eq!(modified_key(&events), Some((0xff, 0x04)));
+}
+
+#[test]
+fn a_usage_with_no_keycode_is_unknown_with_or_without_modifiers() {
+    assert_eq!(keyboard_action(0x00, 0x01), ButtonAction::Unknown);
+    assert_eq!(keyboard_action(0x02, 0x01), ButtonAction::Unknown);
+}
+
+#[test]
+fn any_other_macro_is_not_a_modified_key() {
+    type E = MacroEvent;
+    let (ctrl, alt) = (MODIFIER_KEYS[0], MODIFIER_KEYS[2]);
+    let macros = [
+        ("nothing", vec![]),
+        ("a key alone", chord(&[], KEY_A)),
+        ("a modifier alone", vec![E::press(ctrl), E::release(ctrl)]),
+        (
+            "two keys",
+            [chord(&[ctrl], KEY_A), chord(&[ctrl], KEY_C)].concat(),
+        ),
+        (
+            "ctrl never let go",
+            vec![E::press(ctrl), E::press(KEY_A), E::release(KEY_A)],
+        ),
+        ("modifiers out of bit order", chord(&[alt, ctrl], KEY_A)),
+        ("a key with no usage", chord(&[ctrl], 0xffff)),
+    ];
+    for (what, events) in macros {
+        assert_eq!(modified_key(&events), None, "{what}");
+    }
+}

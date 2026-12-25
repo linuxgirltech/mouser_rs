@@ -50,6 +50,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
+use crate::ButtonAction;
 use crate::db::DeviceEntry;
 use crate::descriptor::ReportDescriptor;
 use crate::device::{Device, Profile};
@@ -95,11 +96,15 @@ pub const GET_BRIGHTNESS: Command = (0x0f, 0x84);
 pub const SET_BRIGHTNESS: Command = (0x0f, 0x04);
 pub const GET_EFFECT: Command = (0x0f, 0x82);
 pub const SET_EFFECT: Command = (0x0f, 0x02);
+pub const GET_BUTTON: Command = (0x02, 0x8c);
+pub const SET_BUTTON: Command = (0x02, 0x0c);
 
 /// `storage, active, count`, then this many bytes a stage.
 pub const STAGE_LEN: usize = 7;
 pub const MAX_STAGES: usize = (STAGES_SIZE as usize - STAGE_HEADER_LEN) / STAGE_LEN;
 pub const STAGE_HEADER_LEN: usize = 3;
+
+pub const BUTTON_BLOCK_LEN: usize = 7;
 
 pub const EFFECT_NONE: u8 = 0x00;
 pub const EFFECT_STATIC: u8 = 0x01;
@@ -123,7 +128,7 @@ pub const EFFECT_SIZE: u8 = 0x0c;
 /// `SET_EFFECT` with no color (none, spectrum) and with one (static, breathing)
 pub const EFFECT_PLAIN_SIZE: u8 = 0x06;
 pub const EFFECT_COLOR_SIZE: u8 = 0x09;
-
+pub const BUTTON_SIZE: u8 = 0x0a;
 // ------------------------------------------------------------------ report ---
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -350,6 +355,14 @@ pub fn set_effect(led: u8, mode: LedMode, color: Color) -> Result<Report> {
     Report::request(SET_EFFECT, size, args)
 }
 
+pub fn get_button(button: u8) -> Result<Report> {
+    todo!()
+}
+
+pub fn set_button(button: u8, block: [u8; BUTTON_BLOCK_LEN]) -> Result<Report> {
+    todo!()
+}
+
 // ---------------------------------------------------------------- decoding ---
 
 pub fn poll_byte(hz: u32) -> Result<u8> {
@@ -442,6 +455,14 @@ pub fn decode_effect(args: &[u8]) -> Result<(LedMode, Color)> {
             format!("{} bytes, need 3", args.len()),
         )),
     }
+}
+
+pub fn decode_button(block: [u8; BUTTON_BLOCK_LEN]) -> ButtonAction {
+    todo!()
+}
+
+pub fn encode_button(action: &ButtonAction) -> Result<[u8; BUTTON_BLOCK_LEN]> {
+    todo!()
 }
 
 // --------------------------------------------------------------- transport ---

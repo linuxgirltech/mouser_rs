@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use super::*;
 use crate::db::DeviceDb;
 use crate::error::Error;
-use crate::types::{BusType, DeviceType, Dpi};
+use crate::types::{BusType, ButtonAction, DeviceType, Dpi, MacroEvent, SpecialAction};
 
 // ---------------------------------------------------------------- helpers ---
 
@@ -920,6 +920,267 @@ fn the_pro_clicks_factory_spectrum_decodes_as_cycle() {
         decode_effect(&factory).unwrap(),
         (LedMode::Cycle, Color::default())
     );
+}
+
+// ------------------------------------------------------------- buttons ---
+
+const KEY_B: u32 = 48;
+const KEY_LEFTCTRL: u32 = 29;
+const KEY_LEFTSHIFT: u32 = 42;
+const KEY_DELETE: u32 = 111;
+const KEY_MUTE: u32 = 113;
+const KEY_VOLUMEDOWN: u32 = 114;
+const KEY_VOLUMEUP: u32 = 115;
+const KEY_PLAYPAUSE: u32 = 164;
+
+type Block = [u8; BUTTON_BLOCK_LEN];
+
+/// The Pro Click's whole table, factory settings, 2026-12-24. The first seven
+/// are the DeathAdder's too.
+const PRO_CLICK_BUTTONS: [(u8, Block); 9] = [
+    (0x01, [0x01, 0x01, 0x01, 0, 0, 0, 0]),
+    (0x02, [0x01, 0x01, 0x02, 0, 0, 0, 0]),
+    (0x03, [0x01, 0x01, 0x03, 0, 0, 0, 0]),
+    (0x04, [0x01, 0x01, 0x04, 0, 0, 0, 0]),
+    (0x05, [0x01, 0x01, 0x05, 0, 0, 0, 0]),
+    (0x09, [0x01, 0x01, 0x09, 0, 0, 0, 0]),
+    (0x0a, [0x01, 0x01, 0x0a, 0, 0, 0, 0]),
+    (0x60, [0x06, 0x01, 0x06, 0, 0, 0, 0]),
+    (0x80, [0x00, 0x01, 0x00, 0, 0, 0, 0]),
+];
+
+/// Modifiers down, key down and up, modifiers up in reverse.
+fn chord(modifiers: &[u32], key: u32) -> ButtonAction {
+    let mut events: Vec<_> = modifiers.iter().map(|&k| MacroEvent::press(k)).collect();
+    events.push(MacroEvent::press(key));
+    events.push(MacroEvent::release(key));
+    events.extend(modifiers.iter().rev().map(|&k| MacroEvent::release(k)));
+    ButtonAction::Macro(events)
+}
+
+/// Written to the front side button on the Pro Click, pressed, and seen to
+/// work. Wheel up and back weren't confirmed on the DeathAdder.
+fn blocks_that_worked() -> [(Block, ButtonAction); 7] {
+    [
+        ([0x01, 0x01, 0x04, 0, 0, 0, 0], ButtonAction::Button(4)),
+        (
+            [0x01, 0x01, 0x09, 0, 0, 0, 0],
+            ButtonAction::Special(SpecialAction::WheelUp),
+        ),
+        ([0x02, 0x02, 0x00, 0x05, 0, 0, 0], ButtonAction::Key(KEY_B)),
+        (
+            [0x02, 0x02, 0x02, 0x05, 0, 0, 0],
+            chord(&[KEY_LEFTSHIFT], KEY_B),
+        ),
+        (
+            [0x0a, 0x02, 0x00, 0xe9, 0, 0, 0],
+            ButtonAction::Key(KEY_VOLUMEUP),
+        ),
+        (
+            [0x0b, 0x01, 0x01, 0, 0, 0, 0],
+            ButtonAction::Special(SpecialAction::DoubleClick),
+        ),
+        ([0x00, 0x01, 0x00, 0, 0, 0, 0], ButtonAction::None),
+    ]
+}
+
+#[test]
+fn a_button_read_asks_for_the_stored_profile_and_the_base_layer() {
+    // Third arg 00 on every mouse, though the DeathAdder echoes 01.
+    let request = get_button(0x05).unwrap();
+    assert_eq!(request, req(GET_BUTTON, 0x0a, &[0x01, 0x05, 0x00]));
+    assert_eq!(
+        request.to_bytes(),
+        wire(
+            &[0x00, 0x1f, 0, 0, 0, 0x0a, 0x02, 0x8c, 0x01, 0x05, 0x00],
+            0x80
+        )
+    );
+}
+
+#[test]
+fn a_button_write_is_the_same_three_args_then_the_block() {
+    let request = set_button(0x05, [0x02, 0x02, 0x02, 0x05, 0, 0, 0]).unwrap();
+    assert_eq!(
+        request.to_bytes(),
+        wire(
+            &[
+                0x00, 0x1f, 0, 0, 0, 0x0a, 0x02, 0x0c, 0x01, 0x05, 0x00, 0x02, 0x02, 0x02, 0x05
+            ],
+            0x07
+        )
+    );
+}
+
+#[test]
+fn all_seven_block_bytes_go_out() {
+    let request = set_button(0x05, [0x06, 0x05, 0x03, 0x03, 0x20, 0x03, 0x21]).unwrap();
+    assert_eq!(
+        request.args,
+        [0x01, 0x05, 0x00, 0x06, 0x05, 0x03, 0x03, 0x20, 0x03, 0x21]
+    );
+}
+
+#[test]
+fn the_pro_clicks_factory_buttons_decode() {
+    let actions = PRO_CLICK_BUTTONS.map(|(_, block)| decode_button(block));
+    assert_eq!(
+        actions,
+        [
+            ButtonAction::Button(1),
+            ButtonAction::Button(2),
+            ButtonAction::Button(3),
+            ButtonAction::Button(4),
+            ButtonAction::Button(5),
+            ButtonAction::Special(SpecialAction::WheelUp),
+            ButtonAction::Special(SpecialAction::WheelDown),
+            ButtonAction::Special(SpecialAction::ResolutionCycleUp),
+            ButtonAction::None,
+        ]
+    );
+}
+
+#[test]
+fn the_factory_buttons_encode_back_to_the_same_bytes() {
+    for (id, block) in PRO_CLICK_BUTTONS {
+        let action = decode_button(block);
+        assert_eq!(
+            encode_button(&action).unwrap(),
+            block,
+            "{id:02x}: {action:?}"
+        );
+    }
+}
+
+#[test]
+fn what_the_mice_acted_on_decodes() {
+    for (block, action) in blocks_that_worked() {
+        assert_eq!(decode_button(block), action, "{block:02x?}");
+    }
+}
+
+#[test]
+fn each_action_encodes_as_the_bytes_the_mice_acted_on() {
+    for (block, action) in blocks_that_worked() {
+        assert_eq!(encode_button(&action).unwrap(), block, "{action:?}");
+    }
+}
+
+#[test]
+fn a_zero_length_disabled_block_is_none_too() {
+    // razerqdhid writes it this way; the Pro Click's own is 00 01 00.
+    assert_eq!(decode_button([0; 7]), ButtonAction::None);
+}
+
+#[test]
+fn volume_keys_go_out_on_the_consumer_page() {
+    // On the keyboard page as well (7f, 80, 81), which nobody has tried.
+    for (key, usage) in [
+        (KEY_MUTE, 0xe2),
+        (KEY_VOLUMEUP, 0xe9),
+        (KEY_VOLUMEDOWN, 0xea),
+    ] {
+        assert_eq!(
+            encode_button(&ButtonAction::Key(key)).unwrap(),
+            [0x0a, 0x02, 0x00, usage, 0, 0, 0],
+            "key {key}"
+        );
+    }
+}
+
+#[test]
+fn other_keys_on_both_pages_stay_on_the_keyboard_one() {
+    // Consumer first for everything would send Delete as AC_DELETE, 026a.
+    assert_eq!(
+        encode_button(&ButtonAction::Key(KEY_DELETE)).unwrap(),
+        [0x02, 0x02, 0x00, 0x4c, 0, 0, 0]
+    );
+}
+
+#[test]
+fn a_consumer_only_key_is_two_bytes_big_endian() {
+    let play = ButtonAction::Key(KEY_PLAYPAUSE);
+    let block = [0x0a, 0x02, 0x00, 0xcd, 0, 0, 0];
+    assert_eq!(encode_button(&play).unwrap(), block);
+    assert_eq!(decode_button(block), play);
+    // AC_HOME, 0223: a high byte that isn't zero. KEY_HOMEPAGE is 172.
+    let home = ButtonAction::Key(172);
+    let block = [0x0a, 0x02, 0x02, 0x23, 0, 0, 0];
+    assert_eq!(encode_button(&home).unwrap(), block);
+    assert_eq!(decode_button(block), home);
+}
+
+#[test]
+fn two_modifiers_share_one_byte() {
+    let action = chord(&[KEY_LEFTCTRL, KEY_LEFTSHIFT], KEY_B);
+    let block = [0x02, 0x02, 0x03, 0x05, 0, 0, 0];
+    assert_eq!(encode_button(&action).unwrap(), block);
+    assert_eq!(decode_button(block), action);
+}
+
+#[test]
+fn a_block_with_no_action_for_it_is_unknown() {
+    let blocks: [(&str, Block); 11] = [
+        ("macro, n times", [0x03, 0x03, 0x12, 0x34, 0x01, 0, 0]),
+        ("macro, while held", [0x04, 0x02, 0x12, 0x34, 0, 0, 0]),
+        ("DPI stage 2", [0x06, 0x02, 0x03, 0x02, 0, 0, 0]),
+        ("DPI while held", [0x06, 0x05, 0x03, 0x03, 0x20, 0x03, 0x20]),
+        ("double right click", [0x0b, 0x01, 0x02, 0, 0, 0, 0]),
+        ("mouse turbo", [0x0e, 0x03, 0x01, 0x00, 0x32, 0, 0]),
+        ("key turbo", [0x0d, 0x04, 0x00, 0x05, 0x00, 0x32, 0]),
+        ("mouse button 0", [0x01, 0x01, 0x00, 0, 0, 0, 0]),
+        ("mouse button 6", [0x01, 0x01, 0x06, 0, 0, 0, 0]),
+        ("a usage with no key", [0x02, 0x02, 0x00, 0x01, 0, 0, 0]),
+        (
+            "a consumer usage with no key",
+            [0x0a, 0x02, 0xff, 0xff, 0, 0, 0],
+        ),
+    ];
+    for (what, block) in blocks {
+        assert_eq!(decode_button(block), ButtonAction::Unknown, "{what}");
+    }
+}
+
+#[test]
+fn an_action_with_no_block_is_refused() {
+    let actions = [
+        ButtonAction::Button(0),
+        ButtonAction::Button(6),
+        // 256 + 1: cut to a byte it would be left click.
+        ButtonAction::Button(257),
+        ButtonAction::Special(SpecialAction::RatchetModeSwitch),
+        ButtonAction::Special(SpecialAction::BatteryLevel),
+        ButtonAction::Special(SpecialAction::Unknown),
+        ButtonAction::Key(0xffff),
+        ButtonAction::Unknown,
+    ];
+    for action in actions {
+        let result = encode_button(&action);
+        assert!(result.is_err(), "{action:?}: {result:02x?}");
+    }
+}
+
+#[test]
+fn a_macro_that_isnt_a_key_with_modifiers_is_unsupported() {
+    type E = MacroEvent;
+    let macros = [
+        vec![],
+        vec![
+            E::press(KEY_B),
+            E::release(KEY_B),
+            E::press(KEY_DELETE),
+            E::release(KEY_DELETE),
+        ],
+        // Shift never let go.
+        vec![E::press(KEY_LEFTSHIFT), E::press(KEY_B), E::release(KEY_B)],
+    ];
+    for events in macros {
+        let result = encode_button(&ButtonAction::Macro(events.clone()));
+        assert!(
+            matches!(result, Err(Error::Unsupported(_))),
+            "{events:?}: {result:02x?}"
+        );
+    }
 }
 
 // --------------------------------------------------------------- model ---
