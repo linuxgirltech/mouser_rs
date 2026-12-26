@@ -1721,6 +1721,8 @@ fn raw_button_parses_the_1k_reply() {
 
 // -------------------------------------------------------------- decode_button ---
 
+/// Only kind 0 looks at the slot. The other decode tests use 00, left, unless
+/// a capture names one.
 fn raw(kind: u8, data: [u8; BUTTON_DATA_LEN]) -> RawButton {
     RawButton { kind, data }
 }
@@ -1733,7 +1735,7 @@ fn a_mouse_kind_single_bit_is_buttons_1_to_5() {
     let cases = [(0x01, 1), (0x02, 2), (0x04, 3), (0x08, 4), (0x10, 5)];
     for (mask, button) in cases {
         assert_eq!(
-            decode_button(raw(0x01, [mask, 0x00, 0x00])),
+            decode_button(0x00, raw(0x01, [mask, 0x00, 0x00])),
             ButtonAction::Button(button),
             "mask {mask:#04x}"
         );
@@ -1744,7 +1746,7 @@ fn a_mouse_kind_single_bit_is_buttons_1_to_5() {
 #[test]
 fn the_captured_forward_reply_decodes_to_button_5() {
     let reply = RawButton::parse(&[0x62, 0x08, 0x00, 0x01, 0x10, 0x00, 0x00]).expect("parse");
-    assert_eq!(decode_button(reply), ButtonAction::Button(5));
+    assert_eq!(decode_button(0x08, reply), ButtonAction::Button(5));
 }
 
 /// Synthetic. No bit, or two at once, isn't one button.
@@ -1752,7 +1754,7 @@ fn the_captured_forward_reply_decodes_to_button_5() {
 fn a_mouse_kind_without_exactly_one_button_bit_is_unknown() {
     for mask in [0x00, 0x03, 0x18] {
         assert_eq!(
-            decode_button(raw(0x01, [mask, 0x00, 0x00])),
+            decode_button(0x00, raw(0x01, [mask, 0x00, 0x00])),
             ButtonAction::Unknown,
             "mask {mask:#04x}"
         );
@@ -1766,7 +1768,7 @@ fn a_key_kind_without_a_modifier_is_that_key() {
     let cases = [(0x0a, 34), (0x3a, 59), (0x48, 119)];
     for (usage, keycode) in cases {
         assert_eq!(
-            decode_button(raw(0x02, [0x00, usage, 0x00])),
+            decode_button(0x00, raw(0x02, [0x00, usage, 0x00])),
             ButtonAction::Key(keycode),
             "usage {usage:#04x}"
         );
@@ -1778,7 +1780,7 @@ fn a_key_kind_without_a_modifier_is_that_key() {
 #[test]
 fn a_key_kind_with_a_modifier_is_unknown_for_now() {
     assert_eq!(
-        decode_button(raw(0x02, [0x02, 0x0a, 0x00])),
+        decode_button(0x00, raw(0x02, [0x02, 0x0a, 0x00])),
         ButtonAction::Unknown
     );
 }
@@ -1788,36 +1790,207 @@ fn a_key_kind_with_a_modifier_is_unknown_for_now() {
 #[test]
 fn a_consumer_kind_is_the_consumer_key() {
     assert_eq!(
-        decode_button(raw(0x03, [0xe9, 0x00, 0x00])),
+        decode_button(0x00, raw(0x03, [0xe9, 0x00, 0x00])),
         ButtonAction::Key(115)
     );
     assert_eq!(
-        decode_button(raw(0x03, [0xea, 0x00, 0x00])),
+        decode_button(0x00, raw(0x03, [0xea, 0x00, 0x00])),
         ButtonAction::Key(114)
     );
 }
 
-/// The live M5 8K read kind 0 on every slot (2026-12-08) with leftovers like
-/// `0c 6f` from earlier remaps. Decoding that data would show stale bindings.
+/// Kind 0 is what the slot does, whatever its data. The replies are the M5 8K's
+/// before-table from the slot map (2026-12-26): every slot kind 0, data left
+/// over from earlier remaps. Slot 01 holds the left-click mask but is middle;
+/// 04 holds "g" but is forward. 0a is the thumb wheel rolled up, which scrolls
+/// left; checked by hand the same day.
 #[test]
-fn the_default_kind_is_unknown_whatever_its_data() {
-    for data in [[0x01, 0x00, 0x00], [0x0c, 0x6f, 0x00], [0x00, 0x00, 0x00]] {
+fn the_default_kind_is_what_the_slot_does() {
+    let cases = [
+        (0x00, [0x00, 0x00, 0x00], ButtonAction::Button(1)),
+        (0x01, [0x01, 0x00, 0x00], ButtonAction::Button(3)),
+        (0x02, [0x02, 0x00, 0x00], ButtonAction::Button(2)),
+        (0x03, [0xff, 0xff, 0xff], ButtonAction::Button(4)),
+        (0x04, [0x00, 0x0a, 0x00], ButtonAction::Button(5)),
+        (
+            0x0e,
+            [0x00, 0x02, 0x00],
+            ButtonAction::Special(SpecialAction::WheelUp),
+        ),
+        (
+            0x0d,
+            [0x00, 0xfe, 0x00],
+            ButtonAction::Special(SpecialAction::WheelDown),
+        ),
+        (
+            0x0a,
+            [0x00, 0x00, 0xfe],
+            ButtonAction::Special(SpecialAction::WheelLeft),
+        ),
+        (
+            0x0b,
+            [0x00, 0x00, 0x02],
+            ButtonAction::Special(SpecialAction::WheelRight),
+        ),
+    ];
+    for (slot, data, action) in cases {
         assert_eq!(
-            decode_button(raw(0x00, data)),
+            decode_button(slot, raw(0x00, data)),
+            action,
+            "slot {slot:02x}"
+        );
+    }
+}
+
+/// 07 stores data but no control types it; 0c and 0f store nothing. 10 is
+/// past the last slot.
+#[test]
+fn the_default_kind_on_a_slot_with_no_control_is_unknown() {
+    for slot in [0x07, 0x0c, 0x0f, 0x10] {
+        assert_eq!(
+            decode_button(slot, raw(0x00, [0x00, 0x00, 0x00])),
+            ButtonAction::Unknown,
+            "slot {slot:02x}"
+        );
+    }
+}
+
+/// A remapped slot is its code, not its default: left set to forward reads as
+/// forward, wheel up set to "g" as "g".
+#[test]
+fn only_the_default_kind_looks_at_the_slot() {
+    assert_eq!(
+        decode_button(0x00, raw(0x01, [0x10, 0x00, 0x00])),
+        ButtonAction::Button(5)
+    );
+    assert_eq!(
+        decode_button(0x0e, raw(0x02, [0x00, 0x0a, 0x00])),
+        ButtonAction::Key(34)
+    );
+}
+
+/// Kind 9 was seen with no data and no label; `7f` was never seen.
+#[test]
+fn unlabelled_kinds_are_unknown() {
+    assert_eq!(
+        decode_button(0x00, raw(0x09, [0x00; 3])),
+        ButtonAction::Unknown
+    );
+    assert_eq!(
+        decode_button(0x00, raw(0x7f, [0x01, 0x00, 0x00])),
+        ButtonAction::Unknown
+    );
+}
+
+/// Mouse kind with no button bit: byte 1 is the vertical wheel, byte 2 the
+/// horizontal, signed, + up/right. Replies from the M5 8K, 2026-12-05. The last
+/// two put the thumb wheel's slots on the vertical axis, so it's the code that
+/// counts, not the slot.
+#[test]
+fn a_mouse_kind_with_wheel_bytes_is_that_wheel() {
+    let cases = [
+        (
+            [0x62, 0x09, 0x00, 0x01, 0x00, 0x02, 0x00],
+            SpecialAction::WheelUp,
+        ),
+        (
+            [0x62, 0x08, 0x00, 0x01, 0x00, 0xfe, 0x00],
+            SpecialAction::WheelDown,
+        ),
+        (
+            [0x62, 0x0a, 0x00, 0x01, 0x00, 0x00, 0xfe],
+            SpecialAction::WheelLeft,
+        ),
+        (
+            [0x62, 0x0b, 0x00, 0x01, 0x00, 0x00, 0x02],
+            SpecialAction::WheelRight,
+        ),
+        (
+            [0x62, 0x0a, 0x00, 0x01, 0x00, 0xfe, 0x00],
+            SpecialAction::WheelDown,
+        ),
+        (
+            [0x62, 0x0b, 0x00, 0x01, 0x00, 0x02, 0x00],
+            SpecialAction::WheelUp,
+        ),
+    ];
+    for (reply, special) in cases {
+        let button = RawButton::parse(&reply).expect("parse");
+        assert_eq!(
+            decode_button(reply[1], button),
+            ButtonAction::Special(special),
+            "{reply:02x?}"
+        );
+    }
+}
+
+/// Synthetic. Only one notch each way was ever written: a step of 1, or both
+/// axes at once, isn't something we've seen the mouse do.
+#[test]
+fn wheel_bytes_never_seen_are_unknown() {
+    for data in [[0x00, 0x01, 0x00], [0x00, 0x00, 0xff], [0x00, 0x02, 0x02]] {
+        assert_eq!(
+            decode_button(0x00, raw(0x01, data)),
             ButtonAction::Unknown,
             "{data:02x?}"
         );
     }
 }
 
-/// Kind 9 was seen with no data and no label; `7f` was never seen.
+/// Kind 5, data byte 0. `01` from the M5 8K (2026-12-05): pressed six times,
+/// the stage went 3 4 0 1 2 3, so it wraps. `02` / `03` from the M6 (2026-12-07),
+/// labelled "next dpi" and "previous dpi".
 #[test]
-fn unlabelled_kinds_are_unknown() {
-    assert_eq!(decode_button(raw(0x09, [0x00; 3])), ButtonAction::Unknown);
+fn the_dpi_kind_is_a_resolution_special() {
+    let cases = [
+        (
+            [0x62, 0x01, 0x00, 0x05, 0x01, 0x00, 0x00],
+            SpecialAction::ResolutionCycleUp,
+        ),
+        (
+            [0x62, 0x0b, 0x00, 0x05, 0x02, 0x00, 0x00],
+            SpecialAction::ResolutionUp,
+        ),
+        (
+            [0x62, 0x0a, 0x00, 0x05, 0x03, 0x00, 0x00],
+            SpecialAction::ResolutionDown,
+        ),
+    ];
+    for (reply, special) in cases {
+        let button = RawButton::parse(&reply).expect("parse");
+        assert_eq!(
+            decode_button(reply[1], button),
+            ButtonAction::Special(special),
+            "{reply:02x?}"
+        );
+    }
+}
+
+/// Synthetic. A write leaves the bytes its kind doesn't use alone: `52 08 00 09`
+/// read back as `09 00 fe`, the `fe` from an earlier wheel-down. A DPI slot
+/// that used to be a wheel can carry the same leftovers.
+#[test]
+fn the_dpi_kind_ignores_leftover_bytes() {
     assert_eq!(
-        decode_button(raw(0x7f, [0x01, 0x00, 0x00])),
-        ButtonAction::Unknown
+        decode_button(0x08, raw(0x05, [0x01, 0x00, 0xfe])),
+        ButtonAction::Special(SpecialAction::ResolutionCycleUp)
     );
+    assert_eq!(
+        decode_button(0x0e, raw(0x05, [0x03, 0x02, 0x00])),
+        ButtonAction::Special(SpecialAction::ResolutionDown)
+    );
+}
+
+/// `00` and `04` were never written.
+#[test]
+fn dpi_codes_never_seen_are_unknown() {
+    for code in [0x00, 0x04, 0xff] {
+        assert_eq!(
+            decode_button(0x00, raw(0x05, [code, 0x00, 0x00])),
+            ButtonAction::Unknown,
+            "code {code:02x}"
+        );
+    }
 }
 
 // -------------------------------------------------------------- encode_button ---
@@ -1925,8 +2098,64 @@ fn a_keycode_neither_table_has_is_rejected() {
     }
 }
 
+/// The configurator's own wheel writes, M5 8K 2026-12-05: `52 09 00 01 00 02`,
+/// `52 08 00 01 00 fe`, `52 0a 00 01 00 00 fe`, `52 0b 00 01 00 00 02`.
+#[test]
+fn wheel_specials_encode_as_the_mouse_kind() {
+    let cases = [
+        (SpecialAction::WheelUp, [0x00, 0x02, 0x00]),
+        (SpecialAction::WheelDown, [0x00, 0xfe, 0x00]),
+        (SpecialAction::WheelLeft, [0x00, 0x00, 0xfe]),
+        (SpecialAction::WheelRight, [0x00, 0x00, 0x02]),
+    ];
+    for (special, data) in cases {
+        assert_eq!(
+            encode_button(&ButtonAction::Special(special)).expect("a wheel encodes"),
+            raw(0x01, data),
+            "{special:?}"
+        );
+    }
+}
+
+/// `52 01 00 05 01` on the M5 8K; `52 0b 00 05 02` "next dpi" and
+/// `52 0a 00 05 03` "previous dpi" on the M6.
+#[test]
+fn resolution_specials_encode_as_the_dpi_kind() {
+    let cases = [
+        (SpecialAction::ResolutionCycleUp, 0x01),
+        (SpecialAction::ResolutionUp, 0x02),
+        (SpecialAction::ResolutionDown, 0x03),
+    ];
+    for (special, code) in cases {
+        assert_eq!(
+            encode_button(&ButtonAction::Special(special)).expect("a DPI action encodes"),
+            raw(0x05, [code, 0x00, 0x00]),
+            "{special:?}"
+        );
+    }
+}
+
+/// Piper offers every special. These have no code we've seen, so commit has
+/// to refuse them rather than write a guess.
+#[test]
+fn specials_without_a_wire_form_are_rejected() {
+    let cases = [
+        SpecialAction::Unknown,
+        SpecialAction::DoubleClick,
+        SpecialAction::ResolutionCycleDown,
+        SpecialAction::ResolutionAlternate,
+        SpecialAction::ProfileCycleUp,
+        SpecialAction::BatteryLevel,
+    ];
+    for special in cases {
+        let err = encode_button(&ButtonAction::Special(special))
+            .expect_err(&format!("{special:?} has no wire form"));
+        expect_invalid(&err);
+    }
+}
+
 /// `Unknown` means the device told us something we couldn't read, so there is
-/// no honest wire form for it. Macros and specials aren't decoded yet either.
+/// no honest wire form for it. Macros aren't decoded yet either.
 #[test]
 fn actions_the_driver_cannot_express_are_rejected() {
     let cases = [ButtonAction::Unknown, ButtonAction::Macro(Vec::new())];
@@ -1942,10 +2171,16 @@ fn info(bytes: &[u8]) -> BaseInfo {
     BaseInfo::parse(bytes).expect("captured base info parses")
 }
 
-/// One per `OBSERVED_BUTTON_INDICES` slot: right, middle, "g", F1, volume up,
-/// a kind-0 leftover, forward, an unlabelled kind.
-fn eight_buttons() -> Vec<RawButton> {
-    vec![
+/// The M5 8K's `Buttons=` line, in Piper order: left right middle back
+/// forward, wheel up, wheel down, side scroll ×2. Slot map from 2026-12-26.
+const M5_8K_SLOTS: [u8; 9] = [0x00, 0x02, 0x01, 0x03, 0x04, 0x0e, 0x0d, 0x0a, 0x0b];
+
+/// One per `M5_8K_SLOTS` entry, paired with its slot. Synthetic bindings from
+/// captured codes: left, right, middle, "g", F1, volume up, kind 0 with a
+/// leftover on wheel down, forward, kind 9.
+fn nine_buttons() -> Vec<(u8, RawButton)> {
+    let raws = [
+        raw(0x01, [0x01, 0x00, 0x00]),
         raw(0x01, [0x02, 0x00, 0x00]),
         raw(0x01, [0x04, 0x00, 0x00]),
         raw(0x02, [0x00, 0x0a, 0x00]),
@@ -1954,7 +2189,8 @@ fn eight_buttons() -> Vec<RawButton> {
         raw(0x00, [0x0c, 0x6f, 0x00]),
         raw(0x01, [0x10, 0x00, 0x00]),
         raw(0x09, [0x00, 0x00, 0x00]),
-    ]
+    ];
+    M5_8K_SLOTS.into_iter().zip(raws).collect()
 }
 
 fn active(profiles: &[Profile]) -> &Profile {
@@ -1966,7 +2202,7 @@ fn active(profiles: &[Profile]) -> &Profile {
 /// The policy: five profiles, the active one filled, four disabled and empty.
 #[test]
 fn probe_exposes_five_profiles_with_only_the_active_one_filled() {
-    let profiles = profiles(&info(&BASE_INFO_2000HZ), 5, &eight_buttons()).expect("profiles");
+    let profiles = profiles(&info(&BASE_INFO_2000HZ), 5, &nine_buttons()).expect("profiles");
 
     assert_eq!(profiles.len(), 5);
     for (i, profile) in profiles.iter().enumerate() {
@@ -1991,7 +2227,7 @@ fn probe_exposes_five_profiles_with_only_the_active_one_filled() {
 /// Byte 1 of `BASE_INFO_PROFILE_2` is `01`, so the second profile is filled.
 #[test]
 fn the_filled_profile_is_the_one_base_info_names() {
-    let profiles = profiles(&info(&BASE_INFO_PROFILE_2), 5, &eight_buttons()).expect("profiles");
+    let profiles = profiles(&info(&BASE_INFO_PROFILE_2), 5, &nine_buttons()).expect("profiles");
 
     assert_eq!(active(&profiles).index, 1);
     assert!(profiles[0].disabled && !profiles[0].is_active);
@@ -2001,7 +2237,7 @@ fn the_filled_profile_is_the_one_base_info_names() {
 /// Five stages at 1400 1800 2400 3200 5000, stage 3 (index 2) active.
 #[test]
 fn the_active_profile_has_one_resolution_per_stage() {
-    let profiles = profiles(&info(&BASE_INFO_2000HZ), 5, &eight_buttons()).expect("profiles");
+    let profiles = profiles(&info(&BASE_INFO_2000HZ), 5, &nine_buttons()).expect("profiles");
     let profile = active(&profiles);
 
     let dpis: Vec<Dpi> = profile.resolutions.iter().map(|r| r.dpi).collect();
@@ -2023,7 +2259,7 @@ fn the_active_profile_has_one_resolution_per_stage() {
 /// `[16] = 03`: slots 3 and 4 hold copies of 2400 but aren't stages.
 #[test]
 fn only_the_stages_in_use_become_resolutions() {
-    let profiles = profiles(&info(&BASE_INFO_3_STAGES), 3, &eight_buttons()).expect("profiles");
+    let profiles = profiles(&info(&BASE_INFO_3_STAGES), 3, &nine_buttons()).expect("profiles");
 
     let dpis: Vec<Dpi> = active(&profiles)
         .resolutions
@@ -2036,7 +2272,7 @@ fn only_the_stages_in_use_become_resolutions() {
 /// Every resolution offers the full 50..=26000 range in steps of 50.
 #[test]
 fn each_resolution_offers_every_settable_dpi() {
-    let profiles = profiles(&info(&BASE_INFO_2000HZ), 5, &eight_buttons()).expect("profiles");
+    let profiles = profiles(&info(&BASE_INFO_2000HZ), 5, &nine_buttons()).expect("profiles");
 
     for res in &active(&profiles).resolutions {
         assert_eq!(res.dpis.len(), 520);
@@ -2049,8 +2285,8 @@ fn each_resolution_offers_every_settable_dpi() {
 /// Wired rate index: `3_` is 2000 Hz, `2_` is 1000 Hz.
 #[test]
 fn the_report_rate_is_the_wired_index_in_hz() {
-    let at_2000 = profiles(&info(&BASE_INFO_2000HZ), 5, &eight_buttons()).expect("profiles");
-    let at_1000 = profiles(&info(&BASE_INFO_1000HZ), 5, &eight_buttons()).expect("profiles");
+    let at_2000 = profiles(&info(&BASE_INFO_2000HZ), 5, &nine_buttons()).expect("profiles");
+    let at_1000 = profiles(&info(&BASE_INFO_1000HZ), 5, &nine_buttons()).expect("profiles");
 
     assert_eq!(active(&at_2000).report_rate, 2000);
     assert_eq!(active(&at_1000).report_rate, 1000);
@@ -2063,30 +2299,32 @@ fn the_report_rate_is_the_wired_index_in_hz() {
 /// Byte 15: `1e` has angle snap on, `16` (labelled "angle snap -> off") off.
 #[test]
 fn angle_snapping_comes_from_the_sensor_byte() {
-    let on = profiles(&info(&BASE_INFO_DEC05), 5, &eight_buttons()).expect("profiles");
-    let off = profiles(&info(&BASE_INFO_ANGLE_SNAP_OFF), 5, &eight_buttons()).expect("profiles");
+    let on = profiles(&info(&BASE_INFO_DEC05), 5, &nine_buttons()).expect("profiles");
+    let off = profiles(&info(&BASE_INFO_ANGLE_SNAP_OFF), 5, &nine_buttons()).expect("profiles");
 
     assert_eq!(active(&on).angle_snapping, 1);
     assert_eq!(active(&off).angle_snapping, 0);
 }
 
-/// Buttons in `OBSERVED_BUTTON_INDICES` order, decoded, each accepting what
-/// commit will be able to write back: buttons and keys.
+/// Buttons in the order given, decoded, each accepting what commit will be
+/// able to write back: buttons, specials and keys, in `ActionType` order. No
+/// `None` until kind 9 is known to be "disabled".
 #[test]
-fn the_active_profile_has_one_button_per_observed_index() {
-    let profiles = profiles(&info(&BASE_INFO_2000HZ), 5, &eight_buttons()).expect("profiles");
+fn the_active_profile_has_one_button_per_listed_slot() {
+    let profiles = profiles(&info(&BASE_INFO_2000HZ), 5, &nine_buttons()).expect("profiles");
     let buttons = &active(&profiles).buttons;
 
     let actions: Vec<ButtonAction> = buttons.iter().map(|b| b.action.clone()).collect();
     assert_eq!(
         actions,
         vec![
+            ButtonAction::Button(1),
             ButtonAction::Button(2),
             ButtonAction::Button(3),
             ButtonAction::Key(34),
             ButtonAction::Key(59),
             ButtonAction::Key(115),
-            ButtonAction::Unknown,
+            ButtonAction::Special(SpecialAction::WheelDown),
             ButtonAction::Button(5),
             ButtonAction::Unknown,
         ]
@@ -2095,20 +2333,27 @@ fn the_active_profile_has_one_button_per_observed_index() {
         assert_eq!(button.index, i as u32);
         assert_eq!(
             button.action_types,
-            vec![ActionType::Button as u32, ActionType::Key as u32],
+            vec![
+                ActionType::Button as u32,
+                ActionType::Special as u32,
+                ActionType::Key as u32
+            ],
             "button {i}"
         );
     }
 }
+
+/// Name, base info, stage count, buttons.
+type RejectCase<'a> = (&'a str, BaseInfo, usize, &'a [(u8, RawButton)]);
 
 /// Synthetic: values a healthy mouse never sends. An index past a table
 /// would panic later, so probe refuses up front.
 #[test]
 fn profiles_rejects_what_the_tables_cant_hold() {
     let good = info(&BASE_INFO_2000HZ);
-    let buttons = eight_buttons();
+    let buttons = nine_buttons();
 
-    let cases: [(&str, BaseInfo, usize, &[RawButton]); 6] = [
+    let cases: [RejectCase; 5] = [
         (
             "sixth profile",
             BaseInfo {
@@ -2138,7 +2383,6 @@ fn profiles_rejects_what_the_tables_cant_hold() {
             3,
             &buttons,
         ),
-        ("seven buttons", good, 5, &buttons[..7]),
     ];
     for (name, info, count, buttons) in cases {
         let err = profiles(&info, count, buttons).expect_err(name);
@@ -2147,6 +2391,96 @@ fn profiles_rejects_what_the_tables_cant_hold() {
             "{name}: got {err:?}"
         );
     }
+}
+
+// -------------------------------------------------------------- button_slots ---
+
+/// A keychron entry. `buttons: None` leaves the driver section out entirely.
+fn entry_with(buttons: Option<&str>) -> DeviceEntry {
+    let mut driver_sections = std::collections::BTreeMap::new();
+    if let Some(value) = buttons {
+        driver_sections.insert(
+            "keychron".to_owned(),
+            [("Buttons".to_owned(), value.to_owned())].into(),
+        );
+    }
+    DeviceEntry {
+        path: "keychron-test.device".into(),
+        name: "Keychron Test".to_owned(),
+        device_type: crate::types::DeviceType::Mouse,
+        driver: "keychron".to_owned(),
+        matches: vec![],
+        driver_sections,
+    }
+}
+
+fn probe_message(err: Error) -> String {
+    match err {
+        Error::ProbeFailed { driver, message } => {
+            assert_eq!(driver, "keychron");
+            message
+        }
+        other => panic!("expected ProbeFailed, got {other:?}"),
+    }
+}
+
+/// The shipped M5 8K line comes back as written, in Piper order.
+#[test]
+fn button_slots_reads_the_list_in_file_order() {
+    assert_eq!(
+        button_slots(&entry_with(Some("00;02;01;03;04;0e;0d;0a;0b"))).expect("slots"),
+        vec![0x00, 0x02, 0x01, 0x03, 0x04, 0x0e, 0x0d, 0x0a, 0x0b]
+    );
+}
+
+/// `0f` is the last of 16 slots.
+#[test]
+fn button_slots_accepts_the_last_slot() {
+    assert_eq!(
+        button_slots(&entry_with(Some("0f"))).expect("slots"),
+        vec![0x0f]
+    );
+}
+
+/// Every supported Keychron ships a `.device` file, so a missing line is a
+/// packaging bug, not an unlisted mouse.
+#[test]
+fn button_slots_without_a_driver_section_fails_the_probe() {
+    let message = probe_message(button_slots(&entry_with(None)).expect_err("no section"));
+    assert!(message.contains("Buttons"), "{message}");
+}
+
+/// `10` parses as hex but is past the 16-slot table.
+#[test]
+fn button_slots_rejects_a_slot_the_mouse_does_not_have() {
+    let message = probe_message(button_slots(&entry_with(Some("00;10"))).expect_err("no slot 10"));
+    assert!(message.contains("10"), "{message}");
+}
+
+/// The files that ship, read the way probe reads them. The line has to sit in
+/// `[Driver/keychron]`; under `[Device]` the parser keeps it where `get`
+/// never looks.
+#[test]
+fn the_shipped_device_files_list_the_m5_8k_slots() {
+    let db = crate::db::DeviceDb::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
+        .expect("device database");
+    for (product, file) in [(0xd048, "M5 8K"), (0xd028, "Ultra-Link 8K")] {
+        let entry = db
+            .find(BusType::Usb, 0x3434, product)
+            .unwrap_or_else(|| panic!("no .device entry for the {file}"));
+        assert_eq!(
+            button_slots(entry).unwrap_or_else(|err| panic!("{file}: {err}")),
+            vec![0x00, 0x02, 0x01, 0x03, 0x04, 0x0e, 0x0d, 0x0a, 0x0b],
+            "{file}"
+        );
+    }
+}
+
+/// What `get_hex_list` refuses reaches probe as a ProbeFailed, message intact.
+#[test]
+fn button_slots_passes_a_parse_error_through() {
+    let message = probe_message(button_slots(&entry_with(Some("00;zz"))).expect_err("zz"));
+    assert!(message.contains("zz"), "{message}");
 }
 
 // -------------------------------------------------------------------- reload ---
@@ -2160,15 +2494,16 @@ fn button_reply(index: u8, kind: u8, data: [u8; BUTTON_DATA_LEN]) -> Vec<u8> {
     )
 }
 
-/// Synthetic state, built from captured codes, one per observed index in
-/// order: right, middle, "g", F1, volume up, a kind-0 leftover, forward, kind 9.
-const RELOAD_BUTTONS: [(u8, u8, [u8; BUTTON_DATA_LEN]); 8] = [
-    (0x01, 0x01, [0x02, 0x00, 0x00]),
-    (0x02, 0x01, [0x04, 0x00, 0x00]),
+/// `nine_buttons` as the mouse sends them, one reply per `M5_8K_SLOTS` slot
+/// in order: `(slot, kind, data)`.
+const RELOAD_BUTTONS: [(u8, u8, [u8; BUTTON_DATA_LEN]); 9] = [
+    (0x00, 0x01, [0x01, 0x00, 0x00]),
+    (0x02, 0x01, [0x02, 0x00, 0x00]),
+    (0x01, 0x01, [0x04, 0x00, 0x00]),
     (0x03, 0x02, [0x00, 0x0a, 0x00]),
     (0x04, 0x02, [0x00, 0x3a, 0x00]),
-    (0x08, 0x03, [0xe9, 0x00, 0x00]),
-    (0x09, 0x00, [0x0c, 0x6f, 0x00]),
+    (0x0e, 0x03, [0xe9, 0x00, 0x00]),
+    (0x0d, 0x00, [0x0c, 0x6f, 0x00]),
     (0x0a, 0x01, [0x10, 0x00, 0x00]),
     (0x0b, 0x09, [0x00, 0x00, 0x00]),
 ];
@@ -2192,20 +2527,21 @@ fn probed_device() -> (Device, KeychronBackend) {
     );
     device.devnode = Some("/dev/hidraw-fake-keychron".into());
     device.firmware_version = "1.0.4".to_string();
-    device.profiles = profiles(&before, 5, &eight_buttons()).expect("profiles");
+    device.profiles = profiles(&before, 5, &nine_buttons()).expect("profiles");
     let backend = KeychronBackend {
         dialect: Dialect::EightK,
         base_info: before,
+        buttons: M5_8K_SLOTS.to_vec(),
     };
     (device, backend)
 }
 
-/// `TX B3: 06`, then `TX B3: 62 <index>` for each observed index, in order.
+/// `TX B3: 06`, then `TX B3: 62 <index>` for each listed slot, in order.
 #[test]
-fn reload_asks_for_base_info_then_each_observed_button() {
+fn reload_asks_for_base_info_then_each_listed_button() {
     let (mut node, mouse) = fake_mouse();
     let (mut device, mut backend) = probed_device();
-    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 9);
 
     backend.reload(&mut device, &mut node).expect("reload");
 
@@ -2214,7 +2550,7 @@ fn reload_asks_for_base_info_then_each_observed_button() {
         frame(0xb3, &[0x06], LONG_LEN),
         "base info first"
     );
-    for index in [0x01, 0x02, 0x03, 0x04, 0x08, 0x09, 0x0a, 0x0b] {
+    for index in [0x00, 0x02, 0x01, 0x03, 0x04, 0x0e, 0x0d, 0x0a, 0x0b] {
         assert_eq!(
             sent(&mouse),
             frame(0xb3, &[0x62, index], LONG_LEN),
@@ -2229,7 +2565,7 @@ fn reload_asks_for_base_info_then_each_observed_button() {
 fn reload_replaces_the_profiles_with_what_the_mouse_reports() {
     let (mut node, mouse) = fake_mouse();
     let (mut device, mut backend) = probed_device();
-    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 9);
 
     backend.reload(&mut device, &mut node).expect("reload");
 
@@ -2246,12 +2582,13 @@ fn reload_replaces_the_profiles_with_what_the_mouse_reports() {
     assert_eq!(
         actions,
         vec![
+            ButtonAction::Button(1),
             ButtonAction::Button(2),
             ButtonAction::Button(3),
             ButtonAction::Key(34),
             ButtonAction::Key(59),
             ButtonAction::Key(115),
-            ButtonAction::Unknown,
+            ButtonAction::Special(SpecialAction::WheelDown),
             ButtonAction::Button(5),
             ButtonAction::Unknown,
         ]
@@ -2273,7 +2610,7 @@ fn reload_replaces_the_profiles_with_what_the_mouse_reports() {
 fn reload_refreshes_the_cached_base_info() {
     let (mut node, mouse) = fake_mouse();
     let (mut device, mut backend) = probed_device();
-    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 9);
 
     backend.reload(&mut device, &mut node).expect("reload");
 
@@ -2288,7 +2625,7 @@ fn reload_drops_staged_changes() {
     device.profiles[1].report_rate = 500;
     device.profiles[1].is_dirty = true;
     assert!(device.is_dirty(), "precondition: something is staged");
-    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 9);
 
     backend.reload(&mut device, &mut node).expect("reload");
 
@@ -2304,7 +2641,7 @@ fn reload_drops_staged_changes() {
 fn reload_keeps_the_device_identity() {
     let (mut node, mouse) = fake_mouse();
     let (mut device, mut backend) = probed_device();
-    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 9);
 
     backend.reload(&mut device, &mut node).expect("reload");
 
@@ -2321,7 +2658,7 @@ fn reload_keeps_the_device_identity() {
     );
 }
 
-/// The fourth button never answers. All or nothing: the device and the cache
+/// Button 3 (slot `0x03`) never answers. All or nothing: the device and the cache
 /// are exactly as before. `Device` has no `PartialEq`, so compare the `Debug`
 /// output, which covers every field. Slow: waits out the real deadline.
 #[test]
@@ -2334,7 +2671,7 @@ fn a_failed_reload_leaves_the_device_and_cache_untouched() {
 
     let err = backend
         .reload(&mut device, &mut node)
-        .expect_err("button 0x04 is silent");
+        .expect_err("button 0x03 is silent");
 
     assert!(matches!(err, Error::Timeout { .. }), "got {err:?}");
     assert_eq!(format!("{device:?}"), device_before, "device half-updated");
@@ -2361,14 +2698,14 @@ fn reload_talks_in_the_backends_dialect() {
 
 // ------------------------------------------------------------- read_profiles ---
 
-/// `TX B3: 06`, then `TX B3: 62 <index>` per observed index, and nothing more.
+/// `TX B3: 06`, then `TX B3: 62 <index>` per listed slot, and nothing more.
 #[test]
-fn read_profiles_asks_for_base_info_then_each_observed_button() {
+fn read_profiles_asks_for_base_info_then_each_listed_button() {
     let (mut node, mouse) = fake_mouse();
-    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 9);
 
     Keychron::new(&mut node, Dialect::EightK)
-        .read_profiles()
+        .read_profiles(&M5_8K_SLOTS)
         .expect("read");
 
     assert_eq!(
@@ -2376,7 +2713,7 @@ fn read_profiles_asks_for_base_info_then_each_observed_button() {
         frame(0xb3, &[0x06], LONG_LEN),
         "base info first"
     );
-    for index in [0x01, 0x02, 0x03, 0x04, 0x08, 0x09, 0x0a, 0x0b] {
+    for index in [0x00, 0x02, 0x01, 0x03, 0x04, 0x0e, 0x0d, 0x0a, 0x0b] {
         assert_eq!(
             sent(&mouse),
             frame(0xb3, &[0x62, index], LONG_LEN),
@@ -2390,23 +2727,23 @@ fn read_profiles_asks_for_base_info_then_each_observed_button() {
 #[test]
 fn read_profiles_returns_the_base_info_it_read() {
     let (mut node, mouse) = fake_mouse();
-    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 9);
 
     let (base_info, _) = Keychron::new(&mut node, Dialect::EightK)
-        .read_profiles()
+        .read_profiles(&M5_8K_SLOTS)
         .expect("read");
 
     assert_eq!(base_info, info(&BASE_INFO_2000HZ));
 }
 
-/// Profile 1 active at 2000 Hz, five stages, the eight queued buttons decoded.
+/// Profile 1 active at 2000 Hz, five stages, the nine queued buttons decoded.
 #[test]
 fn read_profiles_builds_the_profiles_from_the_replies() {
     let (mut node, mouse) = fake_mouse();
-    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 9);
 
     let (_, profiles) = Keychron::new(&mut node, Dialect::EightK)
-        .read_profiles()
+        .read_profiles(&M5_8K_SLOTS)
         .expect("read");
 
     assert_eq!(profiles.len(), 5);
@@ -2422,12 +2759,13 @@ fn read_profiles_builds_the_profiles_from_the_replies() {
     assert_eq!(
         actions,
         vec![
+            ButtonAction::Button(1),
             ButtonAction::Button(2),
             ButtonAction::Button(3),
             ButtonAction::Key(34),
             ButtonAction::Key(59),
             ButtonAction::Key(115),
-            ButtonAction::Unknown,
+            ButtonAction::Special(SpecialAction::WheelDown),
             ButtonAction::Button(5),
             ButtonAction::Unknown,
         ]
@@ -2439,10 +2777,10 @@ fn read_profiles_builds_the_profiles_from_the_replies() {
 #[test]
 fn read_profiles_takes_the_stage_count_from_byte_16() {
     let (mut node, mouse) = fake_mouse();
-    queue_mouse_state(&mouse, &BASE_INFO_3_STAGES, 8);
+    queue_mouse_state(&mouse, &BASE_INFO_3_STAGES, 9);
 
     let (_, profiles) = Keychron::new(&mut node, Dialect::EightK)
-        .read_profiles()
+        .read_profiles(&M5_8K_SLOTS)
         .expect("read");
 
     let dpis: Vec<Dpi> = active(&profiles)
@@ -2453,7 +2791,7 @@ fn read_profiles_takes_the_stage_count_from_byte_16() {
     assert_eq!(dpis, [1400, 1800, 2400].map(Dpi::Single).to_vec());
 }
 
-/// Button `0x04` never answers: the whole read fails, no partial result.
+/// Slot `0x03` never answers: the whole read fails, no partial result.
 /// Slow: waits out the real deadline.
 #[test]
 fn a_silent_button_fails_read_profiles() {
@@ -2461,8 +2799,8 @@ fn a_silent_button_fails_read_profiles() {
     queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 3);
 
     let err = Keychron::new(&mut node, Dialect::EightK)
-        .read_profiles()
-        .expect_err("button 0x04 is silent");
+        .read_profiles(&M5_8K_SLOTS)
+        .expect_err("button 0x03 is silent");
 
     assert!(matches!(err, Error::Timeout { .. }), "got {err:?}");
 }
@@ -2473,13 +2811,13 @@ fn ack(opcode: u8) -> Vec<u8> {
     frame(0xb6, &[0xe4, 0x00, opcode], SHORT_LEN)
 }
 
-/// `TX B5: 0e 00 05`, then the reload: `B3 06` and `B3 62 <index>` ×8.
+/// `TX B5: 0e 00 05`, then the reload: `B3 06` and `B3 62 <index>` ×9.
 #[test]
 fn backend_switch_sends_the_switch_then_reloads() {
     let (mut node, mouse) = fake_mouse();
     let (mut device, mut backend) = probed_device();
     reply(&mouse, &ack(0x0e));
-    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 9);
 
     backend
         .set_active_profile(&mut device, &mut node, 0)
@@ -2495,7 +2833,7 @@ fn backend_switch_sends_the_switch_then_reloads() {
         frame(0xb3, &[0x06], LONG_LEN),
         "then base info"
     );
-    for index in [0x01, 0x02, 0x03, 0x04, 0x08, 0x09, 0x0a, 0x0b] {
+    for index in [0x00, 0x02, 0x01, 0x03, 0x04, 0x0e, 0x0d, 0x0a, 0x0b] {
         assert_eq!(
             sent(&mouse),
             frame(0xb3, &[0x62, index], LONG_LEN),
@@ -2511,7 +2849,7 @@ fn backend_switch_fills_the_new_profile() {
     let (mut node, mouse) = fake_mouse();
     let (mut device, mut backend) = probed_device();
     reply(&mouse, &ack(0x0e));
-    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 9);
 
     backend
         .set_active_profile(&mut device, &mut node, 0)
@@ -2595,10 +2933,11 @@ fn read_device() -> (Device, KeychronBackend) {
         "Keychron M5 8K",
         "keychron",
     );
-    device.profiles = profiles(&now, 5, &eight_buttons()).expect("profiles");
+    device.profiles = profiles(&now, 5, &nine_buttons()).expect("profiles");
     let backend = KeychronBackend {
         dialect: Dialect::EightK,
         base_info: now,
+        buttons: M5_8K_SLOTS.to_vec(),
     };
     (device, backend)
 }
@@ -2615,13 +2954,13 @@ fn commit_with_nothing_staged_sends_nothing() {
     assert_nothing_sent(&mouse);
 }
 
-/// Device button 6 is wire slot `0x0a` (`OBSERVED_BUTTON_INDICES[6]`).
-/// Back is mask `08`: `TX B3: 52 0a 00 01 08 00 00`.
+/// Piper button 2 (middle) is slot `0x01`, not `0x02`: the list, not the
+/// position, picks the slot. Back is mask `08`: `TX B3: 52 01 00 01 08 00 00`.
 #[test]
-fn a_changed_button_is_written_to_its_observed_slot() {
+fn a_changed_button_is_written_to_its_listed_slot() {
     let (mut node, mouse) = fake_mouse();
     let (mut device, mut backend) = read_device();
-    device.profiles[0].buttons[6]
+    device.profiles[0].buttons[2]
         .set_action(ButtonAction::Button(4))
         .expect("stage");
     reply(&mouse, &ack(0x52));
@@ -2630,7 +2969,7 @@ fn a_changed_button_is_written_to_its_observed_slot() {
 
     assert_eq!(
         sent(&mouse),
-        frame(0xb3, &[0x52, 0x0a, 0x00, 0x01, 0x08, 0x00, 0x00], LONG_LEN)
+        frame(0xb3, &[0x52, 0x01, 0x00, 0x01, 0x08, 0x00, 0x00], LONG_LEN)
     );
     assert_nothing_sent(&mouse);
     assert!(
@@ -2676,10 +3015,11 @@ fn read_three_stage_device() -> (Device, KeychronBackend) {
         "Keychron M5 8K",
         "keychron",
     );
-    device.profiles = profiles(&now, 3, &eight_buttons()).expect("profiles");
+    device.profiles = profiles(&now, 3, &nine_buttons()).expect("profiles");
     let backend = KeychronBackend {
         dialect: Dialect::EightK,
         base_info: now,
+        buttons: M5_8K_SLOTS.to_vec(),
     };
     (device, backend)
 }

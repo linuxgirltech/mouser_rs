@@ -40,7 +40,9 @@ use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult};
 use crate::error::{Error, Result};
 use crate::hid::HidrawDevice;
 use crate::types::ButtonAction;
-use crate::{ActionType, Button, Device, Dpi, ModelId, Resolution, hid_usage};
+use crate::{
+    ActionType, Button, Device, DeviceEntry, Dpi, ModelId, Resolution, SpecialAction, hid_usage,
+};
 
 // ------------------------------------------------------------- identifying ---
 
@@ -226,11 +228,6 @@ pub const NUM_RESOLUTIONS: usize = 5;
 /// No lighting on the M5.
 pub const NUM_LEDS: usize = 0;
 
-/// Indices the configurator read or wrote. Walking [`OP_GET_BUTTON`] doesn't
-/// find the real set: every index `0x00..=0x0f` answers. Known: `03` is the
-/// back side button, `04` the front one.
-pub const OBSERVED_BUTTON_INDICES: [u8; 8] = [0x01, 0x02, 0x03, 0x04, 0x08, 0x09, 0x0a, 0x0b];
-
 /// Factory default. The data bytes are ignored and survive a reset.
 pub const BUTTON_KIND_DEFAULT: u8 = 0x00;
 /// Data byte 0 is a HID button bitmask (`02` right, `04` middle, `08` back,
@@ -252,6 +249,79 @@ pub const BUTTON_DATA: usize = 4;
 pub const BUTTON_DATA_LEN: usize = 3;
 
 pub const NUM_BUTTON_SLOTS: u8 = 16;
+
+/// What a slot does at kind 0, from the M5 8K slot map (2026-12-26).
+/// Aliases (05/06 = 0a/0b, 08/09 = 0d/0e) and the dead slots (07, 0c, 0f)
+/// aren't listed; no `Buttons=` names them.
+pub const DEFAULT_ACTIONS: [(u8, ButtonAction); 9] = [
+    (0x00, ButtonAction::Button(1)),
+    (0x01, ButtonAction::Button(3)),
+    (0x02, ButtonAction::Button(2)),
+    (0x03, ButtonAction::Button(4)),
+    (0x04, ButtonAction::Button(5)),
+    (0x0e, ButtonAction::Special(SpecialAction::WheelUp)),
+    (0x0d, ButtonAction::Special(SpecialAction::WheelDown)),
+    (0x0a, ButtonAction::Special(SpecialAction::WheelLeft)),
+    (0x0b, ButtonAction::Special(SpecialAction::WheelRight)),
+];
+
+/// DPI actions. Data byte 0: 01 cycle, 02 next, 03 previous.
+pub const BUTTON_KIND_DPI: u8 = 0x05;
+
+/// Specials with a known wire form. Wheel bytes are signed, + up/right, as the
+/// M5 8K's own wheel slots hold them. DPI: 01 pressed on the M5 8K (stages
+/// wrapped 4 -> 0), 02 / 03 labelled next / previous on the M6.
+pub const SPECIAL_CODES: [(SpecialAction, RawButton); 7] = [
+    (
+        SpecialAction::WheelUp,
+        RawButton {
+            kind: BUTTON_KIND_MOUSE,
+            data: [0x00, 0x02, 0x00],
+        },
+    ),
+    (
+        SpecialAction::WheelDown,
+        RawButton {
+            kind: BUTTON_KIND_MOUSE,
+            data: [0x00, 0xfe, 0x00],
+        },
+    ),
+    (
+        SpecialAction::WheelLeft,
+        RawButton {
+            kind: BUTTON_KIND_MOUSE,
+            data: [0x00, 0x00, 0xfe],
+        },
+    ),
+    (
+        SpecialAction::WheelRight,
+        RawButton {
+            kind: BUTTON_KIND_MOUSE,
+            data: [0x00, 0x00, 0x02],
+        },
+    ),
+    (
+        SpecialAction::ResolutionCycleUp,
+        RawButton {
+            kind: BUTTON_KIND_DPI,
+            data: [0x01, 0x00, 0x00],
+        },
+    ),
+    (
+        SpecialAction::ResolutionUp,
+        RawButton {
+            kind: BUTTON_KIND_DPI,
+            data: [0x02, 0x00, 0x00],
+        },
+    ),
+    (
+        SpecialAction::ResolutionDown,
+        RawButton {
+            kind: BUTTON_KIND_DPI,
+            data: [0x03, 0x00, 0x00],
+        },
+    ),
+];
 
 /// Indexed by wire value. Goes to 8000 Hz, so nothing shared should assume 1000
 /// is the max. A dialect takes the first [`DialectSpec::rate_count`].
@@ -631,11 +701,26 @@ impl RawButton {
 
 /// What a button code means. Anything not decoded yet is `Unknown`, including
 /// kind 0: its data is whatever was last written, not the factory default.
-pub fn decode_button(raw: RawButton) -> ButtonAction {
+pub fn decode_button(slot: u8, raw: RawButton) -> ButtonAction {
     match (raw.kind, raw.data) {
+        (BUTTON_KIND_DEFAULT, _) => DEFAULT_ACTIONS
+            .iter()
+            .find(|(s, _)| *s == slot)
+            .map(|(_, action)| action.clone())
+            .unwrap_or(ButtonAction::Unknown),
         (BUTTON_KIND_MOUSE, [mask, _, _]) if mask.count_ones() == 1 => {
             ButtonAction::Button(mask.trailing_zeros() + 1)
         }
+        (BUTTON_KIND_MOUSE, [0x00, _, _]) => SPECIAL_CODES
+            .iter()
+            .find(|(_, code)| code == &raw)
+            .map(|(special, _)| ButtonAction::Special(*special))
+            .unwrap_or(ButtonAction::Unknown),
+        (BUTTON_KIND_DPI, [code, _, _]) => SPECIAL_CODES
+            .iter()
+            .find(|(_, entry)| entry.kind == BUTTON_KIND_DPI && entry.data[0] == code)
+            .map(|(special, _)| ButtonAction::Special(*special))
+            .unwrap_or(ButtonAction::Unknown),
         (BUTTON_KIND_KEY, [0x00, usage, _]) => hid_usage::keycode_from_keyboard(usage)
             .map(ButtonAction::Key)
             .unwrap_or(ButtonAction::Unknown),
@@ -685,6 +770,11 @@ pub fn encode_button(action: &ButtonAction) -> Result<RawButton> {
                 )),
             }
         }
+        ButtonAction::Special(s) => SPECIAL_CODES
+            .iter()
+            .find(|(special, _)| special == s)
+            .map(|(_, raw)| *raw)
+            .ok_or_else(|| Error::invalid("key", format!("keycode {s:?} not in SPECIAL_CODES"))),
         _ => Err(Error::invalid(
             "button",
             format!("{action:?} has no wire form on this mouse"),
@@ -692,11 +782,33 @@ pub fn encode_button(action: &ButtonAction) -> Result<RawButton> {
     }
 }
 
+fn button_slots(entry: &DeviceEntry) -> Result<Vec<u8>> {
+    let failed = |message: String| Error::ProbeFailed {
+        driver: "keychron".to_owned(),
+        message,
+    };
+    let parsed = entry
+        .get_hex_list("Buttons")
+        .ok_or_else(|| failed("Buttons missing".to_owned()))?;
+    let slots = parsed.map_err(failed)?;
+    if let Some(bad) = slots.iter().find(|&&s| s >= NUM_BUTTON_SLOTS) {
+        return Err(failed(format!(
+            "Buttons: {bad:02x} isn't a slot (00..={:02x}",
+            NUM_BUTTON_SLOTS - 1
+        )));
+    }
+    Ok(slots)
+}
+
 /// The five profiles probe and reload expose. Only the active one can be read,
 /// so it alone is filled; the other four are disabled and empty until switched
 /// to. `buttons` is in [`OBSERVED_BUTTON_INDICES`] order. Pure, so tests can
 /// feed captured replies.
-pub fn profiles(info: &BaseInfo, dpi_count: usize, buttons: &[RawButton]) -> Result<Vec<Profile>> {
+pub fn profiles(
+    info: &BaseInfo,
+    dpi_count: usize,
+    buttons: &[(u8, RawButton)],
+) -> Result<Vec<Profile>> {
     if usize::from(info.active_profile) >= NUM_PROFILES {
         return Err(Error::invalid(
             "active profile",
@@ -725,16 +837,6 @@ pub fn profiles(info: &BaseInfo, dpi_count: usize, buttons: &[RawButton]) -> Res
             format!("{} is not in {dpi_count}", info.active_dpi),
         ));
     }
-    if buttons.len() != OBSERVED_BUTTON_INDICES.len() {
-        return Err(Error::invalid(
-            "button",
-            format!(
-                "button count {} doesn't match {}",
-                buttons.len(),
-                OBSERVED_BUTTON_INDICES.len()
-            ),
-        ));
-    }
     let mut profile = Profile::new(u32::from(info.active_profile));
     profile.is_active = true;
     profile.report_rate = REPORT_RATES[usize::from(info.polling_wired)];
@@ -757,12 +859,13 @@ pub fn profiles(info: &BaseInfo, dpi_count: usize, buttons: &[RawButton]) -> Res
         res.is_default = i == usize::from(info.active_dpi);
         profile.resolutions.push(res);
     }
-    let action_types = [ActionType::Button, ActionType::Key]
+    let action_types = [ActionType::Button, ActionType::Special, ActionType::Key]
         .map(|t| t as u32)
         .to_vec();
     for (i, &raw) in buttons.iter().enumerate() {
         let mut button = Button::new(i as u32, action_types.clone());
-        button.action = decode_button(raw);
+        let (slot, raw) = raw;
+        button.action = decode_button(slot, raw);
         profile.buttons.push(button);
     }
     profiles[usize::from(info.active_profile)] = profile;
@@ -1009,14 +1112,14 @@ impl<'a> Keychron<'a> {
 
     /// Base info, every observed button, and the profiles built from them.
     /// Probe and reload both start here.
-    pub fn read_profiles(&mut self) -> Result<(BaseInfo, Vec<Profile>)> {
+    pub fn read_profiles(&mut self, slots: &[u8]) -> Result<(BaseInfo, Vec<Profile>)> {
         let request = Request::new(Channel::Long, OP_GET_BASE_INFO, &[])?;
         let raw = self.request(&request)?;
         let base_info = BaseInfo::parse(&raw)?;
         let stage_count = usize::from(raw[INFO_DPI_COUNT]);
-        let buttons = OBSERVED_BUTTON_INDICES
+        let buttons = slots
             .iter()
-            .map(|&i| self.button(i))
+            .map(|&i| self.button(i).map(|raw| (i, raw)))
             .collect::<Result<Vec<_>>>()?;
         let all_profiles = self::profiles(&base_info, stage_count, &buttons)?;
 
@@ -1035,6 +1138,7 @@ impl Driver for KeychronDriver {
     /// Reads real state, unlike c18. Only the active profile can be read, so the
     /// other four come back disabled; see [`profiles`].
     fn probe(&self, ctx: ProbeContext<'_>) -> Result<ProbeResult> {
+        let slots = button_slots(ctx.entry)?;
         let Some(dialect) = Keychron::speaks_keychron(ctx.hidraw)? else {
             return Err(Error::ProbeFailed {
                 driver: self.id().to_owned(),
@@ -1043,7 +1147,7 @@ impl Driver for KeychronDriver {
         };
 
         let mut mouse = Keychron::new(ctx.hidraw, dialect);
-        let (base_info, profiles) = mouse.read_profiles()?;
+        let (base_info, profiles) = mouse.read_profiles(&slots)?;
 
         let info = ctx.hidraw.info();
         let mut device = Device::new(
@@ -1055,7 +1159,11 @@ impl Driver for KeychronDriver {
         device.devnode = Some(ctx.hidraw.path().to_path_buf());
         device.profiles = profiles;
 
-        let backend = KeychronBackend { dialect, base_info };
+        let backend = KeychronBackend {
+            dialect,
+            base_info,
+            buttons: slots,
+        };
         Ok(ProbeResult {
             device,
             backend: Box::new(backend),
@@ -1068,6 +1176,7 @@ impl Driver for KeychronDriver {
 pub struct KeychronBackend {
     pub dialect: Dialect,
     pub base_info: BaseInfo,
+    pub buttons: Vec<u8>,
 }
 
 impl DeviceBackend for KeychronBackend {
@@ -1123,7 +1232,7 @@ impl DeviceBackend for KeychronBackend {
         let buttons = profile
             .buttons
             .iter()
-            .zip(OBSERVED_BUTTON_INDICES)
+            .zip(self.buttons.iter().copied())
             .filter(|(button, _)| button.is_dirty)
             .map(|(button, index)| encode_button(&button.action).map(|raw| (index, raw)))
             .collect::<Result<Vec<_>>>()?;
@@ -1164,7 +1273,7 @@ impl DeviceBackend for KeychronBackend {
         hidraw: &mut HidrawDevice,
     ) -> Result<()> {
         let mut mouse = Keychron::new(hidraw, self.dialect);
-        let (base_info, new_profiles) = mouse.read_profiles()?;
+        let (base_info, new_profiles) = mouse.read_profiles(&self.buttons)?;
         device.profiles = new_profiles;
         self.base_info = base_info;
         Ok(())
