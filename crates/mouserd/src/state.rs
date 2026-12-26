@@ -80,7 +80,6 @@ impl<D> State<D> {
             .collect()
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "only tests use it so far"))]
     pub fn get(&self, id: &str) -> Option<&Registration<D>> {
         BTreeMap::get(&self.devices, id)
     }

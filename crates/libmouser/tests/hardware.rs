@@ -1850,6 +1850,26 @@ fn add_receiver_finds_a_mx_master_3s_that_has_dozed_off() {
 }
 
 #[test]
+#[ignore = "requires an MX Master 3S on a Bolt receiver, switched off"]
+fn add_receiver_leaves_a_switched_off_mx_master_3s_waiting() {
+    let _guard = hidpp_lock();
+    let path = bolt_receiver_path();
+    let mut ctx =
+        Context::with_data_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices")).unwrap();
+    let added = ctx.add_receiver(&path).expect("add_receiver");
+    assert!(added.is_empty(), "it answered: switch it off first");
+
+    let waiting = ctx.take_waiting();
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert_eq!(waiting[0].path, path);
+    assert!(waiting[0].slot.is_some(), "{waiting:?}");
+
+    // Still off, so the retry says the same.
+    let result = ctx.retry(&waiting[0]);
+    assert!(matches!(result, Err(Error::NotLinked(_))), "{result:?}");
+}
+
+#[test]
 #[ignore = "requires an MX Master 3S on a Bolt receiver; don't touch it"]
 fn a_dozing_receiver_device_still_commits_and_reloads() {
     // Someone changes the DPI in a settings app without moving the mouse.

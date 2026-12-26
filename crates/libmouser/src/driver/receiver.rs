@@ -205,11 +205,15 @@ pub fn read_long_register(hidraw: &mut HidrawDevice, register: u8, sub: u8) -> R
 pub fn paired_devices(hidraw: &mut HidrawDevice) -> Result<Vec<Pairing>> {
     let mut found = Vec::new();
     for slot in FIRST_SLOT..=LAST_SLOT {
-        let reply = read_long_register(hidraw, REG_RECEIVER_INFO, BOLT_PAIRING_INFO + slot)?;
-        let pairing = parse_bolt_pairing(slot, &reply)?;
-        found.extend(pairing);
+        found.extend(paired_device(hidraw, slot)?);
     }
     Ok(found)
+}
+
+/// What paired in `slot`, `None` if it's empty
+pub fn paired_device(hidraw: &mut HidrawDevice, slot: u8) -> Result<Option<Pairing>> {
+    let reply = read_long_register(hidraw, REG_RECEIVER_INFO, BOLT_PAIRING_INFO + slot)?;
+    parse_bolt_pairing(slot, &reply)
 }
 
 /// Whether `add_receiver` should have this node. A Bolt shows up as four

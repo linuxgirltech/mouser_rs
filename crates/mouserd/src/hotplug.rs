@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context as _;
 use libmouser::Error;
 use libmouser::ManagedDevice;
+use libmouser::Waiting;
 use libmouser::enumerate::{HidrawNode, HotplugEvent, Monitor};
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
@@ -24,7 +25,7 @@ pub(crate) struct Hotplug {
     // `Option` so it can move into spawn_blocking and come back.
     ctx: Option<libmouser::Context>,
     next_virtual: usize,
-    waiting: Vec<PathBuf>,
+    waiting: Vec<Waiting>,
 }
 
 impl Hotplug {
@@ -63,7 +64,7 @@ impl Hotplug {
     /// Whether anything went.
     async fn removed(&mut self, devnode: &Path) -> bool {
         let gone = self.state.write().await.remove_devnode(devnode);
-        self.waiting.retain(|p| p != devnode);
+        self.waiting.retain(|w| w.path != devnode);
         for reg in &gone {
             if let Err(e) = tree::unexport(self.conn.object_server(), reg).await {
                 tracing::warn!(id = %reg.id, error = %e, "couldn't take down");
@@ -74,33 +75,50 @@ impl Hotplug {
 
     /// Whether anything came up. Err only if the probe panicked.
     async fn added(&mut self, devnode: PathBuf) -> anyhow::Result<bool> {
-        // Enumeration may already have it.
         let known = self
             .state
             .read()
             .await
             .iter()
             .any(|r| r.devnode.as_deref() == Some(devnode.as_path()));
+        let node = Waiting {
+            path: devnode,
+            slot: None,
+        };
         if known {
-            self.waiting.retain(|p| p != &devnode);
+            self.waiting.retain(|w| w != &node);
             return Ok(false);
         }
+        self.probe(node).await
+    }
 
+    /// Whether this exact node or slot is on the bus
+    async fn registered(&self, waiting: &Waiting) -> bool {
+        let id = names::device_id(Some(&waiting.path), waiting.slot, 0);
+        self.state.read().await.get(&id).is_some()
+    }
+
+    /// As `added`, for one node or slot
+    async fn probe(&mut self, node: Waiting) -> anyhow::Result<bool> {
+        if self.registered(&node).await {
+            self.waiting.retain(|w| w != &node);
+            return Ok(false);
+        }
         let mut ctx = self.ctx.take().expect("ctx is put back after every probe");
-        let (mut ctx, result, path) = tokio::task::spawn_blocking(move || {
-            let result = ctx.add_node(&devnode);
-            (ctx, result, devnode)
+        let (mut ctx, result, node) = tokio::task::spawn_blocking(move || {
+            let result = ctx.retry(&node);
+            (ctx, result, node)
         })
         .await
         .context("probe panicked")?;
         if !matches!(result, Err(Error::NotLinked(_) | Error::Timeout { .. })) {
-            self.waiting.retain(|p| p != &path);
+            self.waiting.retain(|w| w != &node);
         }
-        libmouser::Context::log_probe(&path, result);
+        libmouser::Context::log_probe(&node.path, result);
         let devices = ctx.take_devices();
-        for path in ctx.take_waiting() {
-            if !self.waiting.contains(&path) {
-                self.waiting.push(path);
+        for waiting in ctx.take_waiting() {
+            if !self.waiting.contains(&waiting) {
+                self.waiting.push(waiting);
             }
         }
         self.ctx = Some(ctx);
@@ -150,11 +168,12 @@ impl Hotplug {
                 _ = retry.tick(), if !self.waiting.is_empty() => {
                     let mut changed = false;
                     for devnode in self.waiting.clone() {
-                        changed |= self.added(devnode).await?;
+                        changed |= self.probe(devnode).await?;
                     }
                     if changed {
                         self.devices_changed().await;
                     }
+                    retry.reset();
                 }
             }
         }
