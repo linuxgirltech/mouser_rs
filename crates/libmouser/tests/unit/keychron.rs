@@ -1802,8 +1802,8 @@ fn a_consumer_kind_is_the_consumer_key() {
 /// Kind 0 is what the slot does, whatever its data. The replies are the M5 8K's
 /// before-table from the slot map (2026-12-26): every slot kind 0, data left
 /// over from earlier remaps. Slot 01 holds the left-click mask but is middle;
-/// 04 holds "g" but is forward; 0a holds scroll left but is right. 0a is the
-/// thumb wheel rolled up, checked by hand the same day.
+/// 04 holds "g" but is forward. 0a is the thumb wheel rolled up, which scrolls
+/// left; checked by hand the same day.
 #[test]
 fn the_default_kind_is_what_the_slot_does() {
     let cases = [
@@ -1825,12 +1825,12 @@ fn the_default_kind_is_what_the_slot_does() {
         (
             0x0a,
             [0x00, 0x00, 0xfe],
-            ButtonAction::Special(SpecialAction::WheelRight),
+            ButtonAction::Special(SpecialAction::WheelLeft),
         ),
         (
             0x0b,
             [0x00, 0x00, 0x02],
-            ButtonAction::Special(SpecialAction::WheelLeft),
+            ButtonAction::Special(SpecialAction::WheelRight),
         ),
     ];
     for (slot, data, action) in cases {
@@ -1880,6 +1880,117 @@ fn unlabelled_kinds_are_unknown() {
         decode_button(0x00, raw(0x7f, [0x01, 0x00, 0x00])),
         ButtonAction::Unknown
     );
+}
+
+/// Mouse kind with no button bit: byte 1 is the vertical wheel, byte 2 the
+/// horizontal, signed, + up/right. Replies from the M5 8K, 2026-12-05. The last
+/// two put the thumb wheel's slots on the vertical axis, so it's the code that
+/// counts, not the slot.
+#[test]
+fn a_mouse_kind_with_wheel_bytes_is_that_wheel() {
+    let cases = [
+        (
+            [0x62, 0x09, 0x00, 0x01, 0x00, 0x02, 0x00],
+            SpecialAction::WheelUp,
+        ),
+        (
+            [0x62, 0x08, 0x00, 0x01, 0x00, 0xfe, 0x00],
+            SpecialAction::WheelDown,
+        ),
+        (
+            [0x62, 0x0a, 0x00, 0x01, 0x00, 0x00, 0xfe],
+            SpecialAction::WheelLeft,
+        ),
+        (
+            [0x62, 0x0b, 0x00, 0x01, 0x00, 0x00, 0x02],
+            SpecialAction::WheelRight,
+        ),
+        (
+            [0x62, 0x0a, 0x00, 0x01, 0x00, 0xfe, 0x00],
+            SpecialAction::WheelDown,
+        ),
+        (
+            [0x62, 0x0b, 0x00, 0x01, 0x00, 0x02, 0x00],
+            SpecialAction::WheelUp,
+        ),
+    ];
+    for (reply, special) in cases {
+        let button = RawButton::parse(&reply).expect("parse");
+        assert_eq!(
+            decode_button(reply[1], button),
+            ButtonAction::Special(special),
+            "{reply:02x?}"
+        );
+    }
+}
+
+/// Synthetic. Only one notch each way was ever written: a step of 1, or both
+/// axes at once, isn't something we've seen the mouse do.
+#[test]
+fn wheel_bytes_never_seen_are_unknown() {
+    for data in [[0x00, 0x01, 0x00], [0x00, 0x00, 0xff], [0x00, 0x02, 0x02]] {
+        assert_eq!(
+            decode_button(0x00, raw(0x01, data)),
+            ButtonAction::Unknown,
+            "{data:02x?}"
+        );
+    }
+}
+
+/// Kind 5, data byte 0. `01` from the M5 8K (2026-12-05): pressed six times,
+/// the stage went 3 4 0 1 2 3, so it wraps. `02` / `03` from the M6 (2026-12-07),
+/// labelled "next dpi" and "previous dpi".
+#[test]
+fn the_dpi_kind_is_a_resolution_special() {
+    let cases = [
+        (
+            [0x62, 0x01, 0x00, 0x05, 0x01, 0x00, 0x00],
+            SpecialAction::ResolutionCycleUp,
+        ),
+        (
+            [0x62, 0x0b, 0x00, 0x05, 0x02, 0x00, 0x00],
+            SpecialAction::ResolutionUp,
+        ),
+        (
+            [0x62, 0x0a, 0x00, 0x05, 0x03, 0x00, 0x00],
+            SpecialAction::ResolutionDown,
+        ),
+    ];
+    for (reply, special) in cases {
+        let button = RawButton::parse(&reply).expect("parse");
+        assert_eq!(
+            decode_button(reply[1], button),
+            ButtonAction::Special(special),
+            "{reply:02x?}"
+        );
+    }
+}
+
+/// Synthetic. A write leaves the bytes its kind doesn't use alone: `52 08 00 09`
+/// read back as `09 00 fe`, the `fe` from an earlier wheel-down. A DPI slot
+/// that used to be a wheel can carry the same leftovers.
+#[test]
+fn the_dpi_kind_ignores_leftover_bytes() {
+    assert_eq!(
+        decode_button(0x08, raw(0x05, [0x01, 0x00, 0xfe])),
+        ButtonAction::Special(SpecialAction::ResolutionCycleUp)
+    );
+    assert_eq!(
+        decode_button(0x0e, raw(0x05, [0x03, 0x02, 0x00])),
+        ButtonAction::Special(SpecialAction::ResolutionDown)
+    );
+}
+
+/// `00` and `04` were never written.
+#[test]
+fn dpi_codes_never_seen_are_unknown() {
+    for code in [0x00, 0x04, 0xff] {
+        assert_eq!(
+            decode_button(0x00, raw(0x05, [code, 0x00, 0x00])),
+            ButtonAction::Unknown,
+            "code {code:02x}"
+        );
+    }
 }
 
 // -------------------------------------------------------------- encode_button ---
@@ -1987,8 +2098,64 @@ fn a_keycode_neither_table_has_is_rejected() {
     }
 }
 
+/// The configurator's own wheel writes, M5 8K 2026-12-05: `52 09 00 01 00 02`,
+/// `52 08 00 01 00 fe`, `52 0a 00 01 00 00 fe`, `52 0b 00 01 00 00 02`.
+#[test]
+fn wheel_specials_encode_as_the_mouse_kind() {
+    let cases = [
+        (SpecialAction::WheelUp, [0x00, 0x02, 0x00]),
+        (SpecialAction::WheelDown, [0x00, 0xfe, 0x00]),
+        (SpecialAction::WheelLeft, [0x00, 0x00, 0xfe]),
+        (SpecialAction::WheelRight, [0x00, 0x00, 0x02]),
+    ];
+    for (special, data) in cases {
+        assert_eq!(
+            encode_button(&ButtonAction::Special(special)).expect("a wheel encodes"),
+            raw(0x01, data),
+            "{special:?}"
+        );
+    }
+}
+
+/// `52 01 00 05 01` on the M5 8K; `52 0b 00 05 02` "next dpi" and
+/// `52 0a 00 05 03` "previous dpi" on the M6.
+#[test]
+fn resolution_specials_encode_as_the_dpi_kind() {
+    let cases = [
+        (SpecialAction::ResolutionCycleUp, 0x01),
+        (SpecialAction::ResolutionUp, 0x02),
+        (SpecialAction::ResolutionDown, 0x03),
+    ];
+    for (special, code) in cases {
+        assert_eq!(
+            encode_button(&ButtonAction::Special(special)).expect("a DPI action encodes"),
+            raw(0x05, [code, 0x00, 0x00]),
+            "{special:?}"
+        );
+    }
+}
+
+/// Piper offers every special. These have no code we've seen, so commit has
+/// to refuse them rather than write a guess.
+#[test]
+fn specials_without_a_wire_form_are_rejected() {
+    let cases = [
+        SpecialAction::Unknown,
+        SpecialAction::DoubleClick,
+        SpecialAction::ResolutionCycleDown,
+        SpecialAction::ResolutionAlternate,
+        SpecialAction::ProfileCycleUp,
+        SpecialAction::BatteryLevel,
+    ];
+    for special in cases {
+        let err = encode_button(&ButtonAction::Special(special))
+            .expect_err(&format!("{special:?} has no wire form"));
+        expect_invalid(&err);
+    }
+}
+
 /// `Unknown` means the device told us something we couldn't read, so there is
-/// no honest wire form for it. Macros and specials aren't decoded yet either.
+/// no honest wire form for it. Macros aren't decoded yet either.
 #[test]
 fn actions_the_driver_cannot_express_are_rejected() {
     let cases = [ButtonAction::Unknown, ButtonAction::Macro(Vec::new())];
@@ -2140,7 +2307,8 @@ fn angle_snapping_comes_from_the_sensor_byte() {
 }
 
 /// Buttons in the order given, decoded, each accepting what commit will be
-/// able to write back: buttons and keys.
+/// able to write back: buttons, specials and keys, in `ActionType` order. No
+/// `None` until kind 9 is known to be "disabled".
 #[test]
 fn the_active_profile_has_one_button_per_listed_slot() {
     let profiles = profiles(&info(&BASE_INFO_2000HZ), 5, &nine_buttons()).expect("profiles");
@@ -2165,7 +2333,11 @@ fn the_active_profile_has_one_button_per_listed_slot() {
         assert_eq!(button.index, i as u32);
         assert_eq!(
             button.action_types,
-            vec![ActionType::Button as u32, ActionType::Key as u32],
+            vec![
+                ActionType::Button as u32,
+                ActionType::Special as u32,
+                ActionType::Key as u32
+            ],
             "button {i}"
         );
     }

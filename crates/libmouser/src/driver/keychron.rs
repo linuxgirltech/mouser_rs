@@ -261,8 +261,66 @@ pub const DEFAULT_ACTIONS: [(u8, ButtonAction); 9] = [
     (0x04, ButtonAction::Button(5)),
     (0x0e, ButtonAction::Special(SpecialAction::WheelUp)),
     (0x0d, ButtonAction::Special(SpecialAction::WheelDown)),
-    (0x0a, ButtonAction::Special(SpecialAction::WheelRight)),
-    (0x0b, ButtonAction::Special(SpecialAction::WheelLeft)),
+    (0x0a, ButtonAction::Special(SpecialAction::WheelLeft)),
+    (0x0b, ButtonAction::Special(SpecialAction::WheelRight)),
+];
+
+/// DPI actions. Data byte 0: 01 cycle, 02 next, 03 previous.
+pub const BUTTON_KIND_DPI: u8 = 0x05;
+
+/// Specials with a known wire form. Wheel bytes are signed, + up/right, as the
+/// M5 8K's own wheel slots hold them. DPI: 01 pressed on the M5 8K (stages
+/// wrapped 4 -> 0), 02 / 03 labelled next / previous on the M6.
+pub const SPECIAL_CODES: [(SpecialAction, RawButton); 7] = [
+    (
+        SpecialAction::WheelUp,
+        RawButton {
+            kind: BUTTON_KIND_MOUSE,
+            data: [0x00, 0x02, 0x00],
+        },
+    ),
+    (
+        SpecialAction::WheelDown,
+        RawButton {
+            kind: BUTTON_KIND_MOUSE,
+            data: [0x00, 0xfe, 0x00],
+        },
+    ),
+    (
+        SpecialAction::WheelLeft,
+        RawButton {
+            kind: BUTTON_KIND_MOUSE,
+            data: [0x00, 0x00, 0xfe],
+        },
+    ),
+    (
+        SpecialAction::WheelRight,
+        RawButton {
+            kind: BUTTON_KIND_MOUSE,
+            data: [0x00, 0x00, 0x02],
+        },
+    ),
+    (
+        SpecialAction::ResolutionCycleUp,
+        RawButton {
+            kind: BUTTON_KIND_DPI,
+            data: [0x01, 0x00, 0x00],
+        },
+    ),
+    (
+        SpecialAction::ResolutionUp,
+        RawButton {
+            kind: BUTTON_KIND_DPI,
+            data: [0x02, 0x00, 0x00],
+        },
+    ),
+    (
+        SpecialAction::ResolutionDown,
+        RawButton {
+            kind: BUTTON_KIND_DPI,
+            data: [0x03, 0x00, 0x00],
+        },
+    ),
 ];
 
 /// Indexed by wire value. Goes to 8000 Hz, so nothing shared should assume 1000
@@ -653,6 +711,16 @@ pub fn decode_button(slot: u8, raw: RawButton) -> ButtonAction {
         (BUTTON_KIND_MOUSE, [mask, _, _]) if mask.count_ones() == 1 => {
             ButtonAction::Button(mask.trailing_zeros() + 1)
         }
+        (BUTTON_KIND_MOUSE, [0x00, _, _]) => SPECIAL_CODES
+            .iter()
+            .find(|(_, code)| code == &raw)
+            .map(|(special, _)| ButtonAction::Special(*special))
+            .unwrap_or(ButtonAction::Unknown),
+        (BUTTON_KIND_DPI, [code, _, _]) => SPECIAL_CODES
+            .iter()
+            .find(|(_, entry)| entry.kind == BUTTON_KIND_DPI && entry.data[0] == code)
+            .map(|(special, _)| ButtonAction::Special(*special))
+            .unwrap_or(ButtonAction::Unknown),
         (BUTTON_KIND_KEY, [0x00, usage, _]) => hid_usage::keycode_from_keyboard(usage)
             .map(ButtonAction::Key)
             .unwrap_or(ButtonAction::Unknown),
@@ -702,6 +770,11 @@ pub fn encode_button(action: &ButtonAction) -> Result<RawButton> {
                 )),
             }
         }
+        ButtonAction::Special(s) => SPECIAL_CODES
+            .iter()
+            .find(|(special, _)| special == s)
+            .map(|(_, raw)| *raw)
+            .ok_or_else(|| Error::invalid("key", format!("keycode {s:?} not in SPECIAL_CODES"))),
         _ => Err(Error::invalid(
             "button",
             format!("{action:?} has no wire form on this mouse"),
@@ -786,7 +859,7 @@ pub fn profiles(
         res.is_default = i == usize::from(info.active_dpi);
         profile.resolutions.push(res);
     }
-    let action_types = [ActionType::Button, ActionType::Key]
+    let action_types = [ActionType::Button, ActionType::Special, ActionType::Key]
         .map(|t| t as u32)
         .to_vec();
     for (i, &raw) in buttons.iter().enumerate() {
