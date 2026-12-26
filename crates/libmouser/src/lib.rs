@@ -42,7 +42,7 @@ pub use types::{
 use std::path::{Path, PathBuf};
 
 use crate::descriptor::ReportDescriptor;
-use crate::driver::receiver;
+use crate::driver::receiver::{self, Pairing};
 
 /// A probed device: its configuration, and the backend that writes it.
 pub struct ManagedDevice {
@@ -102,12 +102,18 @@ impl std::fmt::Debug for ManagedDevice {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiting {
+    pub path: PathBuf,
+    pub slot: Option<u8>,
+}
+
 /// Owns the database, the drivers, and every device probed so far.
 pub struct Context {
     db: DeviceDb,
     registry: DriverRegistry,
     devices: Vec<ManagedDevice>,
-    waiting: Vec<PathBuf>,
+    waiting: Vec<Waiting>,
 }
 
 impl Context {
@@ -177,7 +183,7 @@ impl Context {
 
     /// A stand-in entry for hardware the database doesn't list, if a driver
     /// claims it. `product` is the node's own, or a receiver slot's wireless PID.
-    fn unlisted_entry(
+    pub fn unlisted_entry(
         &self,
         hidraw: &mut HidrawDevice,
         slot: Option<u8>,
@@ -205,42 +211,82 @@ impl Context {
         let mut hidraw = HidrawDevice::open(path)?;
         let pairings = receiver::paired_devices(&mut hidraw)?;
         let mut indices = Vec::new();
-        let info = hidraw.info();
-        let (bus, vendor) = (info.bus, info.vendor);
         drop(hidraw);
-        'pairing: for pairing in pairings {
-            let mut slot_hidraw = HidrawDevice::open(path)?;
-            let entry = match self.db.find(bus, vendor, pairing.wpid) {
-                Some(listed) => listed.clone(),
-                None => {
-                    match self.unlisted_entry(&mut slot_hidraw, Some(pairing.slot), pairing.wpid) {
-                        Ok(Some(unlisted)) => unlisted,
-                        Ok(None) | Err(_) => continue 'pairing,
+        for pairing in pairings {
+            let slot = pairing.slot;
+            match self.add_slot(path, pairing) {
+                Ok(index) => indices.extend(index),
+                Err(err) => {
+                    tracing::debug!(node = %&path.display(), slot, %err, "Slot skipped");
+                    if matches!(err, Error::NotLinked(_)) {
+                        self.wait(path, Some(slot));
                     }
-                }
-            };
-            match self
-                .registry
-                .probe(&entry, &mut slot_hidraw, Some(pairing.slot))
-            {
-                Ok(mut result) => {
-                    result.device.devnode = Some(path.to_path_buf());
-                    result.device.model.product = pairing.wpid;
-                    let index = self.devices.len();
-                    self.devices.push(ManagedDevice::from_probe(
-                        result,
-                        slot_hidraw,
-                        Some(pairing.slot),
-                    ));
-                    indices.push(index);
-                }
-                Err(Error::Timeout { .. }) => continue 'pairing,
-                Err(_) => {
-                    continue 'pairing;
                 }
             }
         }
         Ok(indices)
+    }
+
+    pub fn retry(&mut self, waiting: &Waiting) -> Result<Vec<usize>> {
+        let Some(slot) = waiting.slot else {
+            return self.add_node(&waiting.path);
+        };
+        // Read again
+        let mut hidraw = HidrawDevice::open(&waiting.path)?;
+        let Some(pairing) = receiver::paired_device(&mut hidraw, slot)? else {
+            return Ok(Vec::new());
+        };
+        drop(hidraw);
+        Ok(self.add_slot(&waiting.path, pairing)?.into_iter().collect())
+    }
+
+    fn wait(&mut self, path: &Path, slot: Option<u8>) {
+        let waiting = Waiting {
+            path: path.to_path_buf(),
+            slot,
+        };
+        if !self.waiting.contains(&waiting) {
+            self.waiting.push(waiting);
+        }
+    }
+
+    pub fn add_slot(&mut self, path: &Path, pairing: Pairing) -> Result<Option<usize>> {
+        let mut hidraw = HidrawDevice::open(path)?;
+        let slot = Some(pairing.slot);
+        let probed = self
+            .probe_slot(&mut hidraw, pairing)
+            .map_err(|err| match err {
+                // The receiver says it's paired, so silence is a mouse asleep
+                Error::Timeout { .. } => Error::NotLinked(err.to_string()),
+                err => err,
+            })?;
+        let Some(mut result) = probed else {
+            return Ok(None);
+        };
+        result.device.devnode = Some(path.to_path_buf());
+        result.device.model.product = pairing.wpid;
+        let index = self.devices.len();
+        self.devices
+            .push(ManagedDevice::from_probe(result, hidraw, slot));
+        Ok(Some(index))
+    }
+
+    fn probe_slot(
+        &self,
+        hidraw: &mut HidrawDevice,
+        pairing: Pairing,
+    ) -> Result<Option<ProbeResult>> {
+        let slot = Some(pairing.slot);
+        let info = hidraw.info();
+        let (bus, vendor) = (info.bus, info.vendor);
+        let entry = match self.db.find(bus, vendor, pairing.wpid) {
+            Some(listed) => listed.clone(),
+            None => match self.unlisted_entry(hidraw, slot, pairing.wpid)? {
+                Some(unlisted) => unlisted,
+                None => return Ok(None),
+            },
+        };
+        self.registry.probe(&entry, hidraw, slot).map(Some)
     }
 
     /// Probe one node, routed as `probe_all` routes each: a receiver's
@@ -262,8 +308,8 @@ impl Context {
         } else {
             self.add_hidraw(path).map(|index| vec![index])
         };
-        if matches!(result, Err(Error::NotLinked(_))) && !self.waiting.iter().any(|p| p == path) {
-            self.waiting.push(path.to_path_buf());
+        if matches!(result, Err(Error::NotLinked(_))) {
+            self.wait(path, None);
         }
         result
     }
@@ -312,7 +358,7 @@ impl Context {
         std::mem::take(&mut self.devices)
     }
 
-    pub fn take_waiting(&mut self) -> Vec<PathBuf> {
+    pub fn take_waiting(&mut self) -> Vec<Waiting> {
         std::mem::take(&mut self.waiting)
     }
 

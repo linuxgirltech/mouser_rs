@@ -1486,9 +1486,12 @@ impl<'a> Hidpp20<'a> {
                 Err(err @ Error::Hidpp10 { code: 0x09, .. }) => {
                     unreachable += 1;
                     if unreachable == WAKE_UNREACHABLE_PINGS {
-                        return Err(err);
+                        return Err(Error::NotLinked(err.to_string()));
                     }
                     std::thread::sleep(UNREACHABLE_RETRY_INTERVAL);
+                }
+                Err(err @ Error::Hidpp10 { code: 0x04, .. }) => {
+                    return Err(Error::NotLinked(err.to_string()));
                 }
                 Err(err) => return Err(err),
             }

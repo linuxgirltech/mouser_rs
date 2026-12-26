@@ -212,6 +212,13 @@ async fn three_devices(conn: &Connection, state: &SharedState) {
     add_devices(conn.object_server(), state, devices, &mut next).await;
 }
 
+fn waiting(path: &str, slot: Option<u8>) -> Waiting {
+    Waiting {
+        path: path.into(),
+        slot,
+    }
+}
+
 fn node(devnode: &str) -> HidrawNode {
     HidrawNode {
         devnode: devnode.into(),
@@ -255,10 +262,80 @@ async fn unplugging_a_waiting_node_stops_the_retries() {
     let conn = connection().await;
     let state = new_state();
     let mut hotplug = hotplug(&conn, &state).await;
-    hotplug.waiting = ["/dev/hidraw4", "/dev/hidraw5"].map(PathBuf::from).to_vec();
+    hotplug.waiting = vec![waiting("/dev/hidraw4", None), waiting("/dev/hidraw5", None)];
     // Nothing was on the bus for it, so clients have nothing to hear.
     assert!(!hotplug.removed(Path::new("/dev/hidraw4")).await);
-    assert_eq!(hotplug.waiting, [PathBuf::from("/dev/hidraw5")]);
+    assert_eq!(hotplug.waiting, [waiting("/dev/hidraw5", None)]);
+}
+
+#[tokio::test]
+async fn unplugging_a_receiver_drops_every_slot_that_was_waiting() {
+    let conn = connection().await;
+    let state = new_state();
+    let mut hotplug = hotplug(&conn, &state).await;
+    hotplug.waiting = vec![
+        waiting("/dev/hidraw4", Some(1)),
+        waiting("/dev/hidraw5", Some(1)),
+        waiting("/dev/hidraw4", Some(2)),
+    ];
+    hotplug.removed(Path::new("/dev/hidraw4")).await;
+    assert_eq!(hotplug.waiting, [waiting("/dev/hidraw5", Some(1))]);
+}
+
+/// One mouse awake, one asleep, on one receiver: the first being on the bus
+/// must not end the wait for the second.
+#[tokio::test]
+async fn a_slot_is_registered_by_node_and_slot() {
+    let conn = connection().await;
+    let state = new_state();
+    let hotplug = hotplug(&conn, &state).await;
+    three_devices(&conn, &state).await;
+    assert!(hotplug.registered(&waiting("/dev/hidraw19", Some(1))).await);
+    assert!(!hotplug.registered(&waiting("/dev/hidraw19", Some(3))).await);
+    assert!(hotplug.registered(&waiting("/dev/hidraw7", None)).await);
+}
+
+/// Plugged in during startup, so its udev event comes after enumeration
+/// already brought one mouse up and put the other on the list.
+#[tokio::test]
+async fn a_late_event_for_a_receiver_keeps_its_sleeping_slots() {
+    let conn = connection().await;
+    let state = new_state();
+    let mut hotplug = hotplug(&conn, &state).await;
+    three_devices(&conn, &state).await;
+    hotplug.waiting = vec![waiting("/dev/hidraw19", Some(3))];
+    assert!(!hotplug.added("/dev/hidraw19".into()).await.unwrap());
+    assert_eq!(hotplug.waiting, [waiting("/dev/hidraw19", Some(3))]);
+}
+
+#[tokio::test]
+async fn a_waiting_slot_already_registered_is_dropped() {
+    let conn = connection().await;
+    let state = new_state();
+    let mut hotplug = hotplug(&conn, &state).await;
+    three_devices(&conn, &state).await;
+    hotplug.waiting = vec![
+        waiting("/dev/hidraw19", Some(1)),
+        waiting("/dev/hidraw19", Some(3)),
+    ];
+    let slot = waiting("/dev/hidraw19", Some(1));
+    assert!(!hotplug.probe(slot).await.unwrap());
+    assert_eq!(hotplug.waiting, [waiting("/dev/hidraw19", Some(3))]);
+}
+
+/// A slot that fails for good takes only itself off the list.
+#[tokio::test]
+async fn a_waiting_slot_that_fails_another_way_is_dropped_alone() {
+    let conn = connection().await;
+    let state = new_state();
+    let mut hotplug = hotplug(&conn, &state).await;
+    hotplug.waiting = vec![
+        waiting("/nonexistent/hidraw98", Some(1)),
+        waiting("/nonexistent/hidraw98", Some(2)),
+    ];
+    let slot = waiting("/nonexistent/hidraw98", Some(1));
+    assert!(!hotplug.probe(slot).await.unwrap());
+    assert_eq!(hotplug.waiting, [waiting("/nonexistent/hidraw98", Some(2))]);
 }
 
 /// Only a missing link or a timeout is worth another try.
@@ -267,11 +344,12 @@ async fn a_waiting_node_that_fails_another_way_is_dropped() {
     let conn = connection().await;
     let state = new_state();
     let mut hotplug = hotplug(&conn, &state).await;
-    hotplug.waiting = ["/nonexistent/hidraw98", "/nonexistent/hidraw99"]
-        .map(PathBuf::from)
-        .to_vec();
+    hotplug.waiting = vec![
+        waiting("/nonexistent/hidraw98", None),
+        waiting("/nonexistent/hidraw99", None),
+    ];
     assert!(!hotplug.added("/nonexistent/hidraw98".into()).await.unwrap());
-    assert_eq!(hotplug.waiting, [PathBuf::from("/nonexistent/hidraw99")]);
+    assert_eq!(hotplug.waiting, [waiting("/nonexistent/hidraw99", None)]);
 }
 
 /// Plugged in during startup: enumeration put it on the list, then its udev
@@ -282,7 +360,7 @@ async fn a_waiting_node_already_registered_is_dropped() {
     let state = new_state();
     let mut hotplug = hotplug(&conn, &state).await;
     three_devices(&conn, &state).await;
-    hotplug.waiting = vec!["/dev/hidraw7".into()];
+    hotplug.waiting = vec![waiting("/dev/hidraw7", None)];
     assert!(!hotplug.added("/dev/hidraw7".into()).await.unwrap());
     assert!(hotplug.waiting.is_empty());
 }
