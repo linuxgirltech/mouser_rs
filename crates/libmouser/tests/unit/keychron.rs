@@ -1721,6 +1721,8 @@ fn raw_button_parses_the_1k_reply() {
 
 // -------------------------------------------------------------- decode_button ---
 
+/// Only kind 0 looks at the slot. The other decode tests use 00, left, unless
+/// a capture names one.
 fn raw(kind: u8, data: [u8; BUTTON_DATA_LEN]) -> RawButton {
     RawButton { kind, data }
 }
@@ -1733,7 +1735,7 @@ fn a_mouse_kind_single_bit_is_buttons_1_to_5() {
     let cases = [(0x01, 1), (0x02, 2), (0x04, 3), (0x08, 4), (0x10, 5)];
     for (mask, button) in cases {
         assert_eq!(
-            decode_button(raw(0x01, [mask, 0x00, 0x00])),
+            decode_button(0x00, raw(0x01, [mask, 0x00, 0x00])),
             ButtonAction::Button(button),
             "mask {mask:#04x}"
         );
@@ -1744,7 +1746,7 @@ fn a_mouse_kind_single_bit_is_buttons_1_to_5() {
 #[test]
 fn the_captured_forward_reply_decodes_to_button_5() {
     let reply = RawButton::parse(&[0x62, 0x08, 0x00, 0x01, 0x10, 0x00, 0x00]).expect("parse");
-    assert_eq!(decode_button(reply), ButtonAction::Button(5));
+    assert_eq!(decode_button(0x08, reply), ButtonAction::Button(5));
 }
 
 /// Synthetic. No bit, or two at once, isn't one button.
@@ -1752,7 +1754,7 @@ fn the_captured_forward_reply_decodes_to_button_5() {
 fn a_mouse_kind_without_exactly_one_button_bit_is_unknown() {
     for mask in [0x00, 0x03, 0x18] {
         assert_eq!(
-            decode_button(raw(0x01, [mask, 0x00, 0x00])),
+            decode_button(0x00, raw(0x01, [mask, 0x00, 0x00])),
             ButtonAction::Unknown,
             "mask {mask:#04x}"
         );
@@ -1766,7 +1768,7 @@ fn a_key_kind_without_a_modifier_is_that_key() {
     let cases = [(0x0a, 34), (0x3a, 59), (0x48, 119)];
     for (usage, keycode) in cases {
         assert_eq!(
-            decode_button(raw(0x02, [0x00, usage, 0x00])),
+            decode_button(0x00, raw(0x02, [0x00, usage, 0x00])),
             ButtonAction::Key(keycode),
             "usage {usage:#04x}"
         );
@@ -1778,7 +1780,7 @@ fn a_key_kind_without_a_modifier_is_that_key() {
 #[test]
 fn a_key_kind_with_a_modifier_is_unknown_for_now() {
     assert_eq!(
-        decode_button(raw(0x02, [0x02, 0x0a, 0x00])),
+        decode_button(0x00, raw(0x02, [0x02, 0x0a, 0x00])),
         ButtonAction::Unknown
     );
 }
@@ -1788,34 +1790,94 @@ fn a_key_kind_with_a_modifier_is_unknown_for_now() {
 #[test]
 fn a_consumer_kind_is_the_consumer_key() {
     assert_eq!(
-        decode_button(raw(0x03, [0xe9, 0x00, 0x00])),
+        decode_button(0x00, raw(0x03, [0xe9, 0x00, 0x00])),
         ButtonAction::Key(115)
     );
     assert_eq!(
-        decode_button(raw(0x03, [0xea, 0x00, 0x00])),
+        decode_button(0x00, raw(0x03, [0xea, 0x00, 0x00])),
         ButtonAction::Key(114)
     );
 }
 
-/// The live M5 8K read kind 0 on every slot (2026-12-08) with leftovers like
-/// `0c 6f` from earlier remaps. Decoding that data would show stale bindings.
+/// Kind 0 is what the slot does, whatever its data. The replies are the M5 8K's
+/// before-table from the slot map (2026-12-26): every slot kind 0, data left
+/// over from earlier remaps. Slot 01 holds the left-click mask but is middle;
+/// 04 holds "g" but is forward; 0a holds scroll left but is right. 0a is the
+/// thumb wheel rolled up, checked by hand the same day.
 #[test]
-fn the_default_kind_is_unknown_whatever_its_data() {
-    for data in [[0x01, 0x00, 0x00], [0x0c, 0x6f, 0x00], [0x00, 0x00, 0x00]] {
+fn the_default_kind_is_what_the_slot_does() {
+    let cases = [
+        (0x00, [0x00, 0x00, 0x00], ButtonAction::Button(1)),
+        (0x01, [0x01, 0x00, 0x00], ButtonAction::Button(3)),
+        (0x02, [0x02, 0x00, 0x00], ButtonAction::Button(2)),
+        (0x03, [0xff, 0xff, 0xff], ButtonAction::Button(4)),
+        (0x04, [0x00, 0x0a, 0x00], ButtonAction::Button(5)),
+        (
+            0x0e,
+            [0x00, 0x02, 0x00],
+            ButtonAction::Special(SpecialAction::WheelUp),
+        ),
+        (
+            0x0d,
+            [0x00, 0xfe, 0x00],
+            ButtonAction::Special(SpecialAction::WheelDown),
+        ),
+        (
+            0x0a,
+            [0x00, 0x00, 0xfe],
+            ButtonAction::Special(SpecialAction::WheelRight),
+        ),
+        (
+            0x0b,
+            [0x00, 0x00, 0x02],
+            ButtonAction::Special(SpecialAction::WheelLeft),
+        ),
+    ];
+    for (slot, data, action) in cases {
         assert_eq!(
-            decode_button(raw(0x00, data)),
-            ButtonAction::Unknown,
-            "{data:02x?}"
+            decode_button(slot, raw(0x00, data)),
+            action,
+            "slot {slot:02x}"
         );
     }
+}
+
+/// 07 stores data but no control types it; 0c and 0f store nothing. 10 is
+/// past the last slot.
+#[test]
+fn the_default_kind_on_a_slot_with_no_control_is_unknown() {
+    for slot in [0x07, 0x0c, 0x0f, 0x10] {
+        assert_eq!(
+            decode_button(slot, raw(0x00, [0x00, 0x00, 0x00])),
+            ButtonAction::Unknown,
+            "slot {slot:02x}"
+        );
+    }
+}
+
+/// A remapped slot is its code, not its default: left set to forward reads as
+/// forward, wheel up set to "g" as "g".
+#[test]
+fn only_the_default_kind_looks_at_the_slot() {
+    assert_eq!(
+        decode_button(0x00, raw(0x01, [0x10, 0x00, 0x00])),
+        ButtonAction::Button(5)
+    );
+    assert_eq!(
+        decode_button(0x0e, raw(0x02, [0x00, 0x0a, 0x00])),
+        ButtonAction::Key(34)
+    );
 }
 
 /// Kind 9 was seen with no data and no label; `7f` was never seen.
 #[test]
 fn unlabelled_kinds_are_unknown() {
-    assert_eq!(decode_button(raw(0x09, [0x00; 3])), ButtonAction::Unknown);
     assert_eq!(
-        decode_button(raw(0x7f, [0x01, 0x00, 0x00])),
+        decode_button(0x00, raw(0x09, [0x00; 3])),
+        ButtonAction::Unknown
+    );
+    assert_eq!(
+        decode_button(0x00, raw(0x7f, [0x01, 0x00, 0x00])),
         ButtonAction::Unknown
     );
 }
@@ -1946,10 +2008,11 @@ fn info(bytes: &[u8]) -> BaseInfo {
 /// forward, wheel up, wheel down, side scroll ×2. Slot map from 2026-12-26.
 const M5_8K_SLOTS: [u8; 9] = [0x00, 0x02, 0x01, 0x03, 0x04, 0x0e, 0x0d, 0x0a, 0x0b];
 
-/// One per `M5_8K_SLOTS` entry. Synthetic bindings from captured codes: left,
-/// right, middle, "g", F1, volume up, a kind-0 leftover, forward, kind 9.
-fn nine_buttons() -> Vec<RawButton> {
-    vec![
+/// One per `M5_8K_SLOTS` entry, paired with its slot. Synthetic bindings from
+/// captured codes: left, right, middle, "g", F1, volume up, kind 0 with a
+/// leftover on wheel down, forward, kind 9.
+fn nine_buttons() -> Vec<(u8, RawButton)> {
+    let raws = [
         raw(0x01, [0x01, 0x00, 0x00]),
         raw(0x01, [0x02, 0x00, 0x00]),
         raw(0x01, [0x04, 0x00, 0x00]),
@@ -1959,7 +2022,8 @@ fn nine_buttons() -> Vec<RawButton> {
         raw(0x00, [0x0c, 0x6f, 0x00]),
         raw(0x01, [0x10, 0x00, 0x00]),
         raw(0x09, [0x00, 0x00, 0x00]),
-    ]
+    ];
+    M5_8K_SLOTS.into_iter().zip(raws).collect()
 }
 
 fn active(profiles: &[Profile]) -> &Profile {
@@ -2092,7 +2156,7 @@ fn the_active_profile_has_one_button_per_listed_slot() {
             ButtonAction::Key(34),
             ButtonAction::Key(59),
             ButtonAction::Key(115),
-            ButtonAction::Unknown,
+            ButtonAction::Special(SpecialAction::WheelDown),
             ButtonAction::Button(5),
             ButtonAction::Unknown,
         ]
@@ -2107,6 +2171,9 @@ fn the_active_profile_has_one_button_per_listed_slot() {
     }
 }
 
+/// Name, base info, stage count, buttons.
+type RejectCase<'a> = (&'a str, BaseInfo, usize, &'a [(u8, RawButton)]);
+
 /// Synthetic: values a healthy mouse never sends. An index past a table
 /// would panic later, so probe refuses up front.
 #[test]
@@ -2114,7 +2181,7 @@ fn profiles_rejects_what_the_tables_cant_hold() {
     let good = info(&BASE_INFO_2000HZ);
     let buttons = nine_buttons();
 
-    let cases: [(&str, BaseInfo, usize, &[RawButton]); 5] = [
+    let cases: [RejectCase; 5] = [
         (
             "sixth profile",
             BaseInfo {
@@ -2214,8 +2281,7 @@ fn button_slots_without_a_driver_section_fails_the_probe() {
 /// `10` parses as hex but is past the 16-slot table.
 #[test]
 fn button_slots_rejects_a_slot_the_mouse_does_not_have() {
-    let message =
-        probe_message(button_slots(&entry_with(Some("00;10"))).expect_err("no slot 10"));
+    let message = probe_message(button_slots(&entry_with(Some("00;10"))).expect_err("no slot 10"));
     assert!(message.contains("10"), "{message}");
 }
 
@@ -2350,7 +2416,7 @@ fn reload_replaces_the_profiles_with_what_the_mouse_reports() {
             ButtonAction::Key(34),
             ButtonAction::Key(59),
             ButtonAction::Key(115),
-            ButtonAction::Unknown,
+            ButtonAction::Special(SpecialAction::WheelDown),
             ButtonAction::Button(5),
             ButtonAction::Unknown,
         ]
@@ -2498,7 +2564,7 @@ fn read_profiles_returns_the_base_info_it_read() {
     assert_eq!(base_info, info(&BASE_INFO_2000HZ));
 }
 
-/// Profile 1 active at 2000 Hz, five stages, the eight queued buttons decoded.
+/// Profile 1 active at 2000 Hz, five stages, the nine queued buttons decoded.
 #[test]
 fn read_profiles_builds_the_profiles_from_the_replies() {
     let (mut node, mouse) = fake_mouse();
@@ -2527,7 +2593,7 @@ fn read_profiles_builds_the_profiles_from_the_replies() {
             ButtonAction::Key(34),
             ButtonAction::Key(59),
             ButtonAction::Key(115),
-            ButtonAction::Unknown,
+            ButtonAction::Special(SpecialAction::WheelDown),
             ButtonAction::Button(5),
             ButtonAction::Unknown,
         ]

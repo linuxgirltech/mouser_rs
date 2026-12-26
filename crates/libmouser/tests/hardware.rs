@@ -2774,7 +2774,11 @@ fn keychron_probe_claims_the_config_node_and_reads_it() {
         .collect();
     assert_eq!(active_res, vec![u32::from(info.active_dpi)]);
 
-    assert_eq!(profile.buttons.len(), 9, "the Buttons= line in its .device file");
+    assert_eq!(
+        profile.buttons.len(),
+        9,
+        "the Buttons= line in its .device file"
+    );
     for button in &profile.buttons {
         println!("button {}: {:?}", button.index, button.action);
     }
@@ -3046,18 +3050,19 @@ fn keychron_commit_moves_the_active_dpi_stage() {
     assert_eq!(after.dpi[..count], info.dpi[..count], "levels untouched");
 }
 
-/// Device button 2 is the back side button, wire slot `0x03` (from the
-/// `.device` notes). Swapped between Back and Forward, so it's still a
-/// sensible button for the moment it's wrong.
+/// Device button 3 is the back side button: the fourth entry of `Buttons=`,
+/// wire slot `0x03`. Change one and the other has to follow, or commit remaps
+/// one button and the restore puts back another. Swapped between Back and
+/// Forward, so it's still a sensible button for the moment it's wrong.
 #[test]
 #[ignore = "requires the M5 8K; remaps the back button, then restores it"]
 fn keychron_commit_writes_a_button() {
-    const BUTTON: u32 = 2;
+    const BUTTON: u32 = 3;
     const SLOT: u8 = 0x03;
     let _lock = keychron_lock();
     let path = keychron_path();
     let original = raw(&path, |m| m.button(SLOT));
-    let new = if decode_button(original) == ButtonAction::Button(5) {
+    let new = if decode_button(SLOT, original) == ButtonAction::Button(5) {
         ButtonAction::Button(4)
     } else {
         ButtonAction::Button(5)
@@ -3093,7 +3098,7 @@ fn keychron_commit_writes_a_button() {
 
     let after = raw(&path, |m| m.button(SLOT));
     println!("raw: {after:?}");
-    assert_eq!(decode_button(after), new, "raw readback");
+    assert_eq!(decode_button(SLOT, after), new, "raw readback");
 }
 
 /// Immediate, no commit. Visible: the mouse takes on the other profile's DPI

@@ -406,7 +406,9 @@ fn hex_list_keeps_file_order() {
     // M5 8K, Piper order: left right middle back forward, wheel, side scroll.
     assert_eq!(
         with_buttons("00;02;01;03;04;0e;0d;0a;0b").get_hex_list("Buttons"),
-        Some(Ok(vec![0x00, 0x02, 0x01, 0x03, 0x04, 0x0e, 0x0d, 0x0a, 0x0b]))
+        Some(Ok(vec![
+            0x00, 0x02, 0x01, 0x03, 0x04, 0x0e, 0x0d, 0x0a, 0x0b
+        ]))
     );
 }
 
@@ -436,10 +438,9 @@ fn hex_list_missing_key_is_none() {
 
 #[test]
 fn hex_list_without_a_driver_section_is_none() {
-    let entry = parse(
-        "[Device]\nName=Bare\nDeviceMatch=usb:3434:d048\nDeviceType=mouse\nDriver=testdrv\n",
-    )
-    .expect("the fixture should parse");
+    let entry =
+        parse("[Device]\nName=Bare\nDeviceMatch=usb:3434:d048\nDeviceType=mouse\nDriver=testdrv\n")
+            .expect("the fixture should parse");
     assert_eq!(entry.get_hex_list("Buttons"), None);
 }
 

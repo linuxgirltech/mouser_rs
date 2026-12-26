@@ -719,7 +719,8 @@ impl Model {
                 name: name.to_owned(),
             });
         }
-        let buttons = entry.get_hex_list("Buttons")
+        let buttons = entry
+            .get_hex_list("Buttons")
             .ok_or_else(|| Self::probe_failed("Buttons missing".to_string()))?
             .map_err(Self::probe_failed)?;
         Ok(Self {
