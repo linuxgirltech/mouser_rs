@@ -700,9 +700,10 @@ fn a_mouse_that_never_answers_is_a_timeout_after_three_pings() {
 }
 
 #[test]
-fn a_receiver_error_is_an_answer_and_not_retried() {
-    // CONNECT_FAIL: paired, no radio link. Pinging again won't help, and
-    // add_receiver treats it as asleep.
+fn a_bolt_mouse_without_a_link_is_not_linked_after_one_ping() {
+    // CONNECT_FAIL: paired, no radio link. Measured on an MX Master 3S
+    // switched off: the receiver says so at once. Trying again later is
+    // the daemon's job.
     let _serial = serial();
     let (mut node, mouse) = fake_node();
     let device = thread::spawn(move || {
@@ -713,17 +714,7 @@ fn a_receiver_error_is_an_answer_and_not_retried() {
     let result = Hidpp20::new(&mut node, SLOT).wake();
     let pings = device.join().unwrap();
 
-    assert!(
-        matches!(
-            result,
-            Err(Error::Hidpp10 {
-                sub_id: 0x00,
-                register: 0x10,
-                code: 0x04
-            })
-        ),
-        "{result:?}"
-    );
+    assert!(matches!(result, Err(Error::NotLinked(_))), "{result:?}");
     assert_eq!(pings, 1);
 }
 
@@ -911,7 +902,7 @@ fn a_late_error_on_a_wired_node_is_not_the_pings_answer() {
 }
 
 #[test]
-fn a_dj_childs_receiver_error_is_an_answer_too() {
+fn a_dj_child_without_a_link_is_not_linked_too() {
     // Paired but out of reach: the receiver says so from the slot, as it
     // does for add_receiver's slots. One ping, not three timeouts.
     let _serial = serial();
@@ -926,10 +917,7 @@ fn a_dj_childs_receiver_error_is_an_answer_too() {
     let result = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED).wake();
     let pings = device.join().unwrap();
 
-    assert!(
-        matches!(result, Err(Error::Hidpp10 { code: 0x04, .. })),
-        "{result:?}"
-    );
+    assert!(matches!(result, Err(Error::NotLinked(_))), "{result:?}");
     assert_eq!(pings, 1);
 }
 
@@ -972,11 +960,6 @@ fn pings_answered(
     seen
 }
 
-fn is_error_9<T: std::fmt::Debug>(result: &Result<T>) -> bool {
-    // The receiver answered, so 1.0, whatever the request was.
-    matches!(result, Err(Error::Hidpp10 { code: 0x09, .. }))
-}
-
 #[test]
 fn a_unifying_mouse_that_wakes_itself_answers_after_four_error_9s() {
     // The MX Master's own numbers: four errors, the fifth ping answered.
@@ -1011,7 +994,7 @@ fn a_unifying_mouse_in_deep_sleep_is_given_up_on_after_eight_pings() {
     let result = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED).wake();
     let pings = device.join().unwrap();
 
-    assert!(is_error_9(&result), "{result:?}");
+    assert!(matches!(result, Err(Error::NotLinked(_))), "{result:?}");
     assert_eq!(pings.len(), 8, "the first ping and seven retries");
 }
 
@@ -1087,23 +1070,23 @@ fn a_hidpp20_error_9_is_the_mouses_unsupported_and_not_retried() {
 #[test]
 fn other_receiver_errors_are_still_not_retried() {
     // Only 9 was measured as something that clears. INVALID_PARAM (0x0b)
-    // won't.
+    // won't. 0x01 is a Unifying receiver's own node answering the ping: as
+    // NotLinked, the daemon would retry it for as long as it's plugged in.
     let _serial = serial();
-    let (mut node, mouse) = fake_node();
-    let device = thread::spawn(move || {
-        pings_answered(&mouse, QUIET, |_, ping| {
-            from_slot(0x01, receiver_error(ping, 0x0b))
-        })
-        .len()
-    });
-    let result = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED).wake();
-    let pings = device.join().unwrap();
+    for sent in [0x01, 0x0b] {
+        let (mut node, mouse) = fake_node();
+        let device = thread::spawn(move || {
+            pings_answered(&mouse, QUIET, |_, ping| receiver_error(ping, sent)).len()
+        });
+        let result = Hidpp20::new(&mut node, DEVICE_INDEX_WIRED).wake();
+        let pings = device.join().unwrap();
 
-    assert!(
-        matches!(result, Err(Error::Hidpp10 { code: 0x0b, .. })),
-        "{result:?}"
-    );
-    assert_eq!(pings, 1);
+        assert!(
+            matches!(result, Err(Error::Hidpp10 { code, .. }) if code == sent),
+            "{sent:#04x}: {result:?}"
+        );
+        assert_eq!(pings, 1, "{sent:#04x}");
+    }
 }
 
 // --------------------------------------------- long-only (Bluetooth LE) ---

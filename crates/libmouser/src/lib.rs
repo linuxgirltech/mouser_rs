@@ -234,8 +234,8 @@ impl Context {
                     ));
                     indices.push(index);
                 }
-                Err(Error::Timeout { .. }) => continue 'pairing,
-                Err(_) => {
+                Err(err) => {
+                    tracing::debug!(node = %&path.display(), slot = pairing.slot, %err, "Slot skipped");
                     continue 'pairing;
                 }
             }

@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
-use libmouser::ManagedDevice;
 use libmouser::Error;
+use libmouser::ManagedDevice;
 use libmouser::enumerate::{HidrawNode, HotplugEvent, Monitor};
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
@@ -134,7 +134,7 @@ impl Hotplug {
         loop {
             tokio::select! {
                 guard = fd.readable_mut() => {
-                    let mut guard = guard.context("waiting on the udev monitor")?; 
+                    let mut guard = guard.context("waiting on the udev monitor")?;
                     // Drain everything queued: AsyncFd is edge-triggered.
                     let mut events = Vec::new();
                     while let Some(event) = guard.get_inner_mut().poll_event() {
