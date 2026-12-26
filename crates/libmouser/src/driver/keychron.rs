@@ -774,7 +774,7 @@ pub fn encode_button(action: &ButtonAction) -> Result<RawButton> {
             .iter()
             .find(|(special, _)| special == s)
             .map(|(_, raw)| *raw)
-            .ok_or_else(|| Error::invalid("key", format!("keycode {s:?} not in SPECIAL_CODES"))),
+            .ok_or_else(|| Error::invalid("button", format!("{s:?} has no wire form on this mouse"))),
         _ => Err(Error::invalid(
             "button",
             format!("{action:?} has no wire form on this mouse"),
