@@ -32,3 +32,6 @@ Name=Keychron Ultra-Link 8K
 DeviceMatch=usb:3434:d028
 DeviceType=mouse
 Driver=keychron
+
+[Driver/keychron]
+Buttons=00;02;01;03;04;0e;0d;0a;0b

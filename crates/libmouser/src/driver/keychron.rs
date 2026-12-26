@@ -40,7 +40,7 @@ use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult};
 use crate::error::{Error, Result};
 use crate::hid::HidrawDevice;
 use crate::types::ButtonAction;
-use crate::{ActionType, Button, Device, Dpi, ModelId, Resolution, hid_usage};
+use crate::{ActionType, Button, Device, DeviceEntry, Dpi, ModelId, Resolution, hid_usage};
 
 // ------------------------------------------------------------- identifying ---
 
@@ -229,7 +229,6 @@ pub const NUM_LEDS: usize = 0;
 /// Indices the configurator read or wrote. Walking [`OP_GET_BUTTON`] doesn't
 /// find the real set: every index `0x00..=0x0f` answers. Known: `03` is the
 /// back side button, `04` the front one.
-pub const OBSERVED_BUTTON_INDICES: [u8; 8] = [0x01, 0x02, 0x03, 0x04, 0x08, 0x09, 0x0a, 0x0b];
 
 /// Factory default. The data bytes are ignored and survive a reset.
 pub const BUTTON_KIND_DEFAULT: u8 = 0x00;
@@ -692,6 +691,21 @@ pub fn encode_button(action: &ButtonAction) -> Result<RawButton> {
     }
 }
 
+fn button_slots(entry: &DeviceEntry) -> Result<Vec<u8>> {
+    let failed = |message: String| Error::ProbeFailed {
+        driver: "keychron".to_owned(),
+        message
+    };
+    let parsed = entry
+        .get_hex_list("Buttons")
+        .ok_or_else(|| failed("Buttons missing".to_owned()))?;
+    let slots = parsed.map_err(failed)?;
+    if let Some(bad) = slots.iter().find(|&&s| s >= NUM_BUTTON_SLOTS) {
+        return Err(failed(format!("Buttons: {bad:02x} isn't a slot (00..={:02x}", NUM_BUTTON_SLOTS - 1)));
+    }
+    Ok(slots)
+}
+
 /// The five profiles probe and reload expose. Only the active one can be read,
 /// so it alone is filled; the other four are disabled and empty until switched
 /// to. `buttons` is in [`OBSERVED_BUTTON_INDICES`] order. Pure, so tests can
@@ -723,16 +737,6 @@ pub fn profiles(info: &BaseInfo, dpi_count: usize, buttons: &[RawButton]) -> Res
         return Err(Error::invalid(
             "active dpi",
             format!("{} is not in {dpi_count}", info.active_dpi),
-        ));
-    }
-    if buttons.len() != OBSERVED_BUTTON_INDICES.len() {
-        return Err(Error::invalid(
-            "button",
-            format!(
-                "button count {} doesn't match {}",
-                buttons.len(),
-                OBSERVED_BUTTON_INDICES.len()
-            ),
         ));
     }
     let mut profile = Profile::new(u32::from(info.active_profile));
@@ -1009,13 +1013,12 @@ impl<'a> Keychron<'a> {
 
     /// Base info, every observed button, and the profiles built from them.
     /// Probe and reload both start here.
-    pub fn read_profiles(&mut self) -> Result<(BaseInfo, Vec<Profile>)> {
+    pub fn read_profiles(&mut self, slots: &[u8]) -> Result<(BaseInfo, Vec<Profile>)> {
         let request = Request::new(Channel::Long, OP_GET_BASE_INFO, &[])?;
         let raw = self.request(&request)?;
         let base_info = BaseInfo::parse(&raw)?;
         let stage_count = usize::from(raw[INFO_DPI_COUNT]);
-        let buttons = OBSERVED_BUTTON_INDICES
-            .iter()
+        let buttons = slots.iter()
             .map(|&i| self.button(i))
             .collect::<Result<Vec<_>>>()?;
         let all_profiles = self::profiles(&base_info, stage_count, &buttons)?;
@@ -1035,6 +1038,7 @@ impl Driver for KeychronDriver {
     /// Reads real state, unlike c18. Only the active profile can be read, so the
     /// other four come back disabled; see [`profiles`].
     fn probe(&self, ctx: ProbeContext<'_>) -> Result<ProbeResult> {
+        let slots = button_slots(ctx.entry)?;
         let Some(dialect) = Keychron::speaks_keychron(ctx.hidraw)? else {
             return Err(Error::ProbeFailed {
                 driver: self.id().to_owned(),
@@ -1043,7 +1047,7 @@ impl Driver for KeychronDriver {
         };
 
         let mut mouse = Keychron::new(ctx.hidraw, dialect);
-        let (base_info, profiles) = mouse.read_profiles()?;
+        let (base_info, profiles) = mouse.read_profiles(&slots)?;
 
         let info = ctx.hidraw.info();
         let mut device = Device::new(
@@ -1055,7 +1059,7 @@ impl Driver for KeychronDriver {
         device.devnode = Some(ctx.hidraw.path().to_path_buf());
         device.profiles = profiles;
 
-        let backend = KeychronBackend { dialect, base_info };
+        let backend = KeychronBackend { dialect, base_info, buttons: slots };
         Ok(ProbeResult {
             device,
             backend: Box::new(backend),
@@ -1068,6 +1072,7 @@ impl Driver for KeychronDriver {
 pub struct KeychronBackend {
     pub dialect: Dialect,
     pub base_info: BaseInfo,
+    pub buttons: Vec<u8>,
 }
 
 impl DeviceBackend for KeychronBackend {
@@ -1123,7 +1128,7 @@ impl DeviceBackend for KeychronBackend {
         let buttons = profile
             .buttons
             .iter()
-            .zip(OBSERVED_BUTTON_INDICES)
+            .zip(self.buttons.iter().copied())
             .filter(|(button, _)| button.is_dirty)
             .map(|(button, index)| encode_button(&button.action).map(|raw| (index, raw)))
             .collect::<Result<Vec<_>>>()?;
@@ -1164,7 +1169,7 @@ impl DeviceBackend for KeychronBackend {
         hidraw: &mut HidrawDevice,
     ) -> Result<()> {
         let mut mouse = Keychron::new(hidraw, self.dialect);
-        let (base_info, new_profiles) = mouse.read_profiles()?;
+        let (base_info, new_profiles) = mouse.read_profiles(&self.buttons)?;
         device.profiles = new_profiles;
         self.base_info = base_info;
         Ok(())

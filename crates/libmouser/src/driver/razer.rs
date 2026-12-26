@@ -719,21 +719,9 @@ impl Model {
                 name: name.to_owned(),
             });
         }
-        let mut buttons: Vec<u8> = Vec::new();
-        for button in Self::raw(entry, "Buttons")?.split(";") {
-            let item = button.trim();
-            if item.is_empty() {
-                continue;
-            }
-            let id = u8::from_str_radix(item, 16)
-                .map_err(|_| Self::probe_failed(format!("Buttons: {item:?} isn't a hex id")))?;
-            if buttons.contains(&id) {
-                return Err(Self::probe_failed(format!(
-                    "Buttons: {id:02x} listed twice"
-                )));
-            }
-            buttons.push(id);
-        }
+        let buttons = entry.get_hex_list("Buttons")
+            .ok_or_else(|| Self::probe_failed("Buttons missing".to_string()))?
+            .map_err(Self::probe_failed)?;
         Ok(Self {
             leds,
             buttons,

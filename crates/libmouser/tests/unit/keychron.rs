@@ -1942,10 +1942,15 @@ fn info(bytes: &[u8]) -> BaseInfo {
     BaseInfo::parse(bytes).expect("captured base info parses")
 }
 
-/// One per `OBSERVED_BUTTON_INDICES` slot: right, middle, "g", F1, volume up,
-/// a kind-0 leftover, forward, an unlabelled kind.
-fn eight_buttons() -> Vec<RawButton> {
+/// The M5 8K's `Buttons=` line, in Piper order: left right middle back
+/// forward, wheel up, wheel down, side scroll ×2. Slot map from 2026-12-26.
+const M5_8K_SLOTS: [u8; 9] = [0x00, 0x02, 0x01, 0x03, 0x04, 0x0e, 0x0d, 0x0a, 0x0b];
+
+/// One per `M5_8K_SLOTS` entry. Synthetic bindings from captured codes: left,
+/// right, middle, "g", F1, volume up, a kind-0 leftover, forward, kind 9.
+fn nine_buttons() -> Vec<RawButton> {
     vec![
+        raw(0x01, [0x01, 0x00, 0x00]),
         raw(0x01, [0x02, 0x00, 0x00]),
         raw(0x01, [0x04, 0x00, 0x00]),
         raw(0x02, [0x00, 0x0a, 0x00]),
@@ -1966,7 +1971,7 @@ fn active(profiles: &[Profile]) -> &Profile {
 /// The policy: five profiles, the active one filled, four disabled and empty.
 #[test]
 fn probe_exposes_five_profiles_with_only_the_active_one_filled() {
-    let profiles = profiles(&info(&BASE_INFO_2000HZ), 5, &eight_buttons()).expect("profiles");
+    let profiles = profiles(&info(&BASE_INFO_2000HZ), 5, &nine_buttons()).expect("profiles");
 
     assert_eq!(profiles.len(), 5);
     for (i, profile) in profiles.iter().enumerate() {
@@ -1991,7 +1996,7 @@ fn probe_exposes_five_profiles_with_only_the_active_one_filled() {
 /// Byte 1 of `BASE_INFO_PROFILE_2` is `01`, so the second profile is filled.
 #[test]
 fn the_filled_profile_is_the_one_base_info_names() {
-    let profiles = profiles(&info(&BASE_INFO_PROFILE_2), 5, &eight_buttons()).expect("profiles");
+    let profiles = profiles(&info(&BASE_INFO_PROFILE_2), 5, &nine_buttons()).expect("profiles");
 
     assert_eq!(active(&profiles).index, 1);
     assert!(profiles[0].disabled && !profiles[0].is_active);
@@ -2001,7 +2006,7 @@ fn the_filled_profile_is_the_one_base_info_names() {
 /// Five stages at 1400 1800 2400 3200 5000, stage 3 (index 2) active.
 #[test]
 fn the_active_profile_has_one_resolution_per_stage() {
-    let profiles = profiles(&info(&BASE_INFO_2000HZ), 5, &eight_buttons()).expect("profiles");
+    let profiles = profiles(&info(&BASE_INFO_2000HZ), 5, &nine_buttons()).expect("profiles");
     let profile = active(&profiles);
 
     let dpis: Vec<Dpi> = profile.resolutions.iter().map(|r| r.dpi).collect();
@@ -2023,7 +2028,7 @@ fn the_active_profile_has_one_resolution_per_stage() {
 /// `[16] = 03`: slots 3 and 4 hold copies of 2400 but aren't stages.
 #[test]
 fn only_the_stages_in_use_become_resolutions() {
-    let profiles = profiles(&info(&BASE_INFO_3_STAGES), 3, &eight_buttons()).expect("profiles");
+    let profiles = profiles(&info(&BASE_INFO_3_STAGES), 3, &nine_buttons()).expect("profiles");
 
     let dpis: Vec<Dpi> = active(&profiles)
         .resolutions
@@ -2036,7 +2041,7 @@ fn only_the_stages_in_use_become_resolutions() {
 /// Every resolution offers the full 50..=26000 range in steps of 50.
 #[test]
 fn each_resolution_offers_every_settable_dpi() {
-    let profiles = profiles(&info(&BASE_INFO_2000HZ), 5, &eight_buttons()).expect("profiles");
+    let profiles = profiles(&info(&BASE_INFO_2000HZ), 5, &nine_buttons()).expect("profiles");
 
     for res in &active(&profiles).resolutions {
         assert_eq!(res.dpis.len(), 520);
@@ -2049,8 +2054,8 @@ fn each_resolution_offers_every_settable_dpi() {
 /// Wired rate index: `3_` is 2000 Hz, `2_` is 1000 Hz.
 #[test]
 fn the_report_rate_is_the_wired_index_in_hz() {
-    let at_2000 = profiles(&info(&BASE_INFO_2000HZ), 5, &eight_buttons()).expect("profiles");
-    let at_1000 = profiles(&info(&BASE_INFO_1000HZ), 5, &eight_buttons()).expect("profiles");
+    let at_2000 = profiles(&info(&BASE_INFO_2000HZ), 5, &nine_buttons()).expect("profiles");
+    let at_1000 = profiles(&info(&BASE_INFO_1000HZ), 5, &nine_buttons()).expect("profiles");
 
     assert_eq!(active(&at_2000).report_rate, 2000);
     assert_eq!(active(&at_1000).report_rate, 1000);
@@ -2063,24 +2068,25 @@ fn the_report_rate_is_the_wired_index_in_hz() {
 /// Byte 15: `1e` has angle snap on, `16` (labelled "angle snap -> off") off.
 #[test]
 fn angle_snapping_comes_from_the_sensor_byte() {
-    let on = profiles(&info(&BASE_INFO_DEC05), 5, &eight_buttons()).expect("profiles");
-    let off = profiles(&info(&BASE_INFO_ANGLE_SNAP_OFF), 5, &eight_buttons()).expect("profiles");
+    let on = profiles(&info(&BASE_INFO_DEC05), 5, &nine_buttons()).expect("profiles");
+    let off = profiles(&info(&BASE_INFO_ANGLE_SNAP_OFF), 5, &nine_buttons()).expect("profiles");
 
     assert_eq!(active(&on).angle_snapping, 1);
     assert_eq!(active(&off).angle_snapping, 0);
 }
 
-/// Buttons in `OBSERVED_BUTTON_INDICES` order, decoded, each accepting what
-/// commit will be able to write back: buttons and keys.
+/// Buttons in the order given, decoded, each accepting what commit will be
+/// able to write back: buttons and keys.
 #[test]
-fn the_active_profile_has_one_button_per_observed_index() {
-    let profiles = profiles(&info(&BASE_INFO_2000HZ), 5, &eight_buttons()).expect("profiles");
+fn the_active_profile_has_one_button_per_listed_slot() {
+    let profiles = profiles(&info(&BASE_INFO_2000HZ), 5, &nine_buttons()).expect("profiles");
     let buttons = &active(&profiles).buttons;
 
     let actions: Vec<ButtonAction> = buttons.iter().map(|b| b.action.clone()).collect();
     assert_eq!(
         actions,
         vec![
+            ButtonAction::Button(1),
             ButtonAction::Button(2),
             ButtonAction::Button(3),
             ButtonAction::Key(34),
@@ -2106,9 +2112,9 @@ fn the_active_profile_has_one_button_per_observed_index() {
 #[test]
 fn profiles_rejects_what_the_tables_cant_hold() {
     let good = info(&BASE_INFO_2000HZ);
-    let buttons = eight_buttons();
+    let buttons = nine_buttons();
 
-    let cases: [(&str, BaseInfo, usize, &[RawButton]); 6] = [
+    let cases: [(&str, BaseInfo, usize, &[RawButton]); 5] = [
         (
             "sixth profile",
             BaseInfo {
@@ -2138,7 +2144,6 @@ fn profiles_rejects_what_the_tables_cant_hold() {
             3,
             &buttons,
         ),
-        ("seven buttons", good, 5, &buttons[..7]),
     ];
     for (name, info, count, buttons) in cases {
         let err = profiles(&info, count, buttons).expect_err(name);
@@ -2147,6 +2152,97 @@ fn profiles_rejects_what_the_tables_cant_hold() {
             "{name}: got {err:?}"
         );
     }
+}
+
+// -------------------------------------------------------------- button_slots ---
+
+/// A keychron entry. `buttons: None` leaves the driver section out entirely.
+fn entry_with(buttons: Option<&str>) -> DeviceEntry {
+    let mut driver_sections = std::collections::BTreeMap::new();
+    if let Some(value) = buttons {
+        driver_sections.insert(
+            "keychron".to_owned(),
+            [("Buttons".to_owned(), value.to_owned())].into(),
+        );
+    }
+    DeviceEntry {
+        path: "keychron-test.device".into(),
+        name: "Keychron Test".to_owned(),
+        device_type: crate::types::DeviceType::Mouse,
+        driver: "keychron".to_owned(),
+        matches: vec![],
+        driver_sections,
+    }
+}
+
+fn probe_message(err: Error) -> String {
+    match err {
+        Error::ProbeFailed { driver, message } => {
+            assert_eq!(driver, "keychron");
+            message
+        }
+        other => panic!("expected ProbeFailed, got {other:?}"),
+    }
+}
+
+/// The shipped M5 8K line comes back as written, in Piper order.
+#[test]
+fn button_slots_reads_the_list_in_file_order() {
+    assert_eq!(
+        button_slots(&entry_with(Some("00;02;01;03;04;0e;0d;0a;0b"))).expect("slots"),
+        vec![0x00, 0x02, 0x01, 0x03, 0x04, 0x0e, 0x0d, 0x0a, 0x0b]
+    );
+}
+
+/// `0f` is the last of 16 slots.
+#[test]
+fn button_slots_accepts_the_last_slot() {
+    assert_eq!(
+        button_slots(&entry_with(Some("0f"))).expect("slots"),
+        vec![0x0f]
+    );
+}
+
+/// Every supported Keychron ships a `.device` file, so a missing line is a
+/// packaging bug, not an unlisted mouse.
+#[test]
+fn button_slots_without_a_driver_section_fails_the_probe() {
+    let message = probe_message(button_slots(&entry_with(None)).expect_err("no section"));
+    assert!(message.contains("Buttons"), "{message}");
+}
+
+/// `10` parses as hex but is past the 16-slot table.
+#[test]
+fn button_slots_rejects_a_slot_the_mouse_does_not_have() {
+    let message =
+        probe_message(button_slots(&entry_with(Some("00;10"))).expect_err("no slot 10"));
+    assert!(message.contains("10"), "{message}");
+}
+
+/// The files that ship, read the way probe reads them. The line has to sit in
+/// `[Driver/keychron]`; under `[Device]` the parser keeps it where `get`
+/// never looks.
+#[test]
+fn the_shipped_device_files_list_the_m5_8k_slots() {
+    let db = crate::db::DeviceDb::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
+        .expect("device database");
+    for (product, file) in [(0xd048, "M5 8K"), (0xd028, "Ultra-Link 8K")] {
+        let entry = db
+            .find(BusType::Usb, 0x3434, product)
+            .unwrap_or_else(|| panic!("no .device entry for the {file}"));
+        assert_eq!(
+            button_slots(entry).unwrap_or_else(|err| panic!("{file}: {err}")),
+            vec![0x00, 0x02, 0x01, 0x03, 0x04, 0x0e, 0x0d, 0x0a, 0x0b],
+            "{file}"
+        );
+    }
+}
+
+/// What `get_hex_list` refuses reaches probe as a ProbeFailed, message intact.
+#[test]
+fn button_slots_passes_a_parse_error_through() {
+    let message = probe_message(button_slots(&entry_with(Some("00;zz"))).expect_err("zz"));
+    assert!(message.contains("zz"), "{message}");
 }
 
 // -------------------------------------------------------------------- reload ---
@@ -2160,15 +2256,16 @@ fn button_reply(index: u8, kind: u8, data: [u8; BUTTON_DATA_LEN]) -> Vec<u8> {
     )
 }
 
-/// Synthetic state, built from captured codes, one per observed index in
-/// order: right, middle, "g", F1, volume up, a kind-0 leftover, forward, kind 9.
-const RELOAD_BUTTONS: [(u8, u8, [u8; BUTTON_DATA_LEN]); 8] = [
-    (0x01, 0x01, [0x02, 0x00, 0x00]),
-    (0x02, 0x01, [0x04, 0x00, 0x00]),
+/// `nine_buttons` as the mouse sends them, one reply per `M5_8K_SLOTS` slot
+/// in order: `(slot, kind, data)`.
+const RELOAD_BUTTONS: [(u8, u8, [u8; BUTTON_DATA_LEN]); 9] = [
+    (0x00, 0x01, [0x01, 0x00, 0x00]),
+    (0x02, 0x01, [0x02, 0x00, 0x00]),
+    (0x01, 0x01, [0x04, 0x00, 0x00]),
     (0x03, 0x02, [0x00, 0x0a, 0x00]),
     (0x04, 0x02, [0x00, 0x3a, 0x00]),
-    (0x08, 0x03, [0xe9, 0x00, 0x00]),
-    (0x09, 0x00, [0x0c, 0x6f, 0x00]),
+    (0x0e, 0x03, [0xe9, 0x00, 0x00]),
+    (0x0d, 0x00, [0x0c, 0x6f, 0x00]),
     (0x0a, 0x01, [0x10, 0x00, 0x00]),
     (0x0b, 0x09, [0x00, 0x00, 0x00]),
 ];
@@ -2192,20 +2289,21 @@ fn probed_device() -> (Device, KeychronBackend) {
     );
     device.devnode = Some("/dev/hidraw-fake-keychron".into());
     device.firmware_version = "1.0.4".to_string();
-    device.profiles = profiles(&before, 5, &eight_buttons()).expect("profiles");
+    device.profiles = profiles(&before, 5, &nine_buttons()).expect("profiles");
     let backend = KeychronBackend {
         dialect: Dialect::EightK,
         base_info: before,
+        buttons: M5_8K_SLOTS.to_vec(),
     };
     (device, backend)
 }
 
-/// `TX B3: 06`, then `TX B3: 62 <index>` for each observed index, in order.
+/// `TX B3: 06`, then `TX B3: 62 <index>` for each listed slot, in order.
 #[test]
-fn reload_asks_for_base_info_then_each_observed_button() {
+fn reload_asks_for_base_info_then_each_listed_button() {
     let (mut node, mouse) = fake_mouse();
     let (mut device, mut backend) = probed_device();
-    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 9);
 
     backend.reload(&mut device, &mut node).expect("reload");
 
@@ -2214,7 +2312,7 @@ fn reload_asks_for_base_info_then_each_observed_button() {
         frame(0xb3, &[0x06], LONG_LEN),
         "base info first"
     );
-    for index in [0x01, 0x02, 0x03, 0x04, 0x08, 0x09, 0x0a, 0x0b] {
+    for index in [0x00, 0x02, 0x01, 0x03, 0x04, 0x0e, 0x0d, 0x0a, 0x0b] {
         assert_eq!(
             sent(&mouse),
             frame(0xb3, &[0x62, index], LONG_LEN),
@@ -2229,7 +2327,7 @@ fn reload_asks_for_base_info_then_each_observed_button() {
 fn reload_replaces_the_profiles_with_what_the_mouse_reports() {
     let (mut node, mouse) = fake_mouse();
     let (mut device, mut backend) = probed_device();
-    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 9);
 
     backend.reload(&mut device, &mut node).expect("reload");
 
@@ -2246,6 +2344,7 @@ fn reload_replaces_the_profiles_with_what_the_mouse_reports() {
     assert_eq!(
         actions,
         vec![
+            ButtonAction::Button(1),
             ButtonAction::Button(2),
             ButtonAction::Button(3),
             ButtonAction::Key(34),
@@ -2273,7 +2372,7 @@ fn reload_replaces_the_profiles_with_what_the_mouse_reports() {
 fn reload_refreshes_the_cached_base_info() {
     let (mut node, mouse) = fake_mouse();
     let (mut device, mut backend) = probed_device();
-    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 9);
 
     backend.reload(&mut device, &mut node).expect("reload");
 
@@ -2288,7 +2387,7 @@ fn reload_drops_staged_changes() {
     device.profiles[1].report_rate = 500;
     device.profiles[1].is_dirty = true;
     assert!(device.is_dirty(), "precondition: something is staged");
-    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 9);
 
     backend.reload(&mut device, &mut node).expect("reload");
 
@@ -2304,7 +2403,7 @@ fn reload_drops_staged_changes() {
 fn reload_keeps_the_device_identity() {
     let (mut node, mouse) = fake_mouse();
     let (mut device, mut backend) = probed_device();
-    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 9);
 
     backend.reload(&mut device, &mut node).expect("reload");
 
@@ -2321,7 +2420,7 @@ fn reload_keeps_the_device_identity() {
     );
 }
 
-/// The fourth button never answers. All or nothing: the device and the cache
+/// Button 3 (slot `0x03`) never answers. All or nothing: the device and the cache
 /// are exactly as before. `Device` has no `PartialEq`, so compare the `Debug`
 /// output, which covers every field. Slow: waits out the real deadline.
 #[test]
@@ -2334,7 +2433,7 @@ fn a_failed_reload_leaves_the_device_and_cache_untouched() {
 
     let err = backend
         .reload(&mut device, &mut node)
-        .expect_err("button 0x04 is silent");
+        .expect_err("button 0x03 is silent");
 
     assert!(matches!(err, Error::Timeout { .. }), "got {err:?}");
     assert_eq!(format!("{device:?}"), device_before, "device half-updated");
@@ -2361,14 +2460,14 @@ fn reload_talks_in_the_backends_dialect() {
 
 // ------------------------------------------------------------- read_profiles ---
 
-/// `TX B3: 06`, then `TX B3: 62 <index>` per observed index, and nothing more.
+/// `TX B3: 06`, then `TX B3: 62 <index>` per listed slot, and nothing more.
 #[test]
-fn read_profiles_asks_for_base_info_then_each_observed_button() {
+fn read_profiles_asks_for_base_info_then_each_listed_button() {
     let (mut node, mouse) = fake_mouse();
-    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 9);
 
     Keychron::new(&mut node, Dialect::EightK)
-        .read_profiles()
+        .read_profiles(&M5_8K_SLOTS)
         .expect("read");
 
     assert_eq!(
@@ -2376,7 +2475,7 @@ fn read_profiles_asks_for_base_info_then_each_observed_button() {
         frame(0xb3, &[0x06], LONG_LEN),
         "base info first"
     );
-    for index in [0x01, 0x02, 0x03, 0x04, 0x08, 0x09, 0x0a, 0x0b] {
+    for index in [0x00, 0x02, 0x01, 0x03, 0x04, 0x0e, 0x0d, 0x0a, 0x0b] {
         assert_eq!(
             sent(&mouse),
             frame(0xb3, &[0x62, index], LONG_LEN),
@@ -2390,10 +2489,10 @@ fn read_profiles_asks_for_base_info_then_each_observed_button() {
 #[test]
 fn read_profiles_returns_the_base_info_it_read() {
     let (mut node, mouse) = fake_mouse();
-    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 9);
 
     let (base_info, _) = Keychron::new(&mut node, Dialect::EightK)
-        .read_profiles()
+        .read_profiles(&M5_8K_SLOTS)
         .expect("read");
 
     assert_eq!(base_info, info(&BASE_INFO_2000HZ));
@@ -2403,10 +2502,10 @@ fn read_profiles_returns_the_base_info_it_read() {
 #[test]
 fn read_profiles_builds_the_profiles_from_the_replies() {
     let (mut node, mouse) = fake_mouse();
-    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 9);
 
     let (_, profiles) = Keychron::new(&mut node, Dialect::EightK)
-        .read_profiles()
+        .read_profiles(&M5_8K_SLOTS)
         .expect("read");
 
     assert_eq!(profiles.len(), 5);
@@ -2422,6 +2521,7 @@ fn read_profiles_builds_the_profiles_from_the_replies() {
     assert_eq!(
         actions,
         vec![
+            ButtonAction::Button(1),
             ButtonAction::Button(2),
             ButtonAction::Button(3),
             ButtonAction::Key(34),
@@ -2439,10 +2539,10 @@ fn read_profiles_builds_the_profiles_from_the_replies() {
 #[test]
 fn read_profiles_takes_the_stage_count_from_byte_16() {
     let (mut node, mouse) = fake_mouse();
-    queue_mouse_state(&mouse, &BASE_INFO_3_STAGES, 8);
+    queue_mouse_state(&mouse, &BASE_INFO_3_STAGES, 9);
 
     let (_, profiles) = Keychron::new(&mut node, Dialect::EightK)
-        .read_profiles()
+        .read_profiles(&M5_8K_SLOTS)
         .expect("read");
 
     let dpis: Vec<Dpi> = active(&profiles)
@@ -2453,7 +2553,7 @@ fn read_profiles_takes_the_stage_count_from_byte_16() {
     assert_eq!(dpis, [1400, 1800, 2400].map(Dpi::Single).to_vec());
 }
 
-/// Button `0x04` never answers: the whole read fails, no partial result.
+/// Slot `0x03` never answers: the whole read fails, no partial result.
 /// Slow: waits out the real deadline.
 #[test]
 fn a_silent_button_fails_read_profiles() {
@@ -2461,8 +2561,8 @@ fn a_silent_button_fails_read_profiles() {
     queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 3);
 
     let err = Keychron::new(&mut node, Dialect::EightK)
-        .read_profiles()
-        .expect_err("button 0x04 is silent");
+        .read_profiles(&M5_8K_SLOTS)
+        .expect_err("button 0x03 is silent");
 
     assert!(matches!(err, Error::Timeout { .. }), "got {err:?}");
 }
@@ -2473,13 +2573,13 @@ fn ack(opcode: u8) -> Vec<u8> {
     frame(0xb6, &[0xe4, 0x00, opcode], SHORT_LEN)
 }
 
-/// `TX B5: 0e 00 05`, then the reload: `B3 06` and `B3 62 <index>` ×8.
+/// `TX B5: 0e 00 05`, then the reload: `B3 06` and `B3 62 <index>` ×9.
 #[test]
 fn backend_switch_sends_the_switch_then_reloads() {
     let (mut node, mouse) = fake_mouse();
     let (mut device, mut backend) = probed_device();
     reply(&mouse, &ack(0x0e));
-    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 9);
 
     backend
         .set_active_profile(&mut device, &mut node, 0)
@@ -2495,7 +2595,7 @@ fn backend_switch_sends_the_switch_then_reloads() {
         frame(0xb3, &[0x06], LONG_LEN),
         "then base info"
     );
-    for index in [0x01, 0x02, 0x03, 0x04, 0x08, 0x09, 0x0a, 0x0b] {
+    for index in [0x00, 0x02, 0x01, 0x03, 0x04, 0x0e, 0x0d, 0x0a, 0x0b] {
         assert_eq!(
             sent(&mouse),
             frame(0xb3, &[0x62, index], LONG_LEN),
@@ -2511,7 +2611,7 @@ fn backend_switch_fills_the_new_profile() {
     let (mut node, mouse) = fake_mouse();
     let (mut device, mut backend) = probed_device();
     reply(&mouse, &ack(0x0e));
-    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 8);
+    queue_mouse_state(&mouse, &BASE_INFO_2000HZ, 9);
 
     backend
         .set_active_profile(&mut device, &mut node, 0)
@@ -2595,10 +2695,11 @@ fn read_device() -> (Device, KeychronBackend) {
         "Keychron M5 8K",
         "keychron",
     );
-    device.profiles = profiles(&now, 5, &eight_buttons()).expect("profiles");
+    device.profiles = profiles(&now, 5, &nine_buttons()).expect("profiles");
     let backend = KeychronBackend {
         dialect: Dialect::EightK,
         base_info: now,
+        buttons: M5_8K_SLOTS.to_vec(),
     };
     (device, backend)
 }
@@ -2615,13 +2716,13 @@ fn commit_with_nothing_staged_sends_nothing() {
     assert_nothing_sent(&mouse);
 }
 
-/// Device button 6 is wire slot `0x0a` (`OBSERVED_BUTTON_INDICES[6]`).
-/// Back is mask `08`: `TX B3: 52 0a 00 01 08 00 00`.
+/// Piper button 2 (middle) is slot `0x01`, not `0x02`: the list, not the
+/// position, picks the slot. Back is mask `08`: `TX B3: 52 01 00 01 08 00 00`.
 #[test]
-fn a_changed_button_is_written_to_its_observed_slot() {
+fn a_changed_button_is_written_to_its_listed_slot() {
     let (mut node, mouse) = fake_mouse();
     let (mut device, mut backend) = read_device();
-    device.profiles[0].buttons[6]
+    device.profiles[0].buttons[2]
         .set_action(ButtonAction::Button(4))
         .expect("stage");
     reply(&mouse, &ack(0x52));
@@ -2630,7 +2731,7 @@ fn a_changed_button_is_written_to_its_observed_slot() {
 
     assert_eq!(
         sent(&mouse),
-        frame(0xb3, &[0x52, 0x0a, 0x00, 0x01, 0x08, 0x00, 0x00], LONG_LEN)
+        frame(0xb3, &[0x52, 0x01, 0x00, 0x01, 0x08, 0x00, 0x00], LONG_LEN)
     );
     assert_nothing_sent(&mouse);
     assert!(
@@ -2676,10 +2777,11 @@ fn read_three_stage_device() -> (Device, KeychronBackend) {
         "Keychron M5 8K",
         "keychron",
     );
-    device.profiles = profiles(&now, 3, &eight_buttons()).expect("profiles");
+    device.profiles = profiles(&now, 3, &nine_buttons()).expect("profiles");
     let backend = KeychronBackend {
         dialect: Dialect::EightK,
         base_info: now,
+        buttons: M5_8K_SLOTS.to_vec(),
     };
     (device, backend)
 }

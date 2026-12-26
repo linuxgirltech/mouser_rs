@@ -184,6 +184,25 @@ impl DeviceEntry {
         quirks.extend(self.get_list("Quirk"));
         quirks
     }
+
+    pub fn get_hex_list(&self, key: &str) -> Option<Result<Vec<u8>, String>> {
+        let value = self.get(key)?;
+        let mut hex_list: Vec<u8> = Vec::new();
+        for item in value.split(';') {
+            let item = item.trim();
+            if item.is_empty() {
+                continue;
+            }
+            let Ok(id) = u8::from_str_radix(item, 16) else {
+                return Some(Err(format!("{key}: {item:?} isn't a hex id")));
+            };
+            if hex_list.contains(&id) {
+                return Some(Err(format!("{key}: {id:02x} listed twice")));
+            }
+            hex_list.push(id);
+        }
+        Some(Ok(hex_list))
+    }
 }
 
 /// Every known device.

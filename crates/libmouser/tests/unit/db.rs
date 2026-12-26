@@ -390,6 +390,95 @@ fn entry_quirks_merges_both_spellings() {
     assert_eq!(entry.quirks(), vec!["DOUBLE_DPI", "STRIX_PROFILE", "EXTRA"]);
 }
 
+// ---- get_hex_list ----
+
+/// A testdrv entry whose driver section holds `Buttons=<value>`.
+fn with_buttons(value: &str) -> DeviceEntry {
+    parse(&format!(
+        "[Device]\nName=Hex\nDeviceMatch=usb:3434:d048\nDeviceType=mouse\nDriver=testdrv\n\
+         [Driver/testdrv]\nButtons={value}\n"
+    ))
+    .expect("the fixture should parse")
+}
+
+#[test]
+fn hex_list_keeps_file_order() {
+    // M5 8K, Piper order: left right middle back forward, wheel, side scroll.
+    assert_eq!(
+        with_buttons("00;02;01;03;04;0e;0d;0a;0b").get_hex_list("Buttons"),
+        Some(Ok(vec![0x00, 0x02, 0x01, 0x03, 0x04, 0x0e, 0x0d, 0x0a, 0x0b]))
+    );
+}
+
+#[test]
+fn hex_list_trims_items_and_skips_blanks() {
+    assert_eq!(
+        with_buttons(" 00 ; 02 ;").get_hex_list("Buttons"),
+        Some(Ok(vec![0x00, 0x02]))
+    );
+    assert_eq!(
+        with_buttons("00;;02").get_hex_list("Buttons"),
+        Some(Ok(vec![0x00, 0x02]))
+    );
+}
+
+#[test]
+fn hex_list_present_but_empty_is_an_empty_list() {
+    assert_eq!(with_buttons("").get_hex_list("Buttons"), Some(Ok(vec![])));
+}
+
+#[test]
+fn hex_list_missing_key_is_none() {
+    assert_eq!(full().get_hex_list("Missing"), None);
+    // V102's Buttons sits in a nested section; the lookup mustn't see it.
+    assert_eq!(full().get_hex_list("Buttons"), None);
+}
+
+#[test]
+fn hex_list_without_a_driver_section_is_none() {
+    let entry = parse(
+        "[Device]\nName=Bare\nDeviceMatch=usb:3434:d048\nDeviceType=mouse\nDriver=testdrv\n",
+    )
+    .expect("the fixture should parse");
+    assert_eq!(entry.get_hex_list("Buttons"), None);
+}
+
+#[test]
+fn hex_list_accepts_uppercase() {
+    assert_eq!(
+        with_buttons("0E;0A").get_hex_list("Buttons"),
+        Some(Ok(vec![0x0e, 0x0a]))
+    );
+}
+
+#[test]
+fn hex_list_names_a_bad_item() {
+    let err = with_buttons("00;zz")
+        .get_hex_list("Buttons")
+        .expect("the key is there")
+        .expect_err("zz isn't hex");
+    assert!(err.contains("zz"), "{err}");
+}
+
+#[test]
+fn hex_list_rejects_a_repeat_whatever_the_case() {
+    let err = with_buttons("0e;0E")
+        .get_hex_list("Buttons")
+        .expect("the key is there")
+        .expect_err("0e twice");
+    assert!(err.contains("0e"), "{err}");
+}
+
+#[test]
+fn hex_list_rejects_what_does_not_fit_a_byte() {
+    for value in ["100", "ff;100", "-1", "0x02"] {
+        assert!(
+            matches!(with_buttons(value).get_hex_list("Buttons"), Some(Err(_))),
+            "{value:?} should be refused"
+        );
+    }
+}
+
 // ---- DeviceDb::find ----
 
 fn db_with(entries: &[&str]) -> DeviceDb {

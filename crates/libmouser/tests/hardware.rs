@@ -2774,7 +2774,7 @@ fn keychron_probe_claims_the_config_node_and_reads_it() {
         .collect();
     assert_eq!(active_res, vec![u32::from(info.active_dpi)]);
 
-    assert_eq!(profile.buttons.len(), 8);
+    assert_eq!(profile.buttons.len(), 9, "the Buttons= line in its .device file");
     for button in &profile.buttons {
         println!("button {}: {:?}", button.index, button.action);
     }
