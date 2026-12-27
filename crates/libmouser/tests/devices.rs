@@ -132,6 +132,8 @@ fn known_hardware_resolves_to_the_right_entry() {
         (BusType::Usb, 0x3434, 0xd048, "Keychron M5 8K"),
         // Its 2.4G dongle, own entry: it isn't tied to one mouse.
         (BusType::Usb, 0x3434, 0xd028, "Keychron Ultra-Link 8K"),
+        // The 1K M6, wired. Listed before its transport exists.
+        (BusType::Usb, 0x3434, 0xd03f, "Keychron M6"),
         // Wired only; the Aerox 5 Wireless has its own IDs.
         (BusType::Usb, 0x1038, 0x1850, "SteelSeries Aerox 5"),
     ];

@@ -265,6 +265,22 @@ pub const DEFAULT_ACTIONS: [(u8, ButtonAction); 9] = [
     (0x0b, ButtonAction::Special(SpecialAction::WheelRight)),
 ];
 
+/// M6, kind 0. Slot map and evdev, 2026-12-27. Rear side button is 04 here, 03
+/// on the M5. 08/09 tilt; 0a/0b side wheel, up scrolls right.
+pub const DEFAULT_ACTIONS_M6: [(u8, ButtonAction); 11] = [
+    (0x00, ButtonAction::Button(1)),
+    (0x01, ButtonAction::Button(3)),
+    (0x02, ButtonAction::Button(2)),
+    (0x03, ButtonAction::Button(5)),
+    (0x04, ButtonAction::Button(4)),
+    (0x0e, ButtonAction::Special(SpecialAction::WheelUp)),
+    (0x0d, ButtonAction::Special(SpecialAction::WheelDown)),
+    (0x08, ButtonAction::Special(SpecialAction::WheelLeft)),
+    (0x09, ButtonAction::Special(SpecialAction::WheelRight)),
+    (0x0a, ButtonAction::Special(SpecialAction::WheelRight)),
+    (0x0b, ButtonAction::Special(SpecialAction::WheelLeft)),
+];
+
 /// DPI actions. Data byte 0: 01 cycle, 02 next, 03 previous.
 pub const BUTTON_KIND_DPI: u8 = 0x05;
 
@@ -774,7 +790,9 @@ pub fn encode_button(action: &ButtonAction) -> Result<RawButton> {
             .iter()
             .find(|(special, _)| special == s)
             .map(|(_, raw)| *raw)
-            .ok_or_else(|| Error::invalid("button", format!("{s:?} has no wire form on this mouse"))),
+            .ok_or_else(|| {
+                Error::invalid("button", format!("{s:?} has no wire form on this mouse"))
+            }),
         _ => Err(Error::invalid(
             "button",
             format!("{action:?} has no wire form on this mouse"),
