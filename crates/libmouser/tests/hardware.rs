@@ -15,7 +15,7 @@ use libmouser::driver::ProbeContext;
 use libmouser::driver::Unlisted;
 use libmouser::driver::aerox::{self, Aerox, AeroxDriver};
 use libmouser::driver::c18::{C18, Command, NUM_RESOLUTIONS, OP_SET_DPI_STAGE};
-use libmouser::driver::corsair_nxp::{self, CorsairNxp};
+use libmouser::driver::corsair_nxp::{self, CorsairNxp, CorsairNxpDriver};
 use libmouser::driver::hidpp20::{
     DEVICE_INDEX_WIRED, DIRECTORY_SECTOR, FEATURE_ADJUSTABLE_DPI, FEATURE_COLOR_LED_EFFECTS,
     FEATURE_DEVICE_FW_VERSION, FEATURE_FEATURE_SET, FEATURE_ONBOARD_PROFILES, FEATURE_REPORT_RATE,
@@ -5576,4 +5576,43 @@ fn the_scimitars_stages_are_readable() {
             assert!((100..=16000).contains(&dpi), "stage {n}: {stage:?}");
         }
     }
+}
+
+/// Reads only. Interface 0 comes first, to be turned down.
+#[test]
+#[ignore = "requires a Corsair Scimitar Pro"]
+fn the_scimitar_probes_and_reloads() {
+    let db = DeviceDb::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
+        .expect("device database");
+    let entry = db
+        .find(BusType::Usb, SCIMITAR_PRO.0, SCIMITAR_PRO.1)
+        .expect("a .device entry for the Scimitar");
+    let (mut commands, mut replies) = open_scimitar();
+
+    let refused = CorsairNxpDriver.probe(ProbeContext {
+        entry,
+        hidraw: &mut replies,
+        slot: None,
+    });
+    assert!(matches!(refused, Err(Error::ProbeFailed { .. })));
+
+    let mut result = CorsairNxpDriver
+        .probe(ProbeContext {
+            entry,
+            hidraw: &mut commands,
+            slot: None,
+        })
+        .expect("probe");
+    println!("{:#?}", result.device);
+    assert_eq!(result.device.name, entry.name);
+    assert_eq!(result.device.devnode.as_deref(), Some(commands.path()));
+    assert_eq!(result.device.profiles[0].resolutions.len(), 5);
+
+    // Through the backend's own interface 0.
+    let probed = format!("{:?}", result.device);
+    result
+        .backend
+        .reload(&mut result.device, &mut commands)
+        .expect("reload");
+    assert_eq!(format!("{:?}", result.device), probed);
 }

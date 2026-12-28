@@ -726,6 +726,7 @@ fn the_resolutions_are_stages_1_to_5() {
 fn the_active_resolution_is_one_below_the_active_stage() {
     let device = read_from(captured());
     assert_eq!(resolutions_where(&device, |r| r.is_active), [2]);
+    assert_eq!(resolutions_where(&device, |r| r.is_default), [2]);
 }
 
 /// Made up. Stage 0 has no resolution, so none is active.

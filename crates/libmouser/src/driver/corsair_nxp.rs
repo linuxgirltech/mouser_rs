@@ -24,8 +24,6 @@
 //! Corsair's older mouse protocol, which ckb-next calls NXP, probably after
 //! the chip maker. `1b1c:1b3e` is the Scimitar Pro RGB. Newer Corsair mice
 //! speak Bragi, which is unrelated.
-#![expect(unused_variables, reason = "goes with the last todo!()")]
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -36,6 +34,8 @@ use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult};
 use crate::error::{Error, Result};
 use crate::hid::HidrawDevice;
 use crate::types::Color;
+use crate::types::Dpi;
+use crate::{ModelId, Profile, Resolution};
 
 // ------------------------------------------------------------ capabilities ---
 
@@ -324,7 +324,34 @@ impl<'a> CorsairNxp<'a> {
     /// Fills in the one profile and the firmware version. Shared by probe and
     /// reload.
     pub fn read_into(&mut self, device: &mut Device) -> Result<()> {
-        todo!("read everything first, then assign, so a failure changes nothing")
+        let mut profile = Profile::new(0);
+        let ident = self.ident()?;
+        let active = self.active_stage()?;
+        let mask = self.stage_mask()?;
+        let rate = ident.report_rate()?;
+        profile.is_active = true;
+        profile.report_rate = rate;
+        profile.report_rates = vec![rate];
+        for i in 0..u32::from(NUM_RESOLUTIONS) {
+            let n = stage_for(i)?;
+            let stage = self.stage(n)?;
+            let (x, y) = (u32::from(stage.x), u32::from(stage.y));
+            let dpi = if x == y {
+                Dpi::Single(x)
+            } else {
+                Dpi::Separate { x, y }
+            };
+            let dpis = vec![x];
+            let mut res = Resolution::new(i, dpi, dpis);
+            res.is_disabled = mask & (1 << n) == 0;
+            res.is_active = resolution_for(active) == Some(i);
+            res.is_default = res.is_active;
+            profile.resolutions.push(res);
+        }
+        let [major, minor] = ident.firmware.to_be_bytes();
+        device.firmware_version = format!("{major:x}.{minor:02x}");
+        device.profiles = vec![profile];
+        Ok(())
     }
 }
 
@@ -348,8 +375,23 @@ impl Driver for CorsairNxpDriver {
         // NotLinked puts the node on the retry list.
         let path = reply_node(ctx.hidraw.path())
             .ok_or_else(|| Error::NotLinked("interface 0 isn't up yet".to_owned()))?;
-        let replies = HidrawDevice::open(path)?;
-        todo!("build the Device, read_into it, move `replies` into the backend")
+        let mut replies = HidrawDevice::open(path)?;
+        let info = ctx.hidraw.info();
+        let name = &ctx.entry.name;
+        let mut device = Device::new(
+            ModelId::new(info.bus, info.vendor, info.product),
+            name.clone(),
+            self.id(),
+        );
+        device.device_type = ctx.entry.device_type;
+        device.devnode = Some(ctx.hidraw.path().to_path_buf());
+        let mut mouse = CorsairNxp::new(ctx.hidraw, &mut replies);
+        mouse.read_into(&mut device)?;
+
+        Ok(ProbeResult {
+            device,
+            backend: Box::new(CorsairNxpBackend { replies }),
+        })
     }
 }
 
@@ -359,7 +401,7 @@ pub struct CorsairNxpBackend {
 }
 
 impl DeviceBackend for CorsairNxpBackend {
-    fn commit(&mut self, device: &mut Device, hidraw: &mut HidrawDevice) -> Result<()> {
+    fn commit(&mut self, _device: &mut Device, _hidraw: &mut HidrawDevice) -> Result<()> {
         Err(Error::Unsupported("writes on Corsair NXP mice yet"))
     }
 
