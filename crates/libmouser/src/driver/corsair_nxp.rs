@@ -26,8 +26,9 @@
 //! speak Bragi, which is unrelated.
 #![expect(unused_variables, reason = "goes with the last todo!()")]
 
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::descriptor::ReportDescriptor;
 use crate::device::Device;
@@ -185,7 +186,7 @@ impl Stage {
 pub fn stage_for(resolution: u32) -> Result<u8> {
     if resolution >= u32::from(NUM_RESOLUTIONS) {
         return Err(Error::NoSuchIndex {
-            kind: "stages",
+            kind: "resolution",
             index: resolution,
         });
     }
@@ -205,7 +206,27 @@ pub fn resolution_for(stage: u8) -> Option<u32> {
 
 /// Interface 0's node, given interface 1's. `None` if it isn't there yet.
 pub fn reply_node(devnode: &Path) -> Option<PathBuf> {
-    todo!("sysfs: up to the USB device, bInterfaceNumber 00, then its hidraw/")
+    let name = devnode.file_name()?;
+    let hid = fs::canonicalize(Path::new("/sys/class/hidraw").join(name).join("device")).ok()?;
+    reply_node_in(hid.parent()?.parent()?)
+}
+
+/// The search half of [`reply_node`], from the USB device's sysfs directory.
+pub fn reply_node_in(usb_device: &Path) -> Option<PathBuf> {
+    let interface = fs::read_dir(usb_device)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            fs::read_to_string(path.join("bInterfaceNumber")).is_ok_and(|n| n.trim() == "00")
+        })?;
+    let hidraw = fs::read_dir(interface)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path().join("hidraw"))
+        .find(|path| path.is_dir())?;
+    let entry = fs::read_dir(hidraw).ok()?.flatten().next()?;
+    Some(Path::new("/dev").join(entry.file_name()))
 }
 
 // ------------------------------------------------------------ conversation ---
@@ -230,24 +251,74 @@ impl<'a> CorsairNxp<'a> {
     /// Bound this by the deadline, not a count: at 1000 Hz a moving mouse
     /// sends hundreds of reports before [`REQUEST_TIMEOUT`].
     pub fn request(&mut self, request: &Report) -> Result<Report> {
-        todo!("drain replies, write behind a dummy 0x00, read until is_reply_to")
+        let mut old = [0u8; REPORT_LEN];
+        loop {
+            match self
+                .replies
+                .read_input_report_timeout(&mut old, Duration::ZERO)
+            {
+                Ok(_) => continue,
+                Err(Error::Timeout { .. }) => break,
+                Err(err) => return Err(err),
+            }
+        }
+
+        let mut buf = [0u8; REPORT_LEN + 1];
+        buf[1..=request.len()].copy_from_slice(request);
+        let written = self.commands.write_output_report(&buf)?;
+
+        if written < buf.len() {
+            return Err(Error::Commit(format!(
+                "field {:#04x}: wrote {written} of {} bytes",
+                request[1],
+                buf.len()
+            )));
+        }
+
+        let deadline = Instant::now() + REQUEST_TIMEOUT;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining == Duration::ZERO {
+                return Err(Error::Timeout {
+                    path: self.replies.path().to_path_buf(),
+                    waited: REQUEST_TIMEOUT,
+                });
+            }
+            let mut reply = [0u8; REPORT_LEN];
+            let n = match self
+                .replies
+                .read_input_report_timeout(&mut reply, remaining)
+            {
+                Ok(n) => n,
+                Err(Error::Timeout { .. }) => continue,
+                Err(err) => return Err(err),
+            };
+            if is_reply_to(&reply[..n], request) {
+                return Ok(reply);
+            }
+        }
     }
 
     pub fn ident(&mut self) -> Result<Ident> {
-        todo!("request, then Ident::parse")
+        let reply = self.request(&get(FIELD_IDENT, [0x00, 0x00]))?;
+        Ident::parse(&reply)
     }
 
     pub fn active_stage(&mut self) -> Result<u8> {
-        todo!("MOUSE_ACTIVE_STAGE, byte 4")
+        let reply = self.request(&get(FIELD_MOUSE, [MOUSE_ACTIVE_STAGE, BANK_LIVE]))?;
+        Ok(reply[HEADER_LEN])
     }
 
     /// Bit n is stage n.
     pub fn stage_mask(&mut self) -> Result<u8> {
-        todo!("MOUSE_STAGE_MASK, byte 4")
+        let reply = self.request(&get(FIELD_MOUSE, [MOUSE_STAGE_MASK, BANK_LIVE]))?;
+        Ok(reply[HEADER_LEN])
     }
 
     pub fn stage(&mut self, stage: u8) -> Result<Stage> {
-        todo!("MOUSE_STAGE + stage, then Stage::parse")
+        let mouse_stage = MOUSE_STAGE + stage;
+        let reply = self.request(&get(FIELD_MOUSE, [mouse_stage, BANK_LIVE]))?;
+        Stage::parse(&reply)
     }
 
     /// Fills in the one profile and the firmware version. Shared by probe and
