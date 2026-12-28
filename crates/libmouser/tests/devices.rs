@@ -96,7 +96,15 @@ fn every_shipped_device_is_a_mouse_on_a_driver_we_name_somewhere() {
     // be decided on. `c18` matches libratbag PR #1877; `keychron` has no upstream;
     // `aerox` isn't libratbag's `steelseries`, which is the older protocol.
     // `razer`: libratbag has no Razer driver; openrazer is a kernel module.
-    const NAMED_DRIVERS: &[&str] = &["hidpp20", "c18", "keychron", "aerox", "razer"];
+    // `corsair_nxp`: no upstream driver either; ckb-next is its own daemon.
+    const NAMED_DRIVERS: &[&str] = &[
+        "hidpp20",
+        "c18",
+        "keychron",
+        "aerox",
+        "razer",
+        "corsair_nxp",
+    ];
 
     for entry in shipped_db().entries() {
         assert_eq!(entry.device_type, DeviceType::Mouse, "{}", entry.name);
@@ -136,6 +144,7 @@ fn known_hardware_resolves_to_the_right_entry() {
         (BusType::Usb, 0x3434, 0xd03f, "Keychron M6"),
         // Wired only; the Aerox 5 Wireless has its own IDs.
         (BusType::Usb, 0x1038, 0x1850, "SteelSeries Aerox 5"),
+        (BusType::Usb, 0x1b1c, 0x1b3e, "Corsair Scimitar Pro"),
     ];
 
     for (bus, vendor, product, want) in cases {

@@ -1,0 +1,302 @@
+//! Corsair's older mouse protocol, which ckb-next calls NXP. `1b1c:1b3e` is
+//! the Scimitar Pro RGB. Newer Corsair mice speak Bragi, which is unrelated.
+//!
+//! Sources: ckb-next (GPL-2.0) and ckb-next/corsair-protocol (CC BY-SA 4.0),
+//! both reference only, checked against a read-only probe of fw 3.14
+//! (2026-12-27).
+//!
+//! Two nodes. Commands go to interface 1; replies come back on interface 0 as
+//! input report `0x0e`, in among the mouse movement. Both have usage page
+//! `0xffc2`; only interface 1 has no report IDs.
+//!
+//! ```text
+//! 0      command   0e get, 07 set
+//! 1      field
+//! 2..3   arguments
+//! 4..63  data
+//! ```
+//!
+//! A reply echoes bytes 0..3. A set gets no reply.
+//!
+//! Live bank only. The saved bank's DPI reads back mangled, and this model
+//! keeps its profile in files under field `17`.
+//!
+//! Corsair's older mouse protocol, which ckb-next calls NXP, probably after
+//! the chip maker. `1b1c:1b3e` is the Scimitar Pro RGB. Newer Corsair mice
+//! speak Bragi, which is unrelated.
+#![expect(unused_variables, reason = "goes with the last todo!()")]
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::descriptor::ReportDescriptor;
+use crate::device::Device;
+use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult};
+use crate::error::{Error, Result};
+use crate::hid::HidrawDevice;
+use crate::types::Color;
+
+// ------------------------------------------------------------ capabilities ---
+
+/// As the mouse numbers them. 0 is probably the sniper stage.
+pub const NUM_STAGES: u8 = 6;
+/// The stage behind resolution 0.
+pub const FIRST_STAGE: u8 = 1;
+
+/// Stage 0 isn't exposed
+pub const NUM_RESOLUTIONS: u8 = NUM_STAGES - FIRST_STAGE;
+
+pub const REPORT_RATES: [u32; 4] = [125, 250, 500, 1000];
+
+// -------------------------------------------------------------------- wire ---
+
+pub const CONFIG_USAGE_PAGE: u16 = 0xffc2;
+
+pub const REPORT_LEN: usize = 64;
+/// Bytes a reply echoes; data starts here.
+pub const HEADER_LEN: usize = 4;
+
+/// Also the input report ID replies arrive under.
+pub const CMD_GET: u8 = 0x0e;
+pub const CMD_SET: u8 = 0x07;
+
+pub const FIELD_IDENT: u8 = 0x01;
+pub const FIELD_POLLING: u8 = 0x0a;
+pub const FIELD_MOUSE: u8 = 0x13;
+
+/// Offsets into a whole reply, header included
+const IDENT_FIRMWARE: usize = 8;
+const IDENT_VENDOR: usize = 12;
+const IDENT_PRODUCT: usize = 14;
+const IDENT_POLL_MS: usize = 16;
+
+const STAGE_X: usize = 5;
+const STAGE_Y: usize = 7;
+const STAGE_RGB: usize = 9;
+
+/// Subcommands of [`FIELD_MOUSE`].
+pub const MOUSE_ACTIVE_STAGE: u8 = 0x02;
+pub const MOUSE_ANGLE_SNAP: u8 = 0x04;
+pub const MOUSE_STAGE_MASK: u8 = 0x05;
+/// Plus the stage number.
+pub const MOUSE_STAGE: u8 = 0xd0;
+
+pub const BANK_LIVE: u8 = 0x00;
+
+pub const REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
+
+// ----------------------------------------------------------------- packets ---
+
+pub type Report = [u8; REPORT_LEN];
+
+/// `0e <field> <args>`, zero-padded.
+pub fn get(field: u8, args: [u8; 2]) -> Report {
+    let mut bytes = [0u8; REPORT_LEN];
+    bytes[0] = CMD_GET;
+    bytes[1] = field;
+    bytes[2..(2 + args.len())].copy_from_slice(&args);
+    bytes
+}
+
+/// Compares the echoed header.
+pub fn is_reply_to(reply: &[u8], request: &Report) -> bool {
+    reply.get(..HEADER_LEN) == Some(&request[..HEADER_LEN])
+}
+
+fn le_u16(bytes: &[u8], o: usize) -> u16 {
+    u16::from_le_bytes([bytes[o], bytes[o + 1]])
+}
+
+/// Reply to [`FIELD_IDENT`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ident {
+    /// BCD: `0x0314` is 3.14.
+    pub firmware: u16,
+    pub vendor: u16,
+    pub product: u16,
+    pub poll_ms: u8,
+}
+
+impl Ident {
+    pub fn parse(reply: &[u8]) -> Result<Self> {
+        if reply.len() < IDENT_POLL_MS + 1 {
+            return Err(Error::invalid(
+                "Ident",
+                format!("{} bytes, need {}", reply.len(), IDENT_POLL_MS + 1),
+            ));
+        }
+        let firmware = le_u16(reply, IDENT_FIRMWARE);
+        let vendor = le_u16(reply, IDENT_VENDOR);
+        let product = le_u16(reply, IDENT_PRODUCT);
+        let poll_ms = reply[IDENT_POLL_MS];
+
+        Ok(Self {
+            firmware,
+            vendor,
+            product,
+            poll_ms,
+        })
+    }
+
+    pub fn report_rate(&self) -> Result<u32> {
+        match self.poll_ms {
+            0x01 => Ok(1000),
+            0x02 => Ok(500),
+            0x04 => Ok(250),
+            0x08 => Ok(125),
+            ms => Err(Error::invalid(
+                "polling interval",
+                format!("{ms} ms is not 1, 2, 4, or 8"),
+            )),
+        }
+    }
+}
+
+/// Reply to [`MOUSE_STAGE`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stage {
+    pub x: u16,
+    pub y: u16,
+    /// The DPI light while this stage is active.
+    pub color: Color,
+}
+
+impl Stage {
+    pub fn parse(reply: &[u8]) -> Result<Self> {
+        if reply.len() < STAGE_RGB + 3 {
+            return Err(Error::invalid(
+                "Stage",
+                format!("{} bytes, need {}", reply.len(), STAGE_RGB + 3),
+            ));
+        }
+
+        let x = le_u16(reply, STAGE_X);
+        let y = le_u16(reply, STAGE_Y);
+        let red = u32::from(reply[STAGE_RGB]);
+        let green = u32::from(reply[STAGE_RGB + 1]);
+        let blue = u32::from(reply[STAGE_RGB + 2]);
+        let color = Color::new(red, green, blue);
+
+        Ok(Self { x, y, color })
+    }
+}
+
+/// Resolution index to the mouse's stage number.
+pub fn stage_for(resolution: u32) -> Result<u8> {
+    if resolution >= u32::from(NUM_RESOLUTIONS) {
+        return Err(Error::NoSuchIndex {
+            kind: "stages",
+            index: resolution,
+        });
+    }
+
+    Ok(resolution as u8 + FIRST_STAGE)
+}
+
+/// The reverse. `None` for stage 0, which isn't exposed, and past the end.
+pub fn resolution_for(stage: u8) -> Option<u32> {
+    stage
+        .checked_sub(FIRST_STAGE)
+        .filter(|&s| s < NUM_RESOLUTIONS)
+        .map(u32::from)
+}
+
+// ------------------------------------------------------------------- nodes ---
+
+/// Interface 0's node, given interface 1's. `None` if it isn't there yet.
+pub fn reply_node(devnode: &Path) -> Option<PathBuf> {
+    todo!("sysfs: up to the USB device, bInterfaceNumber 00, then its hidraw/")
+}
+
+// ------------------------------------------------------------ conversation ---
+
+pub struct CorsairNxp<'a> {
+    /// Interface 1.
+    pub commands: &'a mut HidrawDevice,
+    /// Interface 0.
+    pub replies: &'a mut HidrawDevice,
+}
+
+impl<'a> CorsairNxp<'a> {
+    pub fn new(commands: &'a mut HidrawDevice, replies: &'a mut HidrawDevice) -> Self {
+        Self { commands, replies }
+    }
+
+    /// The page alone also matches interface 0.
+    pub fn is_config_node(descriptor: &ReportDescriptor) -> bool {
+        descriptor.has_usage_page(CONFIG_USAGE_PAGE) && descriptor.is_unnumbered()
+    }
+
+    /// Bound this by the deadline, not a count: at 1000 Hz a moving mouse
+    /// sends hundreds of reports before [`REQUEST_TIMEOUT`].
+    pub fn request(&mut self, request: &Report) -> Result<Report> {
+        todo!("drain replies, write behind a dummy 0x00, read until is_reply_to")
+    }
+
+    pub fn ident(&mut self) -> Result<Ident> {
+        todo!("request, then Ident::parse")
+    }
+
+    pub fn active_stage(&mut self) -> Result<u8> {
+        todo!("MOUSE_ACTIVE_STAGE, byte 4")
+    }
+
+    /// Bit n is stage n.
+    pub fn stage_mask(&mut self) -> Result<u8> {
+        todo!("MOUSE_STAGE_MASK, byte 4")
+    }
+
+    pub fn stage(&mut self, stage: u8) -> Result<Stage> {
+        todo!("MOUSE_STAGE + stage, then Stage::parse")
+    }
+
+    /// Fills in the one profile and the firmware version. Shared by probe and
+    /// reload.
+    pub fn read_into(&mut self, device: &mut Device) -> Result<()> {
+        todo!("read everything first, then assign, so a failure changes nothing")
+    }
+}
+
+// ------------------------------------------------------------------ driver ---
+
+pub struct CorsairNxpDriver;
+
+impl Driver for CorsairNxpDriver {
+    fn id(&self) -> &'static str {
+        "corsair_nxp"
+    }
+
+    fn probe(&self, ctx: ProbeContext<'_>) -> Result<ProbeResult> {
+        let descriptor = ReportDescriptor::parse(&ctx.hidraw.report_descriptor()?)?;
+        if !CorsairNxp::is_config_node(&descriptor) {
+            return Err(Error::ProbeFailed {
+                driver: self.id().to_owned(),
+                message: "not the configuration interface".to_owned(),
+            });
+        }
+        // NotLinked puts the node on the retry list.
+        let path = reply_node(ctx.hidraw.path())
+            .ok_or_else(|| Error::NotLinked("interface 0 isn't up yet".to_owned()))?;
+        let replies = HidrawDevice::open(path)?;
+        todo!("build the Device, read_into it, move `replies` into the backend")
+    }
+}
+
+pub struct CorsairNxpBackend {
+    /// Interface 0. The daemon only lends interface 1.
+    pub replies: HidrawDevice,
+}
+
+impl DeviceBackend for CorsairNxpBackend {
+    fn commit(&mut self, device: &mut Device, hidraw: &mut HidrawDevice) -> Result<()> {
+        Err(Error::Unsupported("writes on Corsair NXP mice yet"))
+    }
+
+    fn reload(&mut self, device: &mut Device, hidraw: &mut HidrawDevice) -> Result<()> {
+        CorsairNxp::new(hidraw, &mut self.replies).read_into(device)
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/corsair_nxp.rs"]
+mod tests;
