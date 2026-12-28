@@ -1,0 +1,63 @@
+# Keychron M6, the 1K one: full-speed USB, 1000 Hz ceiling. Not the M6 8K
+# (3434:d049), which hasn't been seen. Reports itself as "Keychron M6".
+#
+# Wired only. 2.4G and Bluetooth IDs haven't been seen: plug in, read HID_ID,
+# add them then.
+#
+# The driver recognises the config node and refuses it: the 1K transport
+# isn't written yet. Until it is, probe fails with Unsupported and nothing
+# reaches Piper.
+#
+# Captures: captures/keychron-m6/ (2026-12-07 configurator session, fw 1.0.7;
+# 2026-12-27 slot map and evdev at kind 0). Same rules as the M5 8K: written
+# from captures, never from Keychron's JS.
+#
+# Three hidraw nodes, not the 8K's five (read from sysfs 2026-12-27):
+#
+#   if 0  pages 0x01 0x09 0x0c       in 1                    boot mouse
+#   if 1  pages 0x01 0x07 0x08 0x0c  in 2 3, out 2           keyboard + consumer
+#   if 2  page  0x8c                 feature 0x51 0x52 0x53  config
+#                                    in 0xb1 0x54, out 0xb2  unused
+#
+# Config node: page 0x8C and feature report 0x51. The M5 8K's 2.4G bridge is
+# on 0x8C too, without 0x51.
+#
+# Transport: SET_FEATURE, then GET_FEATURE on the same report. The answer
+# comes back in the call, `[opcode, ..]`. A setter's answer is the report ID
+# alone, no status: read back to confirm, as the configurator does.
+#
+#   0x51  20 bytes   04 06 07 36 40 41 42 43 0b
+#   0x52  64 bytes   52 61 62   (buttons)
+#
+# Same as the 8K: 40 41 42 52 61 62, the base info and descriptor layouts,
+# `62 <slot> 00 <kind> <data>`. Different: descriptor is 06, base info 07 on
+# 0x51, no button-only Reset (43 08 resets everything). See
+# keychron-m5-8k.device for the shared layouts.
+#
+# Button slots, 2026-12-27. 15 of them, 00-0e; 0f ignores writes. 05-07 and
+# 0c take writes but no control reads them. Kind 0 sends:
+#
+#   00 left        BTN_LEFT     08 tilt left         REL_HWHEEL -1
+#   01 middle      BTN_MIDDLE   09 tilt right        REL_HWHEEL +1
+#   02 right       BTN_RIGHT    0a side wheel up     REL_HWHEEL +1
+#   03 front side  BTN_EXTRA    0b side wheel down   REL_HWHEEL -1
+#   04 rear side   BTN_SIDE     0d wheel down        REL_WHEEL -1
+#                               0e wheel up          REL_WHEEL +1
+#
+# The side buttons sit the other way round from the M5 8K, where 03 is the
+# rear one. The side wheel's sign rests on the press order in one watcher run.
+#
+# The DPI button is on the bottom and handled in firmware: no slot, no evdev
+# event. Not listed.
+#
+# 61 holds one kind byte per slot: [1 + i] for 00-07, [33 + (i - 8)] for
+# 08-0e.
+
+[Device]
+Name=Keychron M6
+DeviceMatch=usb:3434:d03f
+DeviceType=mouse
+Driver=keychron
+
+[Driver/keychron]
+Buttons=00;02;01;04;03;0e;0d;08;09;0a;0b

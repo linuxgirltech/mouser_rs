@@ -15,6 +15,7 @@ use libmouser::driver::ProbeContext;
 use libmouser::driver::Unlisted;
 use libmouser::driver::aerox::{self, Aerox, AeroxDriver};
 use libmouser::driver::c18::{C18, Command, NUM_RESOLUTIONS, OP_SET_DPI_STAGE};
+use libmouser::driver::corsair_nxp::{self, CorsairNxp, CorsairNxpDriver};
 use libmouser::driver::hidpp20::{
     DEVICE_INDEX_WIRED, DIRECTORY_SECTOR, FEATURE_ADJUSTABLE_DPI, FEATURE_COLOR_LED_EFFECTS,
     FEATURE_DEVICE_FW_VERSION, FEATURE_FEATURE_SET, FEATURE_ONBOARD_PROFILES, FEATURE_REPORT_RATE,
@@ -5490,4 +5491,128 @@ fn each_razer_mouse_has_one_config_node_and_a_boot_mouse() {
             usb.display()
         );
     }
+}
+
+/// Wired Scimitar Pro RGB.
+const SCIMITAR_PRO: (u16, u16) = (0x1b1c, 0x1b3e);
+
+#[test]
+#[ignore = "requires a Corsair Scimitar Pro"]
+fn the_scimitars_reply_node_is_its_other_node() {
+    // From sysfs, nothing opened. It has two nodes: one takes commands, so
+    // replies have to be on the other.
+    let (config, other): (Vec<_>, Vec<_>) = enumerate()
+        .expect("enumerate should work on a live system")
+        .into_iter()
+        .filter(|node| usb_ids(&node.syspath) == Some(SCIMITAR_PRO))
+        .partition(|node| {
+            let bytes = report_descriptor(&node.syspath)
+                .unwrap_or_else(|| panic!("{}: no descriptor", node.devnode.display()));
+            CorsairNxp::is_config_node(&ReportDescriptor::parse(&bytes).unwrap())
+        });
+    let ([config], [other]) = (&config[..], &other[..]) else {
+        panic!("want one node of each kind, got {config:?} and {other:?}; is it plugged in?");
+    };
+    println!(
+        "commands {}, replies {}",
+        config.devnode.display(),
+        other.devnode.display()
+    );
+    assert_eq!(
+        corsair_nxp::reply_node(&config.devnode).as_ref(),
+        Some(&other.devnode)
+    );
+}
+
+/// Its command node, then its reply node.
+fn open_scimitar() -> (HidrawDevice, HidrawDevice) {
+    let config = enumerate()
+        .expect("enumerate should work on a live system")
+        .into_iter()
+        .filter(|node| usb_ids(&node.syspath) == Some(SCIMITAR_PRO))
+        .find(|node| {
+            report_descriptor(&node.syspath).is_some_and(|bytes| {
+                CorsairNxp::is_config_node(&ReportDescriptor::parse(&bytes).unwrap())
+            })
+        })
+        .expect("no Scimitar Pro; is it plugged in?");
+    let replies = corsair_nxp::reply_node(&config.devnode).expect("no reply node");
+    (
+        HidrawDevice::open(&config.devnode).unwrap(),
+        HidrawDevice::open(replies).unwrap(),
+    )
+}
+
+/// Reads only.
+#[test]
+#[ignore = "requires a Corsair Scimitar Pro"]
+fn the_scimitar_identifies_itself() {
+    let (mut commands, mut replies) = open_scimitar();
+    let ident = CorsairNxp::new(&mut commands, &mut replies)
+        .ident()
+        .unwrap();
+    println!("{ident:x?}, {} Hz", ident.report_rate().unwrap());
+    assert_eq!((ident.vendor, ident.product), SCIMITAR_PRO);
+    // Not pinned to 3.14, so a firmware update doesn't fail it.
+    assert_ne!(ident.firmware, 0);
+}
+
+/// Reads only. Settings can change, so this checks ranges, not values.
+#[test]
+#[ignore = "requires a Corsair Scimitar Pro"]
+fn the_scimitars_stages_are_readable() {
+    let (mut commands, mut replies) = open_scimitar();
+    let mut mouse = CorsairNxp::new(&mut commands, &mut replies);
+    let active = mouse.active_stage().unwrap();
+    let mask = mouse.stage_mask().unwrap();
+    println!("active {active}, mask {mask:06b}");
+    assert!(active < corsair_nxp::NUM_STAGES);
+    assert_eq!(mask >> corsair_nxp::NUM_STAGES, 0);
+    for n in 0..corsair_nxp::NUM_STAGES {
+        let stage = mouse.stage(n).unwrap();
+        println!("{n}: {stage:?}");
+        // 16000 is ckb-next's limit for this model.
+        for dpi in [stage.x, stage.y] {
+            assert!((100..=16000).contains(&dpi), "stage {n}: {stage:?}");
+        }
+    }
+}
+
+/// Reads only. Interface 0 comes first, to be turned down.
+#[test]
+#[ignore = "requires a Corsair Scimitar Pro"]
+fn the_scimitar_probes_and_reloads() {
+    let db = DeviceDb::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
+        .expect("device database");
+    let entry = db
+        .find(BusType::Usb, SCIMITAR_PRO.0, SCIMITAR_PRO.1)
+        .expect("a .device entry for the Scimitar");
+    let (mut commands, mut replies) = open_scimitar();
+
+    let refused = CorsairNxpDriver.probe(ProbeContext {
+        entry,
+        hidraw: &mut replies,
+        slot: None,
+    });
+    assert!(matches!(refused, Err(Error::ProbeFailed { .. })));
+
+    let mut result = CorsairNxpDriver
+        .probe(ProbeContext {
+            entry,
+            hidraw: &mut commands,
+            slot: None,
+        })
+        .expect("probe");
+    println!("{:#?}", result.device);
+    assert_eq!(result.device.name, entry.name);
+    assert_eq!(result.device.devnode.as_deref(), Some(commands.path()));
+    assert_eq!(result.device.profiles[0].resolutions.len(), 5);
+
+    // Through the backend's own interface 0.
+    let probed = format!("{:?}", result.device);
+    result
+        .backend
+        .reload(&mut result.device, &mut commands)
+        .expect("reload");
+    assert_eq!(format!("{:?}", result.device), probed);
 }

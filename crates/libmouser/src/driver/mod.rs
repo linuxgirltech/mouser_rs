@@ -10,6 +10,7 @@ use crate::db::DeviceEntry;
 use crate::device::Device;
 use crate::driver::aerox::AeroxDriver;
 use crate::driver::c18::C18Driver;
+use crate::driver::corsair_nxp::CorsairNxpDriver;
 use crate::driver::hidpp20::Hidpp20Driver;
 use crate::driver::keychron::KeychronDriver;
 use crate::driver::razer::RazerDriver;
@@ -19,6 +20,7 @@ use crate::types::DeviceType;
 
 pub mod aerox;
 pub mod c18;
+pub mod corsair_nxp;
 pub mod hidpp20;
 pub mod keychron;
 pub mod razer;
@@ -109,8 +111,9 @@ impl DriverRegistry {
         let mut registry = Self::new();
         registry.register(Arc::new(AeroxDriver));
         registry.register(Arc::new(C18Driver));
-        registry.register(Arc::new(KeychronDriver));
+        registry.register(Arc::new(CorsairNxpDriver));
         registry.register(Arc::new(Hidpp20Driver));
+        registry.register(Arc::new(KeychronDriver));
         registry.register(Arc::new(RazerDriver));
         registry
     }

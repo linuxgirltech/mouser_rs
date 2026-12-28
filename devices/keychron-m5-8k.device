@@ -1,4 +1,5 @@
 # Keychron M5 8K vertical mouse. Reports itself as "Keychron M5 8K".
+
 # The M6 8K (3434:d049) probably shares the protocol. Not verified.
 #
 # Only the wired ID is listed. The 2.4G dongle has its own entry,

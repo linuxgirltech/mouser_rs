@@ -68,3 +68,12 @@ KERNEL=="hidraw*", SUBSYSTEM=="hidraw", IMPORT{builtin}="usb_id", ENV{ID_USB_VEN
 # on the wired 00c7. 1 is keyboard plus a numbered vendor mouse report, 2 a
 # boot keyboard, 3 and 4 identical HID LampArrays.
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", IMPORT{builtin}="usb_id", ENV{ID_USB_VENDOR_ID}=="1532", ENV{ID_USB_MODEL_ID}=="00c8", ENV{ID_USB_INTERFACE_NUM}=="00", TAG+="uaccess"
+
+# Glorious Model I2 (320f:831a), wired. Scoped to interface 2, the config
+# one (page 0xFF01, feature report 7): interface 1 is a keyboard collection.
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", IMPORT{builtin}="usb_id", ENV{ID_USB_VENDOR_ID}=="320f", ENV{ID_USB_MODEL_ID}=="831a", ENV{ID_USB_INTERFACE_NUM}=="02", TAG+="uaccess"
+
+# Corsair Scimitar Pro RGB (1b1c:1b3e). Both interfaces: commands go to 1
+# (page 0xFFC2, no report IDs), replies come back on 0 as input report 0x0e.
+# 0 is also the mouse and a keyboard collection.
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1b1c", ATTRS{idProduct}=="1b3e", TAG+="uaccess"
