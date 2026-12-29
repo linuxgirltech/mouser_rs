@@ -4,8 +4,10 @@
 //! is zero-filled here.
 
 use std::fs::{self, File};
+use std::io::{Seek, SeekFrom};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixDatagram;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::Instant;
 
@@ -257,6 +259,122 @@ fn a_truncated_stage_is_an_error_not_a_panic() {
         assert!(Stage::parse(&bytes[..len]).is_err(), "{len} bytes");
     }
     assert!(Stage::parse(&bytes).is_ok());
+}
+
+// -------------------------------------------------------------------- sets ---
+//
+// Layouts are ckb-next's. None has been sent to a mouse.
+
+const PLAIN: Stage = Stage {
+    x: 800,
+    y: 800,
+    color: Color::new(0xff, 0x00, 0x00),
+};
+
+/// A set is laid out like the reply to the matching get.
+#[test]
+fn set_stage_is_the_captured_reply_with_the_set_command() {
+    for (n, (bytes, dpi, color)) in (0..).zip(STAGES) {
+        let mut want = reply(&bytes);
+        want[0] = 0x07;
+        let stage = Stage {
+            x: dpi,
+            y: dpi,
+            color,
+        };
+        assert_eq!(set_stage(n, &stage).unwrap(), want, "stage {n}");
+    }
+}
+
+#[test]
+fn set_stage_flags_two_dpis_and_keeps_them_apart() {
+    let stage = Stage {
+        x: 800,
+        y: 1600,
+        color: Color::new(0x11, 0x22, 0x33),
+    };
+    let want = [
+        0x07, 0x13, 0xd1, 0x00, 0x01, 0x20, 0x03, 0x40, 0x06, 0x11, 0x22, 0x33,
+    ];
+    assert_eq!(set_stage(1, &stage).unwrap(), reply(&want));
+}
+
+#[test]
+fn set_stage_takes_dpis_from_100_to_16000() {
+    for dpi in [100, 101, 15999, 16000] {
+        let stage = Stage {
+            x: dpi,
+            y: dpi,
+            ..PLAIN
+        };
+        assert!(set_stage(1, &stage).is_ok(), "{dpi}");
+    }
+    for dpi in [0, 1, 99, 16001, u16::MAX] {
+        for stage in [Stage { x: dpi, ..PLAIN }, Stage { y: dpi, ..PLAIN }] {
+            assert!(set_stage(1, &stage).is_err(), "{stage:?}");
+        }
+    }
+}
+
+/// 256 is 0 after a cast to u8.
+#[test]
+fn set_stage_refuses_a_channel_over_255() {
+    for color in [
+        Color::new(256, 0, 0),
+        Color::new(0, 256, 0),
+        Color::new(0, 0, 256),
+    ] {
+        let stage = Stage { color, ..PLAIN };
+        assert!(set_stage(1, &stage).is_err(), "{color:?}");
+    }
+}
+
+#[test]
+fn set_active_stage_is_the_number_in_byte_4() {
+    for n in 0..NUM_STAGES {
+        let want = reply(&[0x07, 0x13, 0x02, 0x00, n]);
+        assert_eq!(set_active_stage(n).unwrap(), want, "stage {n}");
+    }
+}
+
+/// 0x30 and up overflow `MOUSE_STAGE + stage`.
+#[test]
+fn a_set_for_a_stage_the_mouse_doesnt_have_is_an_error() {
+    for n in [NUM_STAGES, 0x2f, 0x30, u8::MAX] {
+        assert!(set_stage(n, &PLAIN).is_err(), "stage {n}");
+        assert!(set_active_stage(n).is_err(), "active stage {n}");
+    }
+}
+
+#[test]
+fn set_stage_mask_is_the_mask_in_byte_4() {
+    for mask in [0b00_0001, 0b01_0011, 0b10_0000, 0b11_1111] {
+        let want = reply(&[0x07, 0x13, 0x05, 0x00, mask]);
+        assert_eq!(set_stage_mask(mask).unwrap(), want, "{mask:06b}");
+    }
+}
+
+#[test]
+fn a_mask_with_no_stage_or_an_unknown_one_is_an_error() {
+    for mask in [0, 0x40, 0x7f, 0x80, 0xff] {
+        assert!(set_stage_mask(mask).is_err(), "{mask:08b}");
+    }
+}
+
+/// `07 02` is a reset and `07 0c` starts a firmware update. The saved bank is 1.
+#[test]
+fn every_set_is_a_mouse_setting_in_the_live_bank() {
+    let mut sets = Vec::new();
+    for n in 0..=u8::MAX {
+        sets.extend(set_stage(n, &PLAIN));
+        sets.extend(set_active_stage(n));
+        sets.extend(set_stage_mask(n));
+    }
+    assert_eq!(sets.len(), 6 + 6 + 63);
+    for set in sets {
+        assert_eq!(set[..2], [0x07, 0x13], "{set:02x?}");
+        assert_eq!(set[3], 0, "{set:02x?}");
+    }
 }
 
 // ----------------------------------------------------------- stage numbers ---
@@ -569,6 +687,118 @@ fn a_failed_write_is_an_error_not_a_timeout() {
     drop(commands_mouse);
     let got = CorsairNxp::new(&mut commands, &mut replies).request(&get(FIELD_IDENT, [0, 0]));
     assert!(matches!(got, Err(Error::Io { .. })), "{got:?}");
+}
+
+// -------------------------------------------------------------------- send ---
+
+/// Active stage 3.
+const SET: [u8; 5] = [0x07, 0x13, 0x02, 0x00, 0x03];
+
+#[test]
+fn a_send_is_one_write_to_interface_1_behind_a_zero() {
+    let (mut commands, commands_mouse) = fake_node("/dev/hidraw-fake-1");
+    let (mut replies, replies_mouse) = fake_node("/dev/hidraw-fake-0");
+    let got = CorsairNxp::new(&mut commands, &mut replies).send(&reply(&SET));
+    assert!(got.is_ok(), "{got:?}");
+
+    let mut buf = [0xff; 128];
+    let n = commands_mouse.recv(&mut buf).expect("nothing was written");
+    assert_eq!(n, REPORT_LEN + 1);
+    assert_eq!(buf[0], 0x00, "the dummy report ID");
+    assert_eq!(buf[1..n], reply(&SET));
+    assert_nothing_sent(&commands_mouse);
+    assert_nothing_sent(&replies_mouse);
+}
+
+/// Sets are never answered.
+#[test]
+fn a_send_doesnt_wait_for_a_reply() {
+    let started = Instant::now();
+    let (got, _) = with_mouse(vec![], |mouse| mouse.send(&reply(&SET)));
+    let elapsed = started.elapsed();
+    assert!(got.is_ok(), "{got:?}");
+    assert!(elapsed < REQUEST_TIMEOUT, "took {elapsed:?}");
+}
+
+/// The gap has to come after the write, or a get right behind it has none.
+/// Best of five and half the delay, since the fake mouse can wake up late.
+#[test]
+fn a_send_leaves_the_mouse_time_before_the_next_packet() {
+    assert!(PACKET_DELAY >= Duration::from_millis(10));
+    let gap = || {
+        let (mut commands, commands_mouse) = fake_node("/dev/hidraw-fake-1");
+        let (mut replies, _replies_mouse) = fake_node("/dev/hidraw-fake-0");
+        let mouse = thread::spawn(move || {
+            let mut buf = [0; 128];
+            commands_mouse.recv(&mut buf).expect("nothing was written");
+            Instant::now()
+        });
+        let started = Instant::now();
+        let got = CorsairNxp::new(&mut commands, &mut replies).send(&reply(&SET));
+        let done = Instant::now();
+        got.unwrap();
+        assert!(done - started >= PACKET_DELAY, "{:?}", done - started);
+        done.saturating_duration_since(mouse.join().unwrap())
+    };
+    let longest = (0..5).map(|_| gap()).max().unwrap();
+    assert!(longest >= PACKET_DELAY / 2, "{longest:?} after the write");
+}
+
+/// How every write gets checked.
+#[test]
+fn a_get_after_a_send_reads_as_usual() {
+    let (got, requests) = with_mouse(captured(), |mouse| {
+        mouse.send(&reply(&SET))?;
+        mouse.active_stage()
+    });
+    assert_eq!(got.unwrap(), 3);
+    assert_eq!(
+        requests,
+        [reply(&SET), get(FIELD_MOUSE, [MOUSE_ACTIVE_STAGE, 0x00])]
+    );
+}
+
+#[test]
+fn a_send_to_an_unplugged_mouse_is_an_error() {
+    let (mut commands, commands_mouse) = fake_node("/dev/hidraw-fake-1");
+    let (mut replies, _replies_mouse) = fake_node("/dev/hidraw-fake-0");
+    drop(commands_mouse);
+    let got = CorsairNxp::new(&mut commands, &mut replies).send(&reply(&SET));
+    assert!(matches!(got, Err(Error::Io { .. })), "{got:?}");
+}
+
+/// A node that takes 10 bytes of a write: a sparse file 10 bytes short of the
+/// file size limit. The limit is for the whole test process, and 1 TiB is out
+/// of every other test's way.
+fn nearly_full_node() -> HidrawDevice {
+    const LIMIT: u64 = 1 << 40;
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` outlives both calls.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit), 0);
+        limit.rlim_cur = limit.rlim_cur.min(LIMIT);
+        assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
+    }
+    let n = COUNT.fetch_add(1, Ordering::Relaxed);
+    let name = format!("mouser-corsair-short-{}-{n}", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    let mut file = File::create_new(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    file.seek(SeekFrom::Start(limit.rlim_cur - 10)).unwrap();
+    node_from(file.into(), "/dev/hidraw-fake-1")
+}
+
+#[test]
+fn a_short_write_is_an_error_for_gets_and_sets() {
+    let (mut replies, _replies_mouse) = fake_node("/dev/hidraw-fake-0");
+    let got = CorsairNxp::new(&mut nearly_full_node(), &mut replies).send(&reply(&SET));
+    assert!(matches!(got, Err(Error::Commit(_))), "send: {got:?}");
+    let got = CorsairNxp::new(&mut nearly_full_node(), &mut replies).request(&reply(&GET_IDENT));
+    assert!(matches!(got, Err(Error::Commit(_))), "request: {got:?}");
 }
 
 // ------------------------------------------------------------------- ident ---
