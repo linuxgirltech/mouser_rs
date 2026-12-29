@@ -75,6 +75,9 @@ const STAGE_X: usize = 5;
 const STAGE_Y: usize = 7;
 const STAGE_RGB: usize = 9;
 
+pub const DPI_MIN: u16 = 100;
+pub const DPI_MAX: u16 = 16000;
+
 /// Subcommands of [`FIELD_MOUSE`].
 pub const MOUSE_ACTIVE_STAGE: u8 = 0x02;
 pub const MOUSE_ANGLE_SNAP: u8 = 0x04;
@@ -85,7 +88,8 @@ pub const MOUSE_STAGE: u8 = 0xd0;
 pub const BANK_LIVE: u8 = 0x00;
 
 pub const REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
-
+/// Between a set and the next packet.
+pub const PACKET_DELAY: Duration = Duration::from_millis(10);
 // ----------------------------------------------------------------- packets ---
 
 pub type Report = [u8; REPORT_LEN];
@@ -97,6 +101,73 @@ pub fn get(field: u8, args: [u8; 2]) -> Report {
     bytes[1] = field;
     bytes[2..(2 + args.len())].copy_from_slice(&args);
     bytes
+}
+
+fn set_mouse(sub: u8, data: &[u8]) -> Report {
+    let mut bytes = [0u8; REPORT_LEN];
+    bytes[0] = CMD_SET;
+    bytes[1] = FIELD_MOUSE;
+    bytes[2] = sub;
+    bytes[3] = BANK_LIVE;
+    bytes[HEADER_LEN..HEADER_LEN + data.len()].copy_from_slice(data);
+    bytes
+}
+
+pub fn set_stage(stage: u8, settings: &Stage) -> Result<Report> {
+    if stage >= NUM_STAGES {
+        return Err(Error::InvalidValue {
+            field: "stages",
+            message: format!("{stage:04x} out of bounds, {}", NUM_STAGES),
+        });
+    }
+    let mouse_stage = MOUSE_STAGE + stage;
+    for dpi in [settings.x, settings.y] {
+        if !(DPI_MIN..=DPI_MAX).contains(&dpi) {
+            return Err(Error::invalid(
+                "dpi",
+                format!("{dpi} is outside {DPI_MIN}..={DPI_MAX}"),
+            ));
+        }
+    }
+    let channel = |value: u32| {
+        u8::try_from(value).map_err(|_| Error::invalid("Color", format!("{value} past 255")))
+    };
+    let [r, g, b] = [
+        channel(settings.color.red)?,
+        channel(settings.color.green)?,
+        channel(settings.color.blue)?,
+    ];
+    let split = u8::from(settings.x != settings.y);
+    let [xl, xh] = settings.x.to_le_bytes();
+    let [yl, yh] = settings.y.to_le_bytes();
+    Ok(set_mouse(mouse_stage, &[split, xl, xh, yl, yh, r, g, b]))
+}
+
+pub fn set_active_stage(stage: u8) -> Result<Report> {
+    if stage >= NUM_STAGES {
+        return Err(Error::NoSuchIndex {
+            kind: "stage",
+            index: u32::from(stage),
+        });
+    }
+    Ok(set_mouse(MOUSE_ACTIVE_STAGE, &[stage]))
+}
+
+/// Bit n is stage n
+pub fn set_stage_mask(mask: u8) -> Result<Report> {
+    if mask == 0 {
+        return Err(Error::invalid(
+            "stage mask",
+            "at least one stage must stay enabled",
+        ));
+    }
+    if mask >> NUM_STAGES != 0 {
+        return Err(Error::invalid(
+            "stage mask",
+            format!("{mask:08b} has bits past stage {}", NUM_STAGES - 1),
+        ));
+    }
+    Ok(set_mouse(MOUSE_STAGE_MASK, &[mask]))
 }
 
 /// Compares the echoed header.
@@ -297,6 +368,11 @@ impl<'a> CorsairNxp<'a> {
                 return Ok(reply);
             }
         }
+    }
+
+    /// Sets get no reply. Read the setting back to check it.
+    pub fn send(&mut self, packet: &Report) -> Result<()> {
+        todo!()
     }
 
     pub fn ident(&mut self) -> Result<Ident> {
