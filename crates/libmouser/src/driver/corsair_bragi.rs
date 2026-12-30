@@ -1,0 +1,412 @@
+//! Corsair's newer mouse protocol, Bragi. `1b1c:1b80` is the Dark Core RGB
+//! Pro over its cable.
+//!
+//! Sources, reference only: ckb-next (GPL-2.0) and the iCUE captures in
+//! Electro707/Ironclaw_Wireless_Reverse_Engineering. Checked against reads of
+//! fw 5.0.41 (2026-12-29).
+//!
+//! One node, interface 1, no report IDs.
+//!
+//! ```text
+//! request           reply
+//! 0      08         0      00
+//! 1      command    1      command
+//! 2..63  arguments  2      status, 0 is ok
+//!                   3..63  data, junk if the status isn't 0
+//! ```
+//!
+//! A reply doesn't say which property, handle or file it is for.
+//!
+//! Live settings are properties. Profiles are files, and only open in
+//! software mode.
+
+// Until the bodies are in.
+#![allow(dead_code, unused_variables)]
+
+use std::time::Duration;
+
+use crate::device::Device;
+use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult};
+use crate::error::{Error, Result};
+use crate::hid::HidrawDevice;
+use crate::types::Color;
+
+// ------------------------------------------------------------ capabilities ---
+
+pub const NUM_PROFILES: usize = 3;
+pub const NUM_STAGES: u8 = 3;
+
+// -------------------------------------------------------------------- wire ---
+
+/// Interface 2 has it too.
+pub const CONFIG_USAGE_PAGE: u16 = 0xff42;
+
+pub const REPORT_LEN: usize = 64;
+/// Before a reply's data.
+pub const HEADER_LEN: usize = 3;
+pub const DATA_LEN: usize = REPORT_LEN - HEADER_LEN;
+
+pub const MAGIC: u8 = 0x08;
+
+pub const CMD_SET: u8 = 0x01;
+pub const CMD_GET: u8 = 0x02;
+pub const CMD_CLOSE: u8 = 0x05;
+pub const CMD_READ: u8 = 0x08;
+pub const CMD_STAT: u8 = 0x09;
+pub const CMD_OPEN: u8 = 0x0d;
+
+pub const STATUS_OK: u8 = 0x00;
+/// On open: the handle is in use, or the file can't be opened.
+pub const STATUS_NOT_OPENED: u8 = 0x03;
+pub const STATUS_NOT_SUPPORTED: u8 = 0x05;
+
+/// 0 is for lighting.
+pub const HANDLE_FILES: u8 = 0x01;
+
+/// Where [`CMD_STAT`] puts the size, in the data. `u32`.
+const STAT_SIZE: usize = 2;
+/// The largest seen is under 3 KiB.
+pub const MAX_FILE_LEN: usize = 64 * 1024;
+
+pub const REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Little-endian values. The settings file uses the same numbers.
+pub mod property {
+    /// 1 is 125 Hz, and each step doubles it.
+    pub const REPORT_RATE: u16 = 0x01;
+    pub const MODE: u16 = 0x03;
+    pub const ANGLE_SNAP: u16 = 0x07;
+    /// Three bytes: major, minor, patch.
+    pub const FIRMWARE: u16 = 0x13;
+    /// From 0 on the Ironclaw. Not checked here.
+    pub const ACTIVE_STAGE: u16 = 0x1e;
+    pub const DPI_X: u16 = 0x21;
+    pub const DPI_Y: u16 = 0x22;
+
+    // Refused as live reads, so settings file only.
+
+    /// Bit n is stage n. Bit 31 is always set, reason unknown.
+    pub const STAGE_MASK: u16 = 0x1f;
+    /// Plus twice the stage. Y is the next one up.
+    pub const STAGE_X: u16 = 0x23;
+    /// Plus the stage. `0x00RRGGBB`.
+    pub const STAGE_COLOR: u16 = 0x2f;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Mode {
+    Hardware = 1,
+    Software = 2,
+}
+
+impl Mode {
+    pub fn from_wire(value: u8) -> Result<Self> {
+        match value {
+            0x01 => Ok(Mode::Hardware),
+            0x02 => Ok(Mode::Software),
+            _ => Err(Error::invalid("mode", format!(
+                "{value} is not 1 or 2"
+            ))),
+        }
+    }
+}
+
+/// In Hz.
+pub fn report_rate(code: u8) -> Result<u32> {
+    match code {
+        1..=5 => Ok(125 << (code - 1)),
+        _ => Err(Error::invalid(
+            "report rate",
+            format!("code {code} is not 1 to 5"),
+        )),
+    }
+}
+
+// ----------------------------------------------------------------- packets ---
+
+pub type Report = [u8; REPORT_LEN];
+
+/// `08 <command> <args>`, zero-padded.
+fn packet(command: u8, args: &[u8]) -> Report {
+    let mut bytes = [0u8; REPORT_LEN];
+    bytes[0] = MAGIC;
+    bytes[1] = command;
+    bytes[2..(2 + args.len())].copy_from_slice(args);
+    bytes
+}
+
+/// `08 02 <property>`
+pub fn get(property: u16) -> Report {
+    let [pl, ph] = property.to_le_bytes();
+    packet(CMD_GET, &[pl, ph])
+}
+
+/// `08 01 <property> 00 <value>`
+pub fn set(property: u16, value: u16) -> Report {
+    let [pl, ph] = property.to_le_bytes();
+    let [vl, vh] = value.to_le_bytes();
+    packet(CMD_SET, &[pl, ph, vl, vh])
+}
+
+/// `08 0d <handle> <file>`
+pub fn open(handle: u8, file: FileId) -> Report {
+    let [fl, fh] = file.0.to_le_bytes();
+    packet(CMD_OPEN, &[handle, fl, fh])
+}
+
+/// `08 09 <handle>`
+pub fn stat(handle: u8) -> Report {
+    packet(CMD_STAT, &[handle])
+}
+
+/// `08 08 <handle>`. Each one returns the next [`DATA_LEN`] bytes.
+pub fn read(handle: u8) -> Report {
+    packet(CMD_READ, &[handle])
+}
+
+/// `08 05 01 <handle>`
+pub fn close(handle: u8) -> Report {
+    packet(CMD_CLOSE, &[0x01, handle])
+}
+
+/// Only compares the command; there's nothing else to go on.
+pub fn is_reply_to(reply: &[u8], request: &Report) -> bool {
+    reply.get(1) == request.get(1)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reply {
+    pub command: u8,
+    pub status: u8,
+    data: [u8; DATA_LEN],
+}
+
+impl Reply {
+    pub fn parse(report: &[u8]) -> Result<Self> {
+        let report: &Report = report.try_into().map_err(|_| {
+            Error::invalid(
+                "reply",
+                format!("{} bytes, need {REPORT_LEN}", report.len()),
+            )
+        })?;
+        let [_, command, status, data @ ..] = *report;
+        Ok(Self {
+            command,
+            status,
+            data,
+        })
+    }
+
+    /// The data, or an error if the mouse refused.
+    pub fn data(&self) -> Result<&[u8; DATA_LEN]> {
+        if self.status != STATUS_OK {
+            return Err(Error::Other(format!(
+                "command {:04x} refused, status {:04x}",
+                self.command, self.status
+            )));
+        }
+        Ok(&self.data)
+    }
+}
+
+// ------------------------------------------------------------------- files ---
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileId(pub u16);
+
+/// Each holds a [`Directory`], or nothing.
+pub const SLOTS: [FileId; NUM_PROFILES] = [FileId(0x07), FileId(0x08), FileId(0x09)];
+
+/// One profile: its name and where its files are.
+///
+/// ```text
+/// 0   1e f1
+/// 2   unknown, 4 bytes
+/// 6   bindings file
+/// 8   settings file
+/// 10  iCUE's own file, 0 if it never saved here
+/// 12  unknown file, 69 6c
+/// 14  unknown file, af 0b
+/// 30  name length
+/// 32  name, then a 0
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Directory {
+    pub bindings: Option<FileId>,
+    pub settings: Option<FileId>,
+    pub name: String,
+}
+
+impl Directory {
+    pub const MAGIC: [u8; 2] = [0x1e, 0xf1];
+
+    const BINDINGS: usize = 6;
+    const SETTINGS: usize = 8;
+    const NAME_LEN: usize = 30;
+    const NAME: usize = 32;
+
+    pub fn parse(file: &[u8]) -> Result<Self> {
+        todo!()
+    }
+}
+
+/// `3d d4`, a `u16` count, then a `u16` property and `u32` value for each.
+/// Keeps the ones we don't know, and the order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    entries: Vec<(u16, u32)>,
+}
+
+impl Settings {
+    pub const MAGIC: [u8; 2] = [0x3d, 0xd4];
+
+    const HEADER_LEN: usize = 4;
+    const ENTRY_LEN: usize = 6;
+
+    /// No checksum, so the length has to match the count exactly.
+    pub fn parse(file: &[u8]) -> Result<Self> {
+        todo!()
+    }
+
+    pub fn get(&self, property: u16) -> Option<u32> {
+        todo!()
+    }
+
+    /// `None` past the last stage, or if any of its properties is missing.
+    pub fn stage(&self, n: u8) -> Option<Stage> {
+        todo!()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stage {
+    pub x: u32,
+    pub y: u32,
+    pub color: Color,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredProfile {
+    pub name: String,
+    pub settings: Settings,
+}
+
+// ------------------------------------------------------------ conversation ---
+
+/// What the mouse is doing now, whichever profile it came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Live {
+    pub stage: u8,
+    pub x: u32,
+    pub y: u32,
+    pub report_rate: u32,
+}
+
+pub struct CorsairBragi<'a> {
+    pub hidraw: &'a mut HidrawDevice,
+}
+
+impl<'a> CorsairBragi<'a> {
+    pub fn new(hidraw: &'a mut HidrawDevice) -> Self {
+        Self { hidraw }
+    }
+
+    /// Takes the raw descriptor: interface 2 differs only in its usage and
+    /// having no output report, and `ReportDescriptor` keeps neither.
+    pub fn is_config_node(descriptor: &[u8]) -> bool {
+        todo!()
+    }
+
+    /// Drains first, so a late reply to the last request isn't taken for
+    /// this one's. A refusal is still `Ok`; see [`Reply::data`].
+    pub fn request(&mut self, request: &Report) -> Result<Reply> {
+        todo!()
+    }
+
+    pub fn property(&mut self, property: u16) -> Result<[u8; DATA_LEN]> {
+        todo!()
+    }
+
+    /// `major.minor.patch`
+    pub fn firmware(&mut self) -> Result<String> {
+        todo!()
+    }
+
+    pub fn live(&mut self) -> Result<Live> {
+        todo!()
+    }
+
+    pub fn mode(&mut self) -> Result<Mode> {
+        todo!()
+    }
+
+    /// Reads it back.
+    pub fn set_mode(&mut self, mode: Mode) -> Result<()> {
+        todo!()
+    }
+
+    /// Runs `f` in software mode, then puts back the mode it found, also when
+    /// `f` fails. If both fail, returns `f`'s error.
+    pub fn in_software_mode<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        todo!()
+    }
+
+    /// On [`STATUS_NOT_OPENED`], closes the handle and tries once more.
+    fn open_file(&mut self, file: FileId) -> Result<()> {
+        todo!()
+    }
+
+    /// Up to [`MAX_FILE_LEN`]. Closes the handle on errors too.
+    pub fn read_file(&mut self, file: FileId) -> Result<Vec<u8>> {
+        todo!()
+    }
+
+    /// `None` for an empty slot. Software mode only.
+    pub fn stored_profile(&mut self, slot: FileId) -> Result<Option<StoredProfile>> {
+        todo!()
+    }
+
+    /// Fills in the profiles and the firmware version. Shared by probe and
+    /// reload.
+    pub fn read_into(&mut self, device: &mut Device) -> Result<()> {
+        todo!()
+    }
+}
+
+/// No known property names the active slot. This takes the first whose live
+/// stage has the live DPI, else the first that isn't empty.
+pub fn guess_active(stored: &[Option<StoredProfile>], live: &Live) -> Option<usize> {
+    todo!()
+}
+
+// ------------------------------------------------------------------ driver ---
+
+pub struct CorsairBragiDriver;
+
+impl Driver for CorsairBragiDriver {
+    fn id(&self) -> &'static str {
+        "corsair_bragi"
+    }
+
+    fn probe(&self, ctx: ProbeContext<'_>) -> Result<ProbeResult> {
+        todo!()
+    }
+}
+
+pub struct CorsairBragiBackend;
+
+impl DeviceBackend for CorsairBragiBackend {
+    fn commit(&mut self, _device: &mut Device, _hidraw: &mut HidrawDevice) -> Result<()> {
+        Err(Error::Unsupported("writes on Corsair Bragi mice yet"))
+    }
+
+    fn reload(&mut self, device: &mut Device, hidraw: &mut HidrawDevice) -> Result<()> {
+        CorsairBragi::new(hidraw).read_into(device)
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/corsair_bragi.rs"]
+mod tests;
