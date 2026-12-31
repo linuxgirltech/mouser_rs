@@ -105,9 +105,7 @@ impl Mode {
         match value {
             0x01 => Ok(Mode::Hardware),
             0x02 => Ok(Mode::Software),
-            _ => Err(Error::invalid("mode", format!(
-                "{value} is not 1 or 2"
-            ))),
+            _ => Err(Error::invalid("mode", format!("{value} is not 1 or 2"))),
         }
     }
 }
@@ -247,8 +245,39 @@ impl Directory {
     const NAME: usize = 32;
 
     pub fn parse(file: &[u8]) -> Result<Self> {
-        todo!()
+        if file.len() < Self::NAME {
+            return Err(Error::invalid(
+                "directory",
+                format!("{} bytes, needed to be at least {}", file.len(), Self::NAME),
+            ));
+        }
+        if file[..2] != Self::MAGIC {
+            return Err(Error::invalid(
+                "directory",
+                format!("starts at {:02x?}, not {:02x?}", &file[..2], Self::MAGIC),
+            ));
+        }
+
+        // 0 is no file
+        let id = |at| Some(le_u16(file, at)).filter(|&id| id != 0).map(FileId);
+        let len = usize::from(le_u16(file, Self::NAME_LEN));
+        let name = file.get(Self::NAME..Self::NAME + len).ok_or_else(|| {
+            Error::invalid(
+                "directory",
+                format!("{len} byte name doesn't fit in {} bytes", file.len()),
+            )
+        })?;
+
+        Ok(Self {
+            bindings: id(Self::BINDINGS),
+            settings: id(Self::SETTINGS),
+            name: String::from_utf8_lossy(name).into_owned(),
+        })
     }
+}
+
+fn le_u16(bytes: &[u8], o: usize) -> u16 {
+    u16::from_le_bytes([bytes[o], bytes[o + 1]])
 }
 
 /// `3d d4`, a `u16` count, then a `u16` property and `u32` value for each.
@@ -266,16 +295,68 @@ impl Settings {
 
     /// No checksum, so the length has to match the count exactly.
     pub fn parse(file: &[u8]) -> Result<Self> {
-        todo!()
+        let &[m0, m1, cl, ch, ref body @ ..] = file else {
+            return Err(Error::invalid(
+                "settings",
+                format!(
+                    "{} bytes, need {} for the header",
+                    file.len(),
+                    Self::HEADER_LEN
+                ),
+            ));
+        };
+        if [m0, m1] != Self::MAGIC {
+            return Err(Error::invalid(
+                "settings",
+                format!("marker {m0:02x} {m1:02x}"),
+            ));
+        }
+        let count = usize::from(u16::from_le_bytes([cl, ch]));
+        if body.len() != count * Self::ENTRY_LEN {
+            return Err(Error::invalid(
+                "settings",
+                format!(
+                    "{count} entries need {} bytes, got {}",
+                    count * Self::ENTRY_LEN,
+                    body.len()
+                ),
+            ));
+        }
+        let entries = body
+            .as_chunks::<{ Self::ENTRY_LEN }>()
+            .0
+            .iter()
+            .map(|&[pl, ph, a, b, c, d]| {
+                (
+                    u16::from_le_bytes([pl, ph]),
+                    u32::from_le_bytes([a, b, c, d]),
+                )
+            })
+            .collect();
+        Ok(Self { entries })
     }
 
     pub fn get(&self, property: u16) -> Option<u32> {
-        todo!()
+        self.entries
+            .iter()
+            .find(|(id, _)| *id == property)
+            .map(|&(_, value)| value)
     }
 
     /// `None` past the last stage, or if any of its properties is missing.
     pub fn stage(&self, n: u8) -> Option<Stage> {
-        todo!()
+        if n >= NUM_STAGES {
+            return None;
+        }
+        let i = u16::from(n);
+        let x = property::STAGE_X + 2 * i;
+        let [_, red, green, blue] = self.get(property::STAGE_COLOR + i)?.to_be_bytes();
+        Some(Stage {
+            x: self.get(x)?,
+            y: self.get(x + 1)?,
+            color: Color::new(red.into(), green.into(), blue.into()),
+            enabled: self.get(property::STAGE_MASK)? & (1 << n) != 0,
+        })
     }
 }
 

@@ -106,6 +106,10 @@ the protocol behaviours that are not obvious from the wire format.
 `ratbagctl` is a working implementation of the same thing — use it as an
 oracle. Don't run it and `mouserd` against one device at the same time.
 
+mouser builds on Rust 1.95 or newer. With rustup, run `rustup toolchain install`
+in the repo to get the pinned toolchain from `rust-toolchain.toml`.
+Distro Rust packages ignore that file and work as long as they're 1.95+.
+
 ## Running mouserd
 
 On the session bus, no root or policy file needed. Piper won't see it there,
