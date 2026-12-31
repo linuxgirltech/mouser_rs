@@ -5524,8 +5524,9 @@ fn the_scimitars_reply_node_is_its_other_node() {
     );
 }
 
-/// Its command node, then its reply node.
-fn open_scimitar() -> (HidrawDevice, HidrawDevice) {
+/// Its command node, then its reply node. `None` if either is missing or won't
+/// open yet.
+fn find_scimitar() -> Option<(HidrawDevice, HidrawDevice)> {
     let config = enumerate()
         .expect("enumerate should work on a live system")
         .into_iter()
@@ -5534,13 +5535,16 @@ fn open_scimitar() -> (HidrawDevice, HidrawDevice) {
             report_descriptor(&node.syspath).is_some_and(|bytes| {
                 CorsairNxp::is_config_node(&ReportDescriptor::parse(&bytes).unwrap())
             })
-        })
-        .expect("no Scimitar Pro; is it plugged in?");
-    let replies = corsair_nxp::reply_node(&config.devnode).expect("no reply node");
-    (
-        HidrawDevice::open(&config.devnode).unwrap(),
-        HidrawDevice::open(replies).unwrap(),
-    )
+        })?;
+    let replies = corsair_nxp::reply_node(&config.devnode)?;
+    Some((
+        HidrawDevice::open(&config.devnode).ok()?,
+        HidrawDevice::open(replies).ok()?,
+    ))
+}
+
+fn open_scimitar() -> (HidrawDevice, HidrawDevice) {
+    find_scimitar().expect("no Scimitar Pro; is it plugged in, with the dev udev rule?")
 }
 
 /// Reads only.
@@ -5615,4 +5619,235 @@ fn the_scimitar_probes_and_reloads() {
         .reload(&mut result.device, &mut commands)
         .expect("reload");
     assert_eq!(format!("{:?}", result.device), probed);
+}
+
+/// The part of a stage reply with settings in it.
+const SCIMITAR_STAGE_LEN: usize = 12;
+
+/// Active stage, stage mask, and the start of every stage reply, unparsed.
+type ScimitarSettings = (u8, u8, Vec<[u8; SCIMITAR_STAGE_LEN]>);
+
+fn scimitar_settings(mouse: &mut CorsairNxp<'_>) -> Result<ScimitarSettings, Error> {
+    let active = mouse.active_stage()?;
+    let mask = mouse.stage_mask()?;
+    let mut stages = Vec::new();
+    for n in 0..corsair_nxp::NUM_STAGES {
+        let args = [corsair_nxp::MOUSE_STAGE + n, corsair_nxp::BANK_LIVE];
+        let reply = mouse.request(&corsair_nxp::get(corsair_nxp::FIELD_MOUSE, args))?;
+        stages.push(reply[..SCIMITAR_STAGE_LEN].try_into().unwrap());
+    }
+    Ok((active, mask, stages))
+}
+
+fn print_scimitar_settings(when: &str, (active, mask, stages): &ScimitarSettings) {
+    println!("{when}: active {active}, mask {mask:06b}");
+    for (n, bytes) in stages.iter().enumerate() {
+        println!("  {n}: {bytes:02x?}");
+    }
+}
+
+/// Writes, but only what stage 5 already holds. A mouse that ignores the write
+/// passes too. Not named after the Scimitar, so that filter stays read-only.
+#[test]
+#[ignore = "writes to a Corsair Scimitar Pro"]
+fn corsair_nxp_takes_stage_5_back_unchanged() {
+    const STAGE: u8 = 5;
+    let (mut commands, mut replies) = open_scimitar();
+    let mut mouse = CorsairNxp::new(&mut commands, &mut replies);
+
+    let before = scimitar_settings(&mut mouse).unwrap();
+    print_scimitar_settings("before", &before);
+
+    let packet = corsair_nxp::set_stage(STAGE, &mouse.stage(STAGE).unwrap()).unwrap();
+    println!("packet: {:02x?}", &packet[..SCIMITAR_STAGE_LEN]);
+    assert_eq!(packet[0], corsair_nxp::CMD_SET);
+    assert_eq!(
+        packet[1..SCIMITAR_STAGE_LEN],
+        before.2[usize::from(STAGE)][1..],
+        "not what stage {STAGE} holds; nothing was sent"
+    );
+    mouse.send(&packet).unwrap();
+
+    let after = scimitar_settings(&mut mouse).unwrap();
+    assert_eq!(after, before, "the write changed something");
+    println!("after: the same");
+}
+
+/// Stage 5 to 8000 DPI and back. The restore goes out before anything is
+/// checked, so a failure still leaves the mouse as it was.
+#[test]
+#[ignore = "writes to a Corsair Scimitar Pro"]
+fn corsair_nxp_changes_stage_5_and_restores_it() {
+    const STAGE: u8 = 5;
+    const DPI: u16 = 8000;
+    let (mut commands, mut replies) = open_scimitar();
+    let mut mouse = CorsairNxp::new(&mut commands, &mut replies);
+
+    let before = scimitar_settings(&mut mouse).unwrap();
+    print_scimitar_settings("before", &before);
+    let original = mouse.stage(STAGE).unwrap();
+    assert_ne!(original.x, DPI, "already {DPI}, left by a failed run?");
+    let changed = corsair_nxp::Stage {
+        x: DPI,
+        y: DPI,
+        ..original
+    };
+    let change = corsair_nxp::set_stage(STAGE, &changed).unwrap();
+    let restore = corsair_nxp::set_stage(STAGE, &original).unwrap();
+
+    let sent = mouse.send(&change);
+    let during = scimitar_settings(&mut mouse);
+    let restored = mouse.send(&restore);
+    let after = scimitar_settings(&mut mouse);
+
+    if let Ok(during) = &during {
+        print_scimitar_settings("during", during);
+    }
+    if let Ok(after) = &after {
+        print_scimitar_settings("after", after);
+    }
+    sent.expect("sending the change");
+    restored.expect("sending the restore");
+    let during = during.unwrap();
+    assert_eq!(after.unwrap(), before, "not restored");
+    assert_ne!(during, before, "the mouse ignored the write");
+
+    // Only stage 5, and only its DPI.
+    let mut want = before;
+    want.2[usize::from(STAGE)][1..].copy_from_slice(&change[1..SCIMITAR_STAGE_LEN]);
+    assert_eq!(during, want);
+}
+
+/// Switches the active stage for three seconds: the DPI light and the pointer
+/// speed should change. Leave the DPI button alone meanwhile.
+#[test]
+#[ignore = "writes to a Corsair Scimitar Pro"]
+fn corsair_nxp_switches_the_active_stage_and_back() {
+    let (mut commands, mut replies) = open_scimitar();
+    let mut mouse = CorsairNxp::new(&mut commands, &mut replies);
+
+    let before = scimitar_settings(&mut mouse).unwrap();
+    print_scimitar_settings("before", &before);
+    let target = if before.0 == 2 { 1 } else { 2 };
+    assert_ne!(before.1 & (1 << target), 0, "stage {target} is disabled");
+    let change = corsair_nxp::set_active_stage(target).unwrap();
+    let restore = corsair_nxp::set_active_stage(before.0).unwrap();
+
+    println!("stage {target} for three seconds");
+    let sent = mouse.send(&change);
+    let during = scimitar_settings(&mut mouse);
+    std::thread::sleep(Duration::from_secs(3));
+    let restored = mouse.send(&restore);
+    let after = scimitar_settings(&mut mouse);
+
+    if let Ok(during) = &during {
+        print_scimitar_settings("during", during);
+    }
+    if let Ok(after) = &after {
+        print_scimitar_settings("after", after);
+    }
+    sent.expect("sending the change");
+    restored.expect("sending the restore");
+    let during = during.unwrap();
+    assert_eq!(after.unwrap(), before, "not restored");
+    assert_ne!(during, before, "the mouse ignored the write");
+    assert_eq!(during, (target, before.1, before.2));
+}
+
+/// Whether live settings survive a replug. Either answer passes; it's printed.
+/// Follow the prompts, a minute each.
+#[test]
+#[ignore = "writes to a Corsair Scimitar Pro, which has to be replugged"]
+fn corsair_nxp_settings_across_a_replug() {
+    const STAGE: u8 = 5;
+    const DPI: u16 = 8000;
+    const PROMPT: Duration = Duration::from_secs(60);
+
+    fn wait_for<T>(mut poll: impl FnMut() -> Option<T>) -> Option<T> {
+        let deadline = Instant::now() + PROMPT;
+        while Instant::now() < deadline {
+            if let Some(got) = poll() {
+                return Some(got);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        None
+    }
+    let plugged_in = || {
+        enumerate()
+            .expect("enumerate should work on a live system")
+            .iter()
+            .any(|node| usb_ids(&node.syspath) == Some(SCIMITAR_PRO))
+    };
+
+    let (mut commands, mut replies) = open_scimitar();
+    let mut mouse = CorsairNxp::new(&mut commands, &mut replies);
+    let before = scimitar_settings(&mut mouse).unwrap();
+    print_scimitar_settings("before", &before);
+    let original = mouse.stage(STAGE).unwrap();
+    assert_ne!(original.x, DPI, "already {DPI}, left by a failed run?");
+    let active = if before.0 == 2 { 1 } else { 2 };
+    assert_ne!(before.1 & (1 << active), 0, "stage {active} is disabled");
+    let changed = corsair_nxp::Stage {
+        x: DPI,
+        y: DPI,
+        ..original
+    };
+    let restore = [
+        corsair_nxp::set_stage(STAGE, &original).unwrap(),
+        corsair_nxp::set_active_stage(before.0).unwrap(),
+    ];
+
+    let sent = mouse
+        .send(&corsair_nxp::set_stage(STAGE, &changed).unwrap())
+        .and_then(|()| mouse.send(&corsair_nxp::set_active_stage(active).unwrap()))
+        .and_then(|()| scimitar_settings(&mut mouse));
+    let mut want = before.clone();
+    want.0 = active;
+    want.2[usize::from(STAGE)][5..9].copy_from_slice(&[0x40, 0x1f, 0x40, 0x1f]);
+    let took = sent.as_ref().is_ok_and(|got| *got == want);
+    if took {
+        println!("\n>>> unplug the Scimitar");
+    }
+    if !took || wait_for(|| (!plugged_in()).then_some(())).is_none() {
+        for packet in &restore {
+            mouse.send(packet).expect("restoring");
+        }
+        assert_eq!(scimitar_settings(&mut mouse).unwrap(), before);
+        panic!("never unplugged, or the changes didn't take; restored. got {sent:x?}");
+    }
+    println!(">>> plug it back in");
+
+    // The nodes can show up before udev has set their permissions, and before
+    // the mouse answers.
+    let (mut commands, mut replies, after) = wait_for(|| {
+        let (mut commands, mut replies) = find_scimitar()?;
+        let got = scimitar_settings(&mut CorsairNxp::new(&mut commands, &mut replies)).ok()?;
+        Some((commands, replies, got))
+    })
+    .expect("it didn't come back, so nothing was restored");
+    print_scimitar_settings("replugged", &after);
+
+    let mut mouse = CorsairNxp::new(&mut commands, &mut replies);
+    for packet in &restore {
+        mouse.send(packet).expect("restoring");
+    }
+    let restored = scimitar_settings(&mut mouse).unwrap();
+    print_scimitar_settings("restored", &restored);
+
+    let stage = usize::from(STAGE);
+    let verdict = |kept, lost| match (kept, lost) {
+        (true, _) => "kept",
+        (_, true) => "lost",
+        _ => "something else",
+    };
+    println!(
+        "stage {STAGE}'s DPI: {}; active stage: {}",
+        verdict(
+            after.2[stage] == want.2[stage],
+            after.2[stage] == before.2[stage]
+        ),
+        verdict(after.0 == want.0, after.0 == before.0),
+    );
+    assert_eq!(restored, before, "not restored");
 }

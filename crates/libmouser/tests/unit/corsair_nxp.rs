@@ -842,30 +842,50 @@ fn captured_but(start: &[u8]) -> Vec<Report> {
     replies
 }
 
+/// Ends a fake mouse's thread.
+const STOP: [u8; 1] = [0xff];
+
+/// A mouse holding `held` and silent about the rest. If it `obeys`, a set
+/// changes what it holds. Joins to the requests it got.
+fn spawn_mouse(
+    mut held: Vec<Report>,
+    obeys: bool,
+    commands: UnixDatagram,
+    replies: UnixDatagram,
+) -> thread::JoinHandle<Vec<Report>> {
+    thread::spawn(move || {
+        let mut requests = Vec::new();
+        let mut buf = [0; REPORT_LEN + 1];
+        while let Ok(n) = commands.recv(&mut buf) {
+            if buf[..n] == STOP {
+                break;
+            }
+            let request: Report = buf[1..].try_into().unwrap();
+            requests.push(request);
+            let about = |r: &&mut Report| r[1..HEADER_LEN] == request[1..HEADER_LEN];
+            match (request[0], held.iter_mut().find(about)) {
+                (CMD_GET, Some(reply)) => {
+                    replies.send(reply).unwrap();
+                }
+                (CMD_SET, Some(reply)) if obeys => {
+                    reply[HEADER_LEN..].copy_from_slice(&request[HEADER_LEN..]);
+                }
+                _ => {}
+            }
+        }
+        requests
+    })
+}
+
 /// Runs `call` against a mouse that knows only `replies` and is silent about
 /// the rest. Also returns the requests it got.
 fn with_mouse<T>(
     replies: Vec<Report>,
     call: impl FnOnce(&mut CorsairNxp<'_>) -> T,
 ) -> (T, Vec<Report>) {
-    const STOP: [u8; 1] = [0xff];
     let (mut commands, commands_mouse) = fake_node("/dev/hidraw-fake-1");
     let (mut replies_node, replies_mouse) = fake_node("/dev/hidraw-fake-0");
-    let mouse = thread::spawn(move || {
-        let mut requests = Vec::new();
-        let mut buf = [0; REPORT_LEN + 1];
-        while let Ok(n) = commands_mouse.recv(&mut buf) {
-            if buf[..n] == STOP {
-                break;
-            }
-            let request: Report = buf[1..].try_into().unwrap();
-            requests.push(request);
-            if let Some(reply) = replies.iter().find(|r| is_reply_to(&r[..], &request)) {
-                replies_mouse.send(reply).unwrap();
-            }
-        }
-        requests
-    });
+    let mouse = spawn_mouse(replies, false, commands_mouse, replies_mouse);
     let got = call(&mut CorsairNxp::new(&mut commands, &mut replies_node));
     commands.write_output_report(&STOP).unwrap();
     (got, mouse.join().expect("the fake mouse panicked"))
@@ -991,16 +1011,30 @@ fn a_stage_with_two_dpis_is_separate() {
     assert_eq!(resolutions[0].dpi, Dpi::Single(800));
 }
 
-/// `commit` can't write yet, so nothing else is on offer. Goes when it can.
+/// `commit` can't write a rate or the mask yet. Those stay off the menu.
 #[test]
-fn only_the_current_settings_are_offered() {
+fn dpis_are_offered_but_not_rates_or_disabling() {
     let device = read_from(captured());
     let profile = &device.profiles[0];
     assert_eq!(profile.report_rates, [125]);
+    let range: Vec<u32> = (100..=16000).step_by(100).collect();
     for r in &profile.resolutions {
-        assert_eq!(r.dpis, [r.dpi.x()], "resolution {}", r.index);
+        assert_eq!(r.dpis, range, "resolution {}", r.index);
         assert!(!r.caps.disable, "resolution {}", r.index);
     }
+}
+
+/// Made up: stage 2 at 850, as another tool could leave it. Still ascending.
+#[test]
+fn a_dpi_between_the_steps_is_offered_too() {
+    let device = read_from(captured_but(&[
+        0x0e, 0x13, 0xd2, 0x00, 0x00, 0x52, 0x03, 0x52, 0x03, 0xff, 0xff, 0xff,
+    ]));
+    let mut want: Vec<u32> = (100..=16000).step_by(100).collect();
+    want.insert(8, 850);
+    let resolutions = &device.profiles[0].resolutions;
+    assert_eq!(resolutions[1].dpis, want);
+    assert!(!resolutions[0].dpis.contains(&850));
 }
 
 #[test]
@@ -1082,4 +1116,174 @@ fn a_failed_read_changes_nothing() {
             });
         }
     });
+}
+
+// ------------------------------------------------------------------ commit ---
+//
+// The fake mouse remembers sets, as the real one does.
+
+/// Commits to a mouse holding `held`. It ignores sets unless `obeys`. Returns
+/// the sets it got, in order.
+fn commit_to(held: Vec<Report>, obeys: bool, device: &mut Device) -> (Result<()>, Vec<Report>) {
+    let (mut commands, commands_mouse) = fake_node("/dev/hidraw-fake-1");
+    let (replies, replies_mouse) = fake_node("/dev/hidraw-fake-0");
+    let mouse = spawn_mouse(held, obeys, commands_mouse, replies_mouse);
+    let mut backend = CorsairNxpBackend { replies };
+    let got = backend.commit(device, &mut commands);
+    commands.write_output_report(&STOP).unwrap();
+    let mut sets = mouse.join().expect("the fake mouse panicked");
+    sets.retain(|request| request[0] != CMD_GET);
+    (got, sets)
+}
+
+fn set_dpi(device: &mut Device, resolution: usize, dpi: u32) {
+    let resolution = &mut device.profiles[0].resolutions[resolution];
+    resolution.set_dpi(Dpi::Single(dpi)).expect("set_dpi");
+}
+
+/// The set for `stage` with its captured colour.
+fn stage_set(stage: u8, x: u16, y: u16) -> Report {
+    let color = STAGES[usize::from(stage)].2;
+    set_stage(stage, &Stage { x, y, color }).unwrap()
+}
+
+#[test]
+fn a_commit_with_nothing_staged_sends_nothing() {
+    for mut device in [read_from(captured()), blank_device()] {
+        let (got, sets) = commit_to(captured(), true, &mut device);
+        assert!(got.is_ok(), "{got:?}");
+        assert!(sets.is_empty(), "{sets:02x?}");
+    }
+}
+
+/// One set and no more: not the other stages, nor the active one.
+#[test]
+fn a_new_dpi_is_written_to_its_own_stage() {
+    for (resolution, stage) in (0..5).zip(1..) {
+        let mut device = read_from(captured());
+        set_dpi(&mut device, resolution, 1200);
+        let (got, sets) = commit_to(captured(), true, &mut device);
+        assert!(got.is_ok(), "resolution {resolution}: {got:?}");
+        assert_eq!(sets, [stage_set(stage, 1200, 1200)]);
+        assert!(!device.is_dirty(), "resolution {resolution}");
+    }
+}
+
+/// Made up: stage 2's light isn't what it was at probe.
+#[test]
+fn a_new_dpi_keeps_the_color_the_mouse_has_now() {
+    let mut device = read_from(captured());
+    set_dpi(&mut device, 1, 1200);
+    let held = captured_but(&[
+        0x0e, 0x13, 0xd2, 0x00, 0x00, 0xdc, 0x05, 0xdc, 0x05, 0x11, 0x22, 0x33,
+    ]);
+    let (got, sets) = commit_to(held, true, &mut device);
+    assert!(got.is_ok(), "{got:?}");
+    let want = Stage {
+        x: 1200,
+        y: 1200,
+        color: Color::new(0x11, 0x22, 0x33),
+    };
+    assert_eq!(sets, [set_stage(2, &want).unwrap()]);
+}
+
+/// Someone pressed the DPI button since the last read.
+#[test]
+fn a_new_dpi_leaves_the_active_stage_where_the_mouse_has_it() {
+    let mut device = read_from(captured());
+    set_dpi(&mut device, 0, 1200);
+    let held = captured_but(&[0x0e, 0x13, 0x02, 0x00, 0x05]);
+    let (got, sets) = commit_to(held, true, &mut device);
+    assert!(got.is_ok(), "{got:?}");
+    assert_eq!(sets, [stage_set(1, 1200, 1200)]);
+}
+
+#[test]
+fn every_new_dpi_is_written() {
+    let mut device = read_from(captured());
+    set_dpi(&mut device, 0, 1200);
+    set_dpi(&mut device, 4, 16000);
+    let (got, mut sets) = commit_to(captured(), true, &mut device);
+    assert!(got.is_ok(), "{got:?}");
+    sets.sort();
+    assert_eq!(sets, [stage_set(1, 1200, 1200), stage_set(5, 16000, 16000)]);
+}
+
+/// Staged by hand, since `set_dpi` won't split an axis here.
+#[test]
+fn two_dpis_stay_two() {
+    let mut device = read_from(captured());
+    let resolution = &mut device.profiles[0].resolutions[2];
+    resolution.dpi = Dpi::Separate { x: 800, y: 1600 };
+    resolution.is_dirty = true;
+    let (got, sets) = commit_to(captured(), true, &mut device);
+    assert!(got.is_ok(), "{got:?}");
+    assert_eq!(sets, [stage_set(3, 800, 1600)]);
+}
+
+#[test]
+fn a_new_active_resolution_is_only_a_stage_switch() {
+    for (resolution, stage) in [(0, 1), (4, 5)] {
+        let mut device = read_from(captured());
+        let profile = &mut device.profiles[0];
+        profile.set_active_resolution(resolution).unwrap();
+        let (got, sets) = commit_to(captured(), true, &mut device);
+        assert!(got.is_ok(), "resolution {resolution}: {got:?}");
+        assert_eq!(sets, [set_active_stage(stage).unwrap()]);
+        assert!(!device.is_dirty(), "resolution {resolution}");
+    }
+}
+
+/// The other way round, the pointer runs at the old DPI for a moment.
+#[test]
+fn a_stage_gets_its_dpi_before_the_switch_to_it() {
+    let mut device = read_from(captured());
+    set_dpi(&mut device, 4, 1200);
+    device.profiles[0].set_active_resolution(4).unwrap();
+    let (got, sets) = commit_to(captured(), true, &mut device);
+    assert!(got.is_ok(), "{got:?}");
+    assert_eq!(
+        sets,
+        [stage_set(5, 1200, 1200), set_active_stage(5).unwrap()]
+    );
+}
+
+/// 66336 is 800 after a cast to u16.
+#[test]
+fn a_dpi_the_mouse_cant_take_stops_the_whole_commit() {
+    for dpi in [0, 99, 16001, 66336] {
+        let mut device = read_from(captured());
+        set_dpi(&mut device, 0, 1200);
+        let resolution = &mut device.profiles[0].resolutions[4];
+        resolution.dpi = Dpi::Single(dpi);
+        resolution.is_dirty = true;
+        let (got, sets) = commit_to(captured(), true, &mut device);
+        assert!(got.is_err(), "{dpi}");
+        assert!(sets.is_empty(), "{dpi}: {sets:02x?}");
+        assert!(device.is_dirty(), "{dpi}");
+    }
+}
+
+/// Only a readback tells: the writes themselves succeed.
+#[test]
+fn a_write_the_mouse_ignores_is_an_error() {
+    let mut new_dpi = read_from(captured());
+    set_dpi(&mut new_dpi, 0, 1200);
+    let mut new_active = read_from(captured());
+    new_active.profiles[0].set_active_resolution(0).unwrap();
+    for mut device in [new_dpi, new_active] {
+        let (got, sets) = commit_to(captured(), false, &mut device);
+        assert!(matches!(got, Err(Error::Commit(_))), "{sets:02x?}: {got:?}");
+        assert_eq!(sets.len(), 1);
+        assert!(device.is_dirty(), "{sets:02x?}");
+    }
+}
+
+#[test]
+fn a_commit_to_a_silent_mouse_is_a_timeout() {
+    let mut device = read_from(captured());
+    set_dpi(&mut device, 0, 1200);
+    let (got, _) = commit_to(vec![], true, &mut device);
+    assert!(matches!(got, Err(Error::Timeout { .. })), "{got:?}");
+    assert!(device.is_dirty());
 }
