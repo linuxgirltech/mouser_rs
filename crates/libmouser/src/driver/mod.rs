@@ -20,6 +20,7 @@ use crate::types::DeviceType;
 
 pub mod aerox;
 pub mod c18;
+pub mod corsair_bragi;
 pub mod corsair_nxp;
 pub mod hidpp20;
 pub mod keychron;
