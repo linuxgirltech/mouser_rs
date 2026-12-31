@@ -23,7 +23,7 @@
 // Until the bodies are in.
 #![allow(dead_code, unused_variables)]
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::device::Device;
 use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult, le_u16};
@@ -393,17 +393,60 @@ impl<'a> CorsairBragi<'a> {
     /// Takes the raw descriptor: interface 2 differs only in its usage and
     /// having no output report, and `ReportDescriptor` keeps neither.
     pub fn is_config_node(descriptor: &[u8]) -> bool {
-        todo!()
+        let [lo, hi] = CONFIG_USAGE_PAGE.to_le_bytes();
+        descriptor.starts_with(&[0x06, lo, hi, 0x09, 0x01])
     }
 
     /// Drains first, so a late reply to the last request isn't taken for
     /// this one's. A refusal is still `Ok`; see [`Reply::data`].
     pub fn request(&mut self, request: &Report) -> Result<Reply> {
-        todo!()
+        let mut old = [0u8; REPORT_LEN];
+        loop {
+            match self
+                .hidraw
+                .read_input_report_timeout(&mut old, Duration::ZERO)
+            {
+                Ok(_) => continue,
+                Err(Error::Timeout { .. }) => break,
+                Err(err) => return Err(err),
+            }
+        }
+
+        let mut buf = [0u8; REPORT_LEN + 1];
+        buf[1..=request.len()].copy_from_slice(request);
+        let written = self.hidraw.write_output_report(&buf)?;
+
+        if written < buf.len() {
+            return Err(Error::Other(format!(
+                "field {:#04x}: wrote {written} of {} bytes",
+                request[1],
+                buf.len()
+            )));
+        }
+
+        let deadline = Instant::now() + REQUEST_TIMEOUT;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining == Duration::ZERO {
+                return Err(Error::Timeout {
+                    path: self.hidraw.path().to_path_buf(),
+                    waited: REQUEST_TIMEOUT,
+                });
+            }
+            let mut reply = [0u8; REPORT_LEN];
+            let n = match self.hidraw.read_input_report_timeout(&mut reply, remaining) {
+                Ok(n) => n,
+                Err(Error::Timeout { .. }) => continue,
+                Err(err) => return Err(err),
+            };
+            if is_reply_to(&reply[..n], request) {
+                return Ok(Reply::parse(&reply)?);
+            }
+        }
     }
 
     pub fn property(&mut self, property: u16) -> Result<[u8; DATA_LEN]> {
-        todo!()
+        Ok(*self.request(&get(property))?.data()?)
     }
 
     /// `major.minor.patch`
