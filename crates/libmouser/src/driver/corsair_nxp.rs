@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use crate::descriptor::ReportDescriptor;
 use crate::device::Device;
-use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult};
+use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult, le_u16};
 use crate::error::{Error, Result};
 use crate::hid::HidrawDevice;
 use crate::types::Color;
@@ -173,10 +173,6 @@ pub fn set_stage_mask(mask: u8) -> Result<Report> {
 /// Compares the echoed header.
 pub fn is_reply_to(reply: &[u8], request: &Report) -> bool {
     reply.get(..HEADER_LEN) == Some(&request[..HEADER_LEN])
-}
-
-fn le_u16(bytes: &[u8], o: usize) -> u16 {
-    u16::from_le_bytes([bytes[o], bytes[o + 1]])
 }
 
 /// Reply to [`FIELD_IDENT`].

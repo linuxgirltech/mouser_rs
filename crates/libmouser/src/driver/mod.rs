@@ -172,3 +172,8 @@ impl std::fmt::Debug for DriverRegistry {
             .finish()
     }
 }
+
+/// Little-endian `u16` at `o`. Callers check the length first.
+fn le_u16(bytes: &[u8], o: usize) -> u16 {
+    u16::from_le_bytes([bytes[o], bytes[o + 1]])
+}

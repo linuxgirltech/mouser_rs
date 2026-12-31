@@ -26,7 +26,7 @@
 use std::time::Duration;
 
 use crate::device::Device;
-use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult};
+use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult, le_u16};
 use crate::error::{Error, Result};
 use crate::hid::HidrawDevice;
 use crate::types::Color;
@@ -274,10 +274,6 @@ impl Directory {
             name: String::from_utf8_lossy(name).into_owned(),
         })
     }
-}
-
-fn le_u16(bytes: &[u8], o: usize) -> u16 {
-    u16::from_le_bytes([bytes[o], bytes[o + 1]])
 }
 
 /// `3d d4`, a `u16` count, then a `u16` property and `u32` value for each.
