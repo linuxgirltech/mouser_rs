@@ -608,6 +608,20 @@ fn a_refused_request_is_still_a_reply() {
     assert_eq!(got.status, STATUS_NOT_SUPPORTED);
 }
 
+/// Zeros after a cut-off reply would read as status 0, no data.
+#[test]
+fn a_cut_off_reply_is_an_error() {
+    let (mut node, theirs, _ours) = fake_node();
+    let thread = thread::spawn(move || {
+        theirs.recv(&mut [0; 128]).expect("no request came");
+        theirs.send(&[0x00, CMD_GET]).unwrap();
+        theirs
+    });
+    let got = CorsairBragi::new(&mut node).request(&get(property::DPI_X));
+    thread.join().unwrap();
+    assert!(got.is_err(), "{got:?}");
+}
+
 #[test]
 fn no_reply_is_a_timeout() {
     let started = Instant::now();

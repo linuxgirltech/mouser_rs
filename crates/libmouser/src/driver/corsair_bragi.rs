@@ -440,7 +440,7 @@ impl<'a> CorsairBragi<'a> {
                 Err(err) => return Err(err),
             };
             if is_reply_to(&reply[..n], request) {
-                return Ok(Reply::parse(&reply)?);
+                return Reply::parse(&reply[..n]);
             }
         }
     }
@@ -451,15 +451,25 @@ impl<'a> CorsairBragi<'a> {
 
     /// `major.minor.patch`
     pub fn firmware(&mut self) -> Result<String> {
-        todo!()
+        let [major, minor, patch, ..] = self.property(property::FIRMWARE)?;
+        Ok(format!("{major}.{minor}.{patch}"))
     }
 
     pub fn live(&mut self) -> Result<Live> {
-        todo!()
+        let stage = self.property(property::ACTIVE_STAGE)?[0];
+        let x = u32::from(le_u16(&self.property(property::DPI_X)?, 0));
+        let y = u32::from(le_u16(&self.property(property::DPI_Y)?, 0));
+        let report_rate = report_rate(self.property(property::REPORT_RATE)?[4])?;
+        Ok(Live {
+            stage,
+            x,
+            y,
+            report_rate,
+        })
     }
 
     pub fn mode(&mut self) -> Result<Mode> {
-        todo!()
+        Mode::from_wire(self.property(property::MODE)?[0])
     }
 
     /// Reads it back.
