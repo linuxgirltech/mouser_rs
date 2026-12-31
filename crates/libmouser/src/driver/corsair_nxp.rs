@@ -368,7 +368,18 @@ impl<'a> CorsairNxp<'a> {
 
     /// Sets get no reply. Read the setting back to check it.
     pub fn send(&mut self, packet: &Report) -> Result<()> {
-        todo!()
+        let mut report = [0u8; REPORT_LEN + 1];
+        report[1..=packet.len()].copy_from_slice(packet);
+        let written = self.commands.write_output_report(&report)?;
+        if written != report.len() {
+            return Err(Error::Commit(format!(
+                "opcode {:#04x}: wrote {written} of {} bytes",
+                packet[1],
+                report.len()
+            )));
+        }
+        std::thread::sleep(PACKET_DELAY);
+        Ok(())
     }
 
     pub fn ident(&mut self) -> Result<Ident> {
