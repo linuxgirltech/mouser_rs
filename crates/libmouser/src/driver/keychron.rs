@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use crate::descriptor::ReportDescriptor;
 use crate::device::Profile;
-use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult};
+use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult, le_u16};
 use crate::error::{Error, Result};
 use crate::hid::HidrawDevice;
 use crate::types::ButtonAction;
@@ -614,11 +614,6 @@ pub struct BaseInfo {
     /// Index into [`LIFT_OFF_DISTANCES_UM`].
     pub lift_off: u8,
     pub sensor_flags: u8,
-}
-
-/// Little-endian `u16` at `o`. Callers check the length first.
-fn le_u16(bytes: &[u8], o: usize) -> u16 {
-    u16::from_le_bytes([bytes[o], bytes[o + 1]])
 }
 
 impl BaseInfo {

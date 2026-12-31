@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crate::descriptor::ReportDescriptor;
 use crate::device::{Button, Device, Led, Profile, Resolution};
-use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult};
+use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult, le_u16};
 use crate::error::{Error, Result};
 use crate::hid::HidrawDevice;
 use crate::hid_usage;
@@ -308,8 +308,8 @@ struct RawAction {
 fn read_slot(table: &[u8; PAYLOAD_LEN], button: usize) -> RawAction {
     let o = BUTTON_SLOT_OFFSETS[button];
     RawAction {
-        kind: u16::from_le_bytes([table[o], table[o + 1]]),
-        value: u16::from_le_bytes([table[o + 2], table[o + 3]]),
+        kind: le_u16(table, o),
+        value: le_u16(table, o + 2),
     }
 }
 
