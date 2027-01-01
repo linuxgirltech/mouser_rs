@@ -352,20 +352,44 @@ fn live(stage: u8, dpi: u32) -> Live {
 }
 
 #[test]
-fn the_active_profile_has_the_live_dpi_at_the_live_stage() {
+fn a_stage_is_found_by_its_dpi() {
+    let settings = Settings::parse(&settings(1)).unwrap();
+    assert_eq!(settings.stage_at(400, 400), Some(0));
+    assert_eq!(settings.stage_at(1500, 1500), Some(2));
+    assert_eq!(settings.stage_at(800, 400), None);
+    assert_eq!(settings.stage_at(3000, 3000), None);
+}
+
+/// The DPI button skips them, so the mouse can't be on one.
+#[test]
+fn a_stage_switched_off_is_not_found_by_its_dpi() {
+    let mut file = settings(0);
+    file[6..10].copy_from_slice(&0x8000_0005_u32.to_le_bytes());
+    let settings = Settings::parse(&file).unwrap();
+    assert_eq!(settings.stage_at(1500, 1500), None);
+    assert_eq!(settings.stage_at(3000, 3000), Some(2));
+}
+
+/// Each of these was seen on the mouse with property 1e at 1.
+#[test]
+fn the_active_profile_is_the_first_with_the_live_dpi() {
     let all = [stored(0), stored(1), stored(2)];
-    // As read from the mouse. HW1 has 800 as well, at stage 0.
-    assert_eq!(guess_active(&all, &live(1, 800)), Some(1));
-    assert_eq!(guess_active(&all, &live(0, 800)), Some(0));
-    assert_eq!(guess_active(&all, &live(2, 6000)), Some(2));
+    for (dpi, slot) in [(800, 0), (1500, 0), (3000, 0), (400, 1)] {
+        assert_eq!(guess_active(&all, &live(1, dpi)), Some(slot), "{dpi}");
+    }
+    assert_eq!(guess_active(&all, &live(1, 6000)), Some(2));
+    assert_eq!(guess_active(&[None, stored(1)], &live(1, 800)), Some(1));
 }
 
 #[test]
 fn both_axes_have_to_match() {
     let all = [stored(0), stored(1), stored(2)];
-    let mut live = live(1, 800);
-    live.y = 900;
-    assert_eq!(guess_active(&all, &live), Some(0));
+    // Only HW2 has 400, so a match on one axis would be Some(1).
+    for (x, y) in [(400, 900), (900, 400)] {
+        let mut live = live(1, x);
+        live.y = y;
+        assert_eq!(guess_active(&all, &live), Some(0), "{x} by {y}");
+    }
 }
 
 #[test]
@@ -608,6 +632,20 @@ fn a_refused_request_is_still_a_reply() {
     assert_eq!(got.status, STATUS_NOT_SUPPORTED);
 }
 
+/// Zeros after a cut-off reply would read as status 0, no data.
+#[test]
+fn a_cut_off_reply_is_an_error() {
+    let (mut node, theirs, _ours) = fake_node();
+    let thread = thread::spawn(move || {
+        theirs.recv(&mut [0; 128]).expect("no request came");
+        theirs.send(&[0x00, CMD_GET]).unwrap();
+        theirs
+    });
+    let got = CorsairBragi::new(&mut node).request(&get(property::DPI_X));
+    thread.join().unwrap();
+    assert!(got.is_err(), "{got:?}");
+}
+
 #[test]
 fn no_reply_is_a_timeout() {
     let started = Instant::now();
@@ -675,6 +713,24 @@ fn a_mode_that_doesnt_take_is_an_error() {
     mouse.ignores_mode = Some(2);
     let ran = with_mouse(mouse, |mouse| mouse.set_mode(Mode::Software));
     assert!(ran.got.is_err());
+}
+
+/// The refusal itself, not what a read-back makes of it.
+#[test]
+fn a_refused_mode_is_an_error_without_a_read_back() {
+    let (mut node, theirs, _ours) = fake_node();
+    let thread = thread::spawn(move || {
+        theirs.recv(&mut [0; 128]).expect("no request came");
+        let refusal = padded(&[0x00, CMD_SET, STATUS_NOT_SUPPORTED]);
+        theirs.send(&refusal).unwrap();
+        theirs
+    });
+    let got = CorsairBragi::new(&mut node).set_mode(Mode::Software);
+    let theirs = thread.join().unwrap();
+    let err = got.unwrap_err().to_string();
+    assert!(err.contains("refused"), "{err}");
+    theirs.set_nonblocking(true).unwrap();
+    assert!(theirs.recv(&mut [0; 128]).is_err(), "sent something else");
 }
 
 #[test]
@@ -867,15 +923,44 @@ fn the_whole_mouse_reads() {
     }
 }
 
-/// Stage 1 at 800 is HW2, if stages count from 0.
+/// The captured mouse, moved to `dpi` with the DPI button.
+fn captured_at(dpi: u16) -> FakeMouse {
+    let mut mouse = FakeMouse::captured();
+    for axis in [0x21, 0x22] {
+        mouse.properties.insert(axis, dpi.to_le_bytes().to_vec());
+    }
+    mouse
+}
+
+/// Property 1e is 1 throughout, as on the mouse.
 #[test]
-fn the_live_stage_is_active_in_the_active_profile() {
-    let device = read_device(FakeMouse::captured()).got.unwrap();
-    let active: Vec<_> = device.profiles.iter().map(|p| p.is_active).collect();
-    assert_eq!(active, [false, true, false]);
-    let stages = &device.profiles[1].resolutions;
-    let active: Vec<_> = stages.iter().map(|res| res.is_active).collect();
-    assert_eq!(active, [false, true, false]);
+fn the_stage_with_the_live_dpi_is_active_in_the_active_profile() {
+    for (dpi, slot, stage) in [
+        (800, 0, 0),
+        (1500, 0, 1),
+        (3000, 0, 2),
+        (400, 1, 0),
+        (6000, 2, 2),
+    ] {
+        let device = read_device(captured_at(dpi)).got.unwrap();
+        let active = device.profiles.iter().position(|p| p.is_active);
+        assert_eq!(active, Some(slot), "{dpi}");
+        let stages = &device.profiles[slot].resolutions;
+        let active = stages.iter().position(|res| res.is_active);
+        assert_eq!(active, Some(stage), "{dpi}");
+    }
+}
+
+/// Also with a DPI that no profile has.
+#[test]
+fn every_saved_profile_has_one_active_stage() {
+    for dpi in [400, 1234, 6000] {
+        let device = read_device(captured_at(dpi)).got.unwrap();
+        for profile in &device.profiles {
+            let active = profile.resolutions.iter().filter(|res| res.is_active);
+            assert_eq!(active.count(), 1, "{} at {dpi}", profile.name);
+        }
+    }
 }
 
 #[test]

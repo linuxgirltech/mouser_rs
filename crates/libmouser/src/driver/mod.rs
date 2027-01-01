@@ -10,6 +10,7 @@ use crate::db::DeviceEntry;
 use crate::device::Device;
 use crate::driver::aerox::AeroxDriver;
 use crate::driver::c18::C18Driver;
+use crate::driver::corsair_bragi::CorsairBragiDriver;
 use crate::driver::corsair_nxp::CorsairNxpDriver;
 use crate::driver::hidpp20::Hidpp20Driver;
 use crate::driver::keychron::KeychronDriver;
@@ -112,6 +113,7 @@ impl DriverRegistry {
         let mut registry = Self::new();
         registry.register(Arc::new(AeroxDriver));
         registry.register(Arc::new(C18Driver));
+        registry.register(Arc::new(CorsairBragiDriver));
         registry.register(Arc::new(CorsairNxpDriver));
         registry.register(Arc::new(Hidpp20Driver));
         registry.register(Arc::new(KeychronDriver));

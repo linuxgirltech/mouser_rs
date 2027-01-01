@@ -1,0 +1,6 @@
+# Corsair Dark Core RGB Pro via USB
+[Device]
+Name=Corsair Dark Core RGB Pro
+DeviceMatch=usb:1b1c:1b80
+Driver=corsair_bragi
+DeviceType=mouse
