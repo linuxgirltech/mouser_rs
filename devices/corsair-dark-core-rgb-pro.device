@@ -1,0 +1,6 @@
+# Corsair Scimitar Pro via USB
+[Device]
+Name=Corsair Scimitar Pro
+DeviceMatch=usb:1b1c:1b80
+Driver=corsair_bragi
+DeviceType=mouse

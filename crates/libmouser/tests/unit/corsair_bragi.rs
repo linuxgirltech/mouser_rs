@@ -691,6 +691,24 @@ fn a_mode_that_doesnt_take_is_an_error() {
     assert!(ran.got.is_err());
 }
 
+/// The refusal itself, not what a read-back makes of it.
+#[test]
+fn a_refused_mode_is_an_error_without_a_read_back() {
+    let (mut node, theirs, _ours) = fake_node();
+    let thread = thread::spawn(move || {
+        theirs.recv(&mut [0; 128]).expect("no request came");
+        let refusal = padded(&[0x00, CMD_SET, STATUS_NOT_SUPPORTED]);
+        theirs.send(&refusal).unwrap();
+        theirs
+    });
+    let got = CorsairBragi::new(&mut node).set_mode(Mode::Software);
+    let theirs = thread.join().unwrap();
+    let err = got.unwrap_err().to_string();
+    assert!(err.contains("refused"), "{err}");
+    theirs.set_nonblocking(true).unwrap();
+    assert!(theirs.recv(&mut [0; 128]).is_err(), "sent something else");
+}
+
 #[test]
 fn software_mode_lasts_as_long_as_the_closure() {
     let ran = with_mouse(FakeMouse::captured(), |mouse| {

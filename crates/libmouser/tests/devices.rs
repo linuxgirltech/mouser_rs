@@ -104,6 +104,7 @@ fn every_shipped_device_is_a_mouse_on_a_driver_we_name_somewhere() {
         "aerox",
         "razer",
         "corsair_nxp",
+        "corsair_bragi",
     ];
 
     for entry in shipped_db().entries() {

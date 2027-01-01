@@ -30,6 +30,7 @@ use crate::driver::{DeviceBackend, Driver, ProbeContext, ProbeResult, le_u16};
 use crate::error::{Error, Result};
 use crate::hid::HidrawDevice;
 use crate::types::Color;
+use crate::{Dpi, ModelId, Profile, Resolution};
 
 // ------------------------------------------------------------ capabilities ---
 
@@ -63,8 +64,6 @@ pub const STATUS_NOT_SUPPORTED: u8 = 0x05;
 /// 0 is for lighting.
 pub const HANDLE_FILES: u8 = 0x01;
 
-/// Where [`CMD_STAT`] puts the size, in the data. `u32`.
-const STAT_SIZE: usize = 2;
 /// The largest seen is under 3 KiB.
 pub const MAX_FILE_LEN: usize = 64 * 1024;
 
@@ -418,7 +417,7 @@ impl<'a> CorsairBragi<'a> {
 
         if written < buf.len() {
             return Err(Error::Other(format!(
-                "field {:#04x}: wrote {written} of {} bytes",
+                "command {:#04x}: wrote {written} of {} bytes",
                 request[1],
                 buf.len()
             )));
@@ -474,7 +473,7 @@ impl<'a> CorsairBragi<'a> {
 
     /// Reads it back.
     pub fn set_mode(&mut self, mode: Mode) -> Result<()> {
-        let request = self.request(&set(property::MODE, mode as u16))?.data();
+        self.request(&set(property::MODE, mode as u16))?.data()?;
         match self.mode()? {
             now if now == mode => Ok(()),
             now => Err(Error::Other(format!(
@@ -502,30 +501,128 @@ impl<'a> CorsairBragi<'a> {
 
     /// On [`STATUS_NOT_OPENED`], closes the handle and tries once more.
     fn open_file(&mut self, file: FileId) -> Result<()> {
-        todo!()
+        let mut reply = self.request(&open(HANDLE_FILES, file))?;
+        if reply.status == STATUS_NOT_OPENED {
+            self.request(&close(HANDLE_FILES))?;
+            reply = self.request(&open(HANDLE_FILES, file))?;
+        }
+        reply.data()?;
+        Ok(())
+    }
+
+    /// The rest of [`Self::read_file`], which closes the handle after.
+    fn read_open_file(&mut self) -> Result<Vec<u8>> {
+        let [_, _, a, b, c, d, ..] = *self.request(&stat(HANDLE_FILES))?.data()?;
+        // Size is a u32 at 2
+        let size = u32::from_le_bytes([a, b, c, d]) as usize;
+        if size > MAX_FILE_LEN {
+            return Err(Error::invalid(
+                "file size",
+                format!("{size} bytes, the most is {MAX_FILE_LEN}"),
+            ));
+        }
+        let mut bytes = Vec::with_capacity(size);
+        while bytes.len() < size {
+            let reply = self.request(&read(HANDLE_FILES))?;
+            let take = DATA_LEN.min(size - bytes.len());
+            bytes.extend_from_slice(&reply.data()?[..take]);
+        }
+        Ok(bytes)
     }
 
     /// Up to [`MAX_FILE_LEN`]. Closes the handle on errors too.
     pub fn read_file(&mut self, file: FileId) -> Result<Vec<u8>> {
-        todo!()
+        self.open_file(file)?;
+        let result = self.read_open_file();
+        if let Err(err) = self
+            .request(&close(HANDLE_FILES))
+            .and_then(|reply| reply.data().map(|_| ()))
+        {
+            tracing::warn!("file {:#06x} not closed: {err}", file.0);
+        }
+        result
     }
 
     /// `None` for an empty slot. Software mode only.
     pub fn stored_profile(&mut self, slot: FileId) -> Result<Option<StoredProfile>> {
-        todo!()
+        let file = self.read_file(slot)?;
+        if file.is_empty() {
+            return Ok(None);
+        }
+        let directory = Directory::parse(&file)?;
+        let Some(id) = directory.settings else {
+            return Err(Error::invalid("directory", "no settings file"));
+        };
+        let settings = Settings::parse(&self.read_file(id)?)?;
+        Ok(Some(StoredProfile {
+            name: directory.name,
+            settings,
+        }))
     }
 
     /// Fills in the profiles and the firmware version. Shared by probe and
     /// reload.
     pub fn read_into(&mut self, device: &mut Device) -> Result<()> {
-        todo!()
+        let mut profiles = Vec::with_capacity(NUM_PROFILES);
+        let firmware = self.firmware()?;
+        let live = self.live()?;
+        let stored = self.in_software_mode(|mouse| {
+            SLOTS
+                .iter()
+                .map(|&slot| mouse.stored_profile(slot))
+                .collect::<Result<Vec<_>>>()
+        })?;
+        let active = guess_active(&stored, &live).unwrap_or(0);
+        for (i, slot) in stored.into_iter().enumerate() {
+            let mut profile = Profile::new(i as u32);
+            profile.is_active = i == active;
+            let Some(StoredProfile { name, settings }) = slot else {
+                profile.disabled = true;
+                profiles.push(profile);
+                continue;
+            };
+            profile.name = name;
+            profile.report_rate = live.report_rate;
+            profile.report_rates = vec![live.report_rate];
+            for n in 0..NUM_STAGES {
+                let stage = settings
+                    .stage(n)
+                    .ok_or_else(|| Error::invalid("settings", format!("stage {n} is missing")))?;
+                let (x, y) = (stage.x, stage.y);
+                let dpi = if x == y {
+                    Dpi::Single(x)
+                } else {
+                    Dpi::Separate { x, y }
+                };
+                let dpis = vec![x];
+                let mut res = Resolution::new(n.into(), dpi, dpis);
+                res.is_disabled = !stage.enabled;
+                res.is_active = n == live.stage;
+                res.is_default = res.is_active;
+                profile.resolutions.push(res);
+            }
+            profiles.push(profile);
+        }
+        device.firmware_version = firmware;
+        device.profiles = profiles;
+        Ok(())
     }
 }
 
 /// No known property names the active slot. This takes the first whose live
 /// stage has the live DPI, else the first that isn't empty.
 pub fn guess_active(stored: &[Option<StoredProfile>], live: &Live) -> Option<usize> {
-    todo!()
+    stored
+        .iter()
+        .position(|slot| {
+            slot.as_ref().is_some_and(|profile| {
+                profile
+                    .settings
+                    .stage(live.stage)
+                    .is_some_and(|stage| stage.x == live.x && stage.y == live.y)
+            })
+        })
+        .or_else(|| stored.iter().position(|slot| slot.is_some()))
 }
 
 // ------------------------------------------------------------------ driver ---
@@ -538,7 +635,27 @@ impl Driver for CorsairBragiDriver {
     }
 
     fn probe(&self, ctx: ProbeContext<'_>) -> Result<ProbeResult> {
-        todo!()
+        if !CorsairBragi::is_config_node(&ctx.hidraw.report_descriptor()?) {
+            return Err(Error::ProbeFailed {
+                driver: self.id().to_owned(),
+                message: "not the configuration interface".to_owned(),
+            });
+        }
+        let info = ctx.hidraw.info();
+        let name = &ctx.entry.name;
+        let mut device = Device::new(
+            ModelId::new(info.bus, info.vendor, info.product),
+            name.clone(),
+            self.id(),
+        );
+        device.device_type = ctx.entry.device_type;
+        device.devnode = Some(ctx.hidraw.path().to_path_buf());
+        let mut mouse = CorsairBragi::new(ctx.hidraw);
+        mouse.read_into(&mut device)?;
+        Ok(ProbeResult {
+            device,
+            backend: Box::new(CorsairBragiBackend),
+        })
     }
 }
 
