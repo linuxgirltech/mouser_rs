@@ -20,9 +20,6 @@
 //! Live settings are properties. Profiles are files, and only open in
 //! software mode.
 
-// Until the bodies are in.
-#![allow(dead_code, unused_variables)]
-
 use std::time::{Duration, Instant};
 
 use crate::device::Device;

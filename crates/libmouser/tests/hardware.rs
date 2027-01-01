@@ -15,6 +15,7 @@ use libmouser::driver::ProbeContext;
 use libmouser::driver::Unlisted;
 use libmouser::driver::aerox::{self, Aerox, AeroxDriver};
 use libmouser::driver::c18::{C18, Command, NUM_RESOLUTIONS, OP_SET_DPI_STAGE};
+use libmouser::driver::corsair_bragi::{self, CorsairBragi, CorsairBragiDriver};
 use libmouser::driver::corsair_nxp::{self, CorsairNxp, CorsairNxpDriver};
 use libmouser::driver::hidpp20::{
     DEVICE_INDEX_WIRED, DIRECTORY_SECTOR, FEATURE_ADJUSTABLE_DPI, FEATURE_COLOR_LED_EFFECTS,
@@ -5850,4 +5851,140 @@ fn corsair_nxp_settings_across_a_replug() {
         verdict(after.0 == want.0, after.0 == before.0),
     );
     assert_eq!(restored, before, "not restored");
+}
+
+// ------------------------------------------------ Corsair Dark Core RGB Pro ---
+//
+// Replies don't say what they answer and every fd on the node sees them, so
+// tests here hold `dark_core_lock`. None of them change a saved setting.
+
+const DARK_CORE: (u16, u16) = (0x1b1c, 0x1b80);
+
+static DARK_CORE_NODE: Mutex<()> = Mutex::new(());
+
+fn dark_core_lock() -> MutexGuard<'static, ()> {
+    DARK_CORE_NODE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Its config node, then the rest. From sysfs, nothing opened.
+fn dark_core_nodes() -> (PathBuf, Vec<PathBuf>) {
+    let (config, others): (Vec<_>, Vec<_>) = enumerate()
+        .expect("enumerate should work on a live system")
+        .into_iter()
+        .filter(|node| usb_ids(&node.syspath) == Some(DARK_CORE))
+        .partition(|node| {
+            let bytes = report_descriptor(&node.syspath)
+                .unwrap_or_else(|| panic!("{}: no descriptor", node.devnode.display()));
+            CorsairBragi::is_config_node(&bytes)
+        });
+    let [config] = &config[..] else {
+        panic!("want one config node, got {config:?}, others {others:?}; is it on its cable?");
+    };
+    let others = others.into_iter().map(|node| node.devnode).collect();
+    (config.devnode.clone(), others)
+}
+
+fn open_dark_core(path: &Path) -> HidrawDevice {
+    HidrawDevice::open(path).unwrap_or_else(|err| panic!("{err}; is the dev udev rule installed?"))
+}
+
+/// Reads only, and stays in the mode it's in.
+#[test]
+#[ignore = "requires a Corsair Dark Core RGB Pro"]
+fn the_dark_cores_live_settings_are_readable() {
+    let _lock = dark_core_lock();
+    let (config, _) = dark_core_nodes();
+    let mut node = open_dark_core(&config);
+    let mut mouse = CorsairBragi::new(&mut node);
+
+    let firmware = mouse.firmware().unwrap();
+    let mode = mouse.mode().unwrap();
+    let live = mouse.live().unwrap();
+    println!("fw {firmware}, {mode:?} mode, {live:?}");
+    // Not pinned to 5.0.41, so a firmware update doesn't fail it.
+    assert_ne!(firmware, "0.0.0");
+    assert!(live.stage < corsair_bragi::NUM_STAGES, "{live:?}");
+    // 18000 is the sensor's limit.
+    for dpi in [live.x, live.y] {
+        assert!((100..=18000).contains(&dpi), "{live:?}");
+    }
+}
+
+/// Goes into software mode and back, twice. The other nodes come first, to be
+/// turned down.
+#[test]
+#[ignore = "requires a Corsair Dark Core RGB Pro"]
+fn the_dark_core_probes_and_reloads() {
+    let _lock = dark_core_lock();
+    let db = DeviceDb::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices"))
+        .expect("device database");
+    let entry = db
+        .find(BusType::Usb, DARK_CORE.0, DARK_CORE.1)
+        .expect("a .device entry for the Dark Core");
+    let (config, others) = dark_core_nodes();
+
+    assert!(!others.is_empty(), "no other node to turn down");
+    for path in &others {
+        let refused = CorsairBragiDriver.probe(ProbeContext {
+            entry,
+            hidraw: &mut open_dark_core(path),
+            slot: None,
+        });
+        assert!(
+            matches!(refused, Err(Error::ProbeFailed { .. })),
+            "{} wasn't turned down",
+            path.display()
+        );
+    }
+
+    let mut node = open_dark_core(&config);
+    let mode = CorsairBragi::new(&mut node).mode().unwrap();
+    let live = CorsairBragi::new(&mut node).live().unwrap();
+    println!("{mode:?} mode, {live:?}");
+
+    let probed = CorsairBragiDriver.probe(ProbeContext {
+        entry,
+        hidraw: &mut node,
+        slot: None,
+    });
+    // Before the unwrap: a failed probe has to put the mode back too.
+    assert_eq!(CorsairBragi::new(&mut node).mode().unwrap(), mode);
+    let mut result = probed.expect("probe");
+    println!("{:#?}", result.device);
+
+    let device = &result.device;
+    assert_eq!(device.name, entry.name);
+    assert_eq!(device.devnode.as_deref(), Some(node.path()));
+    assert_eq!(device.profiles.len(), corsair_bragi::NUM_PROFILES);
+    for profile in device.profiles.iter().filter(|p| !p.disabled) {
+        assert!(!profile.name.is_empty());
+        assert_eq!(
+            profile.resolutions.len(),
+            usize::from(corsair_bragi::NUM_STAGES)
+        );
+    }
+
+    // The guess: a saved profile should have the live DPI at the live stage.
+    // If none does, stages may not count from 0.
+    assert_eq!(device.profiles.iter().filter(|p| p.is_active).count(), 1);
+    let active = device.active_profile().unwrap();
+    println!("active: {:?}", active.name);
+    let stage = active
+        .resolutions
+        .iter()
+        .find(|res| res.is_active)
+        .expect("the active profile has an active stage");
+    assert_eq!(
+        (stage.dpi.x(), stage.dpi.y()),
+        (live.x, live.y),
+        "no saved profile matches {live:?}"
+    );
+
+    let before = format!("{:?}", result.device);
+    let reloaded = result.backend.reload(&mut result.device, &mut node);
+    assert_eq!(CorsairBragi::new(&mut node).mode().unwrap(), mode);
+    reloaded.expect("reload");
+    assert_eq!(format!("{:?}", result.device), before);
 }

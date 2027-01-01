@@ -43,6 +43,7 @@ fn the_builtin_registry_holds_the_drivers() {
         [
             "aerox",
             "c18",
+            "corsair_bragi",
             "corsair_nxp",
             "hidpp20",
             "keychron",
