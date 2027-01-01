@@ -459,7 +459,7 @@ impl<'a> CorsairBragi<'a> {
         let stage = self.property(property::ACTIVE_STAGE)?[0];
         let x = u32::from(le_u16(&self.property(property::DPI_X)?, 0));
         let y = u32::from(le_u16(&self.property(property::DPI_Y)?, 0));
-        let report_rate = report_rate(self.property(property::REPORT_RATE)?[4])?;
+        let report_rate = report_rate(self.property(property::REPORT_RATE)?[0])?;
         Ok(Live {
             stage,
             x,
@@ -474,13 +474,30 @@ impl<'a> CorsairBragi<'a> {
 
     /// Reads it back.
     pub fn set_mode(&mut self, mode: Mode) -> Result<()> {
-        todo!()
+        let request = self.request(&set(property::MODE, mode as u16))?.data();
+        match self.mode()? {
+            now if now == mode => Ok(()),
+            now => Err(Error::Other(format!(
+                "asked for {mode:?}, still in {now:?}"
+            ))),
+        }
     }
 
     /// Runs `f` in software mode, then puts back the mode it found, also when
     /// `f` fails. If both fail, returns `f`'s error.
     pub fn in_software_mode<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
-        todo!()
+        let before = self.mode()?;
+        let result = self.set_mode(Mode::Software).and_then(|()| f(self));
+        let restored = self.set_mode(before);
+        match result {
+            Ok(value) => restored.map(|()| value),
+            Err(err) => {
+                if let Err(restore) = restored {
+                    tracing::warn!("mode not restored: {restore}");
+                }
+                Err(err)
+            }
+        }
     }
 
     /// On [`STATUS_NOT_OPENED`], closes the handle and tries once more.
