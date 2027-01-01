@@ -335,6 +335,14 @@ impl Settings {
             .map(|&(_, value)| value)
     }
 
+    /// The first enabled stage with this DPI.
+    pub fn stage_at(&self, x: u32, y: u32) -> Option<u8> {
+        (0..NUM_STAGES).find(|&n| {
+            self.stage(n)
+                .is_some_and(|stage| stage.enabled && (stage.x, stage.y) == (x, y))
+        })
+    }
+
     /// `None` past the last stage, or if any of its properties is missing.
     pub fn stage(&self, n: u8) -> Option<Stage> {
         if n >= NUM_STAGES {
@@ -581,6 +589,7 @@ impl<'a> CorsairBragi<'a> {
             profile.name = name;
             profile.report_rate = live.report_rate;
             profile.report_rates = vec![live.report_rate];
+            let current = settings.stage_at(live.x, live.y).unwrap_or(live.stage);
             for n in 0..NUM_STAGES {
                 let stage = settings
                     .stage(n)
@@ -594,7 +603,7 @@ impl<'a> CorsairBragi<'a> {
                 let dpis = vec![x];
                 let mut res = Resolution::new(n.into(), dpi, dpis);
                 res.is_disabled = !stage.enabled;
-                res.is_active = n == live.stage;
+                res.is_active = n == current;
                 res.is_default = res.is_active;
                 profile.resolutions.push(res);
             }
@@ -612,12 +621,8 @@ pub fn guess_active(stored: &[Option<StoredProfile>], live: &Live) -> Option<usi
     stored
         .iter()
         .position(|slot| {
-            slot.as_ref().is_some_and(|profile| {
-                profile
-                    .settings
-                    .stage(live.stage)
-                    .is_some_and(|stage| stage.x == live.x && stage.y == live.y)
-            })
+            slot.as_ref()
+                .is_some_and(|profile| profile.settings.stage_at(live.x, live.y).is_some())
         })
         .or_else(|| stored.iter().position(|slot| slot.is_some()))
 }

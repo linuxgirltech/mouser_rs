@@ -5966,8 +5966,8 @@ fn the_dark_core_probes_and_reloads() {
         );
     }
 
-    // The guess: a saved profile should have the live DPI at the live stage.
-    // If none does, stages may not count from 0.
+    // The guess: the first saved profile with the live DPI. It can be wrong,
+    // since they share some, but the active stage's DPI can't.
     assert_eq!(device.profiles.iter().filter(|p| p.is_active).count(), 1);
     let active = device.active_profile().unwrap();
     println!("active: {:?}", active.name);
