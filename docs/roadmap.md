@@ -2,7 +2,7 @@
 
 What comes after `0.1.0-alpha`, in rough order. Not a promise of dates.
 
-mouser is aimed at current hardware. Parity with libratbag means the same
+pipsqueak is aimed at current hardware. Parity with libratbag means the same
 features on the drivers it has, and reading libratbag's device database. It
 doesn't mean porting every libratbag driver: the ones for older mice are
 listed under [Not planned](#not-planned) with the reason.
@@ -15,7 +15,7 @@ behaviour that the API doesn't spell out.
 
 The biggest coverage win per line of code. libratbag's database has 58
 `hidpp20` entries; `devices/` has 42 Logitech files, 36 of them imported
-(below). Every model in there that uses a driver mouser has becomes supported
+(below). Every model in there that uses a driver pipsqueak has becomes supported
 without a new driver.
 
 ### What already works
@@ -27,8 +27,8 @@ without a new driver.
 
 ### What's missing
 
-**Where the files come from.** mouserd `Conflicts=libratbag`, so on a real
-install `/usr/share/libratbag` is gone. The files ship with mouser instead.
+**Where the files come from.** pipsqueakd `Conflicts=libratbag`, so on a real
+install `/usr/share/libratbag` is gone. The files ship with pipsqueak instead.
 
 Done for `hidpp20`: `tools/import-libratbag-devices.py` copies them byte for
 byte from upstream's default branch (`origin/master`, else `origin/main`) of
@@ -58,13 +58,13 @@ skips, and why:
   `Buttons=` is imported and ignored (2 files): the driver finds the count
   from `0x1b04`.
 
-**Drivers mouser doesn't have.** An imported `Driver=hidpp10` entry has to
+**Drivers pipsqueak doesn't have.** An imported `Driver=hidpp10` entry has to
 be skipped quietly at probe, not treated as an error, and not left to an
 `unlisted` claim from another driver. A test that walks `devices/` and
 checks every `Driver=` is either registered or on an explicit unsupported
 list catches this when the sync script brings in something new.
 
-**Driver names that differ.** libratbag calls it `steelseries`; mouser has
+**Driver names that differ.** libratbag calls it `steelseries`; pipsqueak has
 `aerox`. Either rename when the SteelSeries driver grows (see 4) or map the
 name.
 

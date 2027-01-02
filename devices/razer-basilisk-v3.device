@@ -16,7 +16,7 @@
 # restored. LED and report-rate writes untested.
 # Wheel modes, Smart Reel, tilt and the per-LED matrix (LED 00) aren't
 # exposed: no D-Bus surface. LED 00 can't be read anyway.
-# Access needs data/udev/70-mouser-dev.rules (interface 3).
+# Access needs data/udev/70-pipsqueak-dev.rules (interface 3).
 
 [Device]
 Name=Razer Basilisk V3

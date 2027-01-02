@@ -1,7 +1,7 @@
-# Piper-mouser device SVGs
+# Piper-pipsqueak device SVGs
 
-Device pictures for the mice mouserd supports and upstream Piper doesn't
-draw. `packaging/arch/piper-mouser` copies the `.svg` files into Piper's
+Device pictures for the mice pipsqueakd supports and upstream Piper doesn't
+draw. `packaging/arch/piper-pipsqueak` copies the `.svg` files into Piper's
 `data/svgs/` and appends `svg-lookup.ini` to Piper's own, from a release
 tarball. Its gresource build picks up every `*.svg` in that folder, so
 nothing else needs to change.
@@ -20,7 +20,7 @@ python3 ~/Projects/libratbag/piper/tests/check-svg.py "$PWD/data/piper/svgs"
 
 ## Indices
 
-`buttonN` and `ledN` are the indices mouserd puts on D-Bus, in the order the
+`buttonN` and `ledN` are the indices pipsqueakd puts on D-Bus, in the order the
 driver builds `profile.buttons` and `profile.leds`. Piper matches them by
 number, so a wrong number puts the label on the wrong button. **Confirmed**
 means read from the driver and its captures. **Provisional** means the

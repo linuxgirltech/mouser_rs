@@ -1,5 +1,5 @@
 [D-BUS Service]
 Name=org.freedesktop.ratbag1
-Exec=/usr/bin/mouserd
+Exec=/usr/bin/pipsqueakd
 User=root
-SystemdService=mouserd.service
+SystemdService=pipsqueakd.service

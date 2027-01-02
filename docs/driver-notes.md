@@ -151,7 +151,7 @@ what the device can do before you commit to a model.
 ## Things worth getting right early
 
 **Write access.** hidraw nodes are `crw------- root`. For development use
-`data/udev/70-mouser-dev.rules`, which opens each test device's config
+`data/udev/70-pipsqueak-dev.rules`, which opens each test device's config
 interface where it can (receivers whole) and is marked dev-only — read the warning in it, because write
 access to a hidraw node is the ability to send arbitrary HID reports to that
 device. The installed daemon runs as root and needs no rule.
@@ -270,7 +270,7 @@ so Piper lets the value change and then it snaps back.
 | Does the DeathAdder take stage and LED writes, and five stages? | the write-and-restore scripts in `captures/tools/` |
 | Does `00/05` survive a replug? | set, replug, read |
 | Does a Razer keyboard answer `04/86` "not supported"? | needs one |
-| A read-only flag in the API? | design question for mouserd |
+| A read-only flag in the API? | design question for pipsqueakd |
 
 ## Reading list
 
