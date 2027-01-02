@@ -28,7 +28,7 @@
 #     starting with 0x00 loses a byte.
 #
 # 20 ms between packets, 200 ms after macros. No readback at all.
-# Access needs data/udev/70-mouser-dev.rules.
+# Access needs data/udev/70-pipsqueak-dev.rules.
 
 [Device]
 Name=Zelotes C-18

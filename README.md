@@ -1,11 +1,11 @@
-# mouser_rs
+# pipsqueak
 
 A Rust reimplementation of [libratbag](https://github.com/libratbag/libratbag)
 and `ratbagd`: configuration of gaming mice and other configurable input
 devices.
 
-- **`libmouser`** — device model, `.device` database, hidraw access, drivers.
-- **`mouserd`** — exposes it over D-Bus.
+- **`libpipsqueak`** — device model, `.device` database, hidraw access, drivers.
+- **`pipsqueakd`** — exposes it over D-Bus.
 
 ## Status
 
@@ -33,7 +33,7 @@ All are tested on real hardware. Notes on each protocol are in
 - [x] udev enumeration and hotplug
 - [x] `c18`, `keychron`, `hidpp20`, `aerox` and `razer` drivers, hardware-tested
 - [x] `Device` validation seam, reload, active profile switching
-- [x] `mouserd` startup: probe, serve the object tree, take the bus name
+- [x] `pipsqueakd` startup: probe, serve the object tree, take the bus name
 - [x] D-Bus interfaces: `Manager`, `Device`, `Profile`, `Resolution`, `Button`, `Led`
 - [x] Piper drives a C-18, a Keychron and a Razer end to end
 - [x] Arch packages ([`packaging/arch/`](packaging/arch/README.md))
@@ -45,7 +45,7 @@ Expect breaking changes until the alpha tag. What comes after it:
 ## Layout
 
 ```
-crates/libmouser/src/
+crates/libpipsqueak/src/
   lib.rs          Context: database, drivers, probing
   db.rs           .device files
   device.rs       the device model and its validation
@@ -61,19 +61,19 @@ crates/libmouser/src/
   driver/receiver.rs  Logitech Bolt receivers
   driver/aerox.rs     SteelSeries Aerox 5
   driver/razer.rs     Razer
-crates/libmouser/examples/   c18, keychron - poke a real device
-crates/libmouser/tests/      unit, integration, hardware (#[ignore]d)
-crates/mouserd/src/
+crates/libpipsqueak/examples/   c18, keychron - poke a real device
+crates/libpipsqueak/tests/      unit, integration, hardware (#[ignore]d)
+crates/pipsqueakd/src/
   main.rs         startup order, CLI
   names.rs        bus name, paths - one file to flip for ratbagd compat
   state.rs        shared state
   hotplug.rs      adding and removing devices at runtime
   dbus/           one module per interface
-crates/mouserd/tests/        unit tests per interface, wire names
+crates/pipsqueakd/tests/        unit tests per interface, wire names
 data/             dbus policy and service, systemd unit, dev udev rule
 devices/          .device database, including libratbag's (LIBRATBAG_IMPORT)
 docs/             D-Bus API reference, driver notes, roadmap
-packaging/arch/   PKGBUILDs: mouser, mouser-git, piper-mouser
+packaging/arch/   PKGBUILDs: pipsqueak, pipsqueak-git, piper-pipsqueak
 ```
 
 ## Building and testing
@@ -89,14 +89,14 @@ under `dbus-run-session -- cargo test --workspace`.
 Hardware tests need a plugged-in device and the dev udev rule from `data/`:
 
 ```bash
-cargo test -p libmouser --test hardware -- --ignored --nocapture
+cargo test -p libpipsqueak --test hardware -- --ignored --nocapture
 ```
 
 The examples read the database from `devices/` by default; point
-`LIBMOUSER_DATA_DIR` elsewhere to override:
+`LIBPIPSQUEAK_DATA_DIR` elsewhere to override:
 
 ```bash
-cargo run -p libmouser --example keychron
+cargo run -p libpipsqueak --example keychron
 ```
 
 `docs/driver-notes.md` covers what kind of driver this is (userspace hidraw,
@@ -104,19 +104,19 @@ not a kernel module), how to observe what the hardware is actually doing, and
 the protocol behaviours that are not obvious from the wire format.
 
 `ratbagctl` is a working implementation of the same thing — use it as an
-oracle. Don't run it and `mouserd` against one device at the same time.
+oracle. Don't run it and `pipsqueakd` against one device at the same time.
 
-mouser builds on Rust 1.95 or newer. With rustup, run `rustup toolchain install`
+pipsqueak builds on Rust 1.95 or newer. With rustup, run `rustup toolchain install`
 in the repo to get the pinned toolchain from `rust-toolchain.toml`.
 Distro Rust packages ignore that file and work as long as they're 1.95+.
 
-## Running mouserd
+## Running pipsqueakd
 
 On the session bus, no root or policy file needed. Piper won't see it there,
 but `busctl --user` will:
 
 ```bash
-cargo run -p mouserd -- --session --data-dir devices -v
+cargo run -p pipsqueakd -- --session --data-dir devices -v
 ```
 
 `--device /dev/hidrawN` (repeatable) probes only those nodes instead of
@@ -128,26 +128,26 @@ from `data/dbus/` installed (see Compatibility).
 
 ## Installing
 
-Arch packages are in [`packaging/arch/`](packaging/arch/README.md): `mouser`
-for a tagged release, `mouser-git` for `main`, and `piper-mouser`, Piper with
+Arch packages are in [`packaging/arch/`](packaging/arch/README.md): `pipsqueak`
+for a tagged release, `pipsqueak-git` for `main`, and `piper-pipsqueak`, Piper with
 extra device drawings. The daemon is D-Bus activated, so it starts when Piper
 first asks for it.
 
 ## Compatibility
 
-`mouserd` is a drop-in `ratbagd`. It owns `org.freedesktop.ratbag1` and
+`pipsqueakd` is a drop-in `ratbagd`. It owns `org.freedesktop.ratbag1` and
 exports the same interfaces under the same object paths, so **Piper and
 `ratbagctl` drive it unchanged** — nothing is patched on their side. That is
-the point: a device mouserd supports and libratbag does not becomes
+the point: a device pipsqueakd supports and libratbag does not becomes
 configurable in a GUI the user already has installed.
 
 The cost is that it **conflicts with `ratbagd`** — two processes cannot own
 one well-known name, so the packages conflict with `libratbag`. Arch's
-`piper` depends on `libratbag`, so with mouser installed use `piper-mouser`.
+`piper` depends on `libratbag`, so with pipsqueak installed use `piper-pipsqueak`.
 
 For development, build with `--features devel` to own
 `org.freedesktop.ratbag_devel1` instead, which Piper understands natively.
-That lets mouserd run alongside the system `ratbagd`, keeping `ratbagctl`
+That lets pipsqueakd run alongside the system `ratbagd`, keeping `ratbagctl`
 available as an oracle. Install `data/dbus/org.freedesktop.ratbag_devel1.conf`
 for it; like the udev rule, that file is development-only and must not ship.
 

@@ -17,7 +17,7 @@
 # Stages=5 is Synapse's ceiling; this one has only shown one.
 # The logo is a green LED, but it reports an RGB colour, and Monochrome
 # would only hold black. rgb until a colour write shows what it does.
-# Access needs data/udev/70-mouser-dev.rules (interface 0).
+# Access needs data/udev/70-pipsqueak-dev.rules (interface 0).
 
 [Device]
 Name=Razer DeathAdder Essential

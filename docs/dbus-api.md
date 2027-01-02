@@ -1,13 +1,13 @@
 # D-Bus API
 
-Compact reference for what `mouserd` exports. This *is* ratbagd's published
-API — mouserd owns `org.freedesktop.ratbag1` and these exact interfaces, so
+Compact reference for what `pipsqueakd` exports. This *is* ratbagd's published
+API — pipsqueakd owns `org.freedesktop.ratbag1` and these exact interfaces, so
 Piper and `ratbagctl` drive it unchanged. The full upstream prose is
 installed locally at
 `/usr/share/doc/libratbag/html/_sources/dbus.rst.txt`.
 
 Bus name, interface prefix and path root are all in
-`crates/mouserd/src/names.rs`.
+`crates/pipsqueakd/src/names.rs`.
 
 **Flags:** *constant* never changes for the object's lifetime. *mutable* may
 change and emits `org.freedesktop.DBus.Properties.PropertiesChanged`.
@@ -66,7 +66,7 @@ Path: `/org/freedesktop/ratbag1`
 
 > The upstream doc marks `Debounces` and `ReportRates` "read-write,
 > constant", which is self-contradictory for lists of permitted values.
-> mouserd exports them read-only.
+> pipsqueakd exports them read-only.
 
 ## Resolution
 

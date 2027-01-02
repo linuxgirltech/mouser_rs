@@ -44,7 +44,7 @@
 # Verified 2026-12-17: 0x23 brightness 30 dims the LEDs, via rivalcfg on
 # hidraw26 (iface 3). rivalcfg needs hidapi's `hidraw` module swapped in for
 # `hid`; the default one is libusb and wants /dev/bus/usb. Rest unverified.
-# Access needs data/udev/70-mouser-dev.rules.
+# Access needs data/udev/70-pipsqueak-dev.rules.
 
 [Device]
 Name=SteelSeries Aerox 5

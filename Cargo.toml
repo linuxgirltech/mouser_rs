@@ -1,16 +1,16 @@
 [workspace]
 resolver = "3"
-members = ["crates/libmouser", "crates/mouserd"]
+members = ["crates/libpipsqueak", "crates/pipsqueakd"]
 
 [workspace.package]
 version = "0.1.0-alpha.2"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
-repository = "https://github.com/linuxgirltech/mouser_rs"
+repository = "https://github.com/linuxgirltech/pipsqueak"
 
 [workspace.dependencies]
-libmouser = { path = "crates/libmouser", version = "0.1.0-alpha.2" }
+libpipsqueak = { path = "crates/libpipsqueak", version = "0.1.0-alpha.2" }
 
 anyhow = "1.0"
 clap = { version = "4.6", features = ["derive"] }
